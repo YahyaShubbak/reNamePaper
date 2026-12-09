@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "renamepaper"
+version = "1.1.0"
+description = "Lokales Tool zum automatischen Umbenennen wissenschaftlicher PDF-Paper inkl. lokalem KI-Titelkürzer"
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "PySide6-Essentials>=6.7.0",
+    "PyMuPDF>=1.24.0",
+    "requests>=2.31.0",
+    "llama-cpp-python>=0.3.38",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.gui-scripts]
+renamepaper = "renamepaper.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

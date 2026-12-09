@@ -1,0 +1,59 @@
+"""Tests für die konfliktfreie Update-Planung in scripts/installer_helper.py."""
+
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+
+
+def _load_helper():
+    path = Path(__file__).resolve().parent.parent / "scripts" / "installer_helper.py"
+    spec = importlib.util.spec_from_file_location("installer_helper", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_plan_safe_updates_identifies_safe_and_held_back(monkeypatch):
+    helper = _load_helper()
+
+    monkeypatch.setattr(
+        helper,
+        "get_installed_packages",
+        lambda: {
+            "requests": ("requests", "2.31.0"),
+            "numpy": ("numpy", "2.5.0"),
+            "pyside6-essentials": ("PySide6-Essentials", "6.12.1"),
+        },
+    )
+    monkeypatch.setattr(
+        helper,
+        "get_outdated_packages",
+        lambda: {
+            "requests": ("requests", "2.31.0", "2.34.2"),
+            "numpy": ("numpy", "2.5.0", "3.0.0"),  # z. B. durch Dependency blockiert
+        },
+    )
+
+    fake_report = {
+        "install": [
+            {"metadata": {"name": "requests", "version": "2.34.2"}},
+            {"metadata": {"name": "PySide6-Essentials", "version": "6.12.1"}},
+        ]
+    }
+
+    def fake_run_pip(_args):
+        return subprocess.CompletedProcess(
+            args=["pip"],
+            returncode=0,
+            stdout=json.dumps(fake_report),
+            stderr="",
+        )
+
+    monkeypatch.setattr(helper, "_run_pip", fake_run_pip)
+
+    safe, held_back, err = helper.plan_safe_updates()
+    assert err == ""
+    assert safe == [("requests", "2.31.0", "2.34.2")]
+    assert held_back == [("numpy", "2.5.0", "3.0.0")]

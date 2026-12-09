@@ -1,0 +1,132 @@
+"""Tests für Titelbereinigung, lokalen LLM-Pfad und verbesserte Kürzung ab ~70 Zeichen."""
+
+from renamepaper.local_llm import (
+    LocalTitleLLM,
+    _build_qwen3_non_thinking_prompt,
+    _clean_llm_output,
+    _truncate_abstract,
+)
+from renamepaper.title_shortener import clean_raw_title, shorten_title, summarize_title_detailed
+
+
+def test_herbig_2026_question_title_offline_fallback():
+    title = (
+        "Do carbon dioxide, volatile organic compounds and atmospheric pressure "
+        "affect the cognitive performance of occupants in indoor environments? "
+        "Results of a large-scale experiment with simulated flights"
+    )
+    short, was_shortened, method = summarize_title_detailed(
+        title, max_length=70, local_llm_enabled=False
+    )
+    assert was_shortened is True
+    assert method == "Regeln (Offline)"
+    assert len(short) <= 70
+    assert "CO2" in short
+    assert "VOCs" in short
+    assert "cognitive performance" in short
+
+
+def test_local_llm_used_with_abstract_and_keywords(monkeypatch):
+    captured = {}
+
+    def fake_summarize(cls, title, **kwargs):
+        captured["title"] = title
+        captured.update(kwargs)
+        return "CO2, VOCs and pressure effects on cognitive performance in flights"
+
+    monkeypatch.setattr(LocalTitleLLM, "summarize_title", classmethod(fake_summarize))
+
+    title = (
+        "Do carbon dioxide, volatile organic compounds and atmospheric pressure "
+        "affect the cognitive performance of occupants in indoor environments? "
+        "Results of a large-scale experiment with simulated flights"
+    )
+    short, was_short, method = summarize_title_detailed(
+        title,
+        max_length=70,
+        abstract="We conducted a randomized controlled trial with 398 healthy adults during simulated flights.",
+        keywords=["Indoor air quality", "Carbon dioxide", "VOCs"],
+        local_llm_enabled=True,
+        local_llm_use_abstract=True,
+    )
+    assert was_short is True
+    assert method == "Qwen3.5-2B (Lokal)"
+    assert short == "CO2, VOCs and pressure effects on cognitive performance in flights"
+    assert len(short) <= 70
+    assert "398 healthy adults" in captured["abstract"]
+    assert captured["use_abstract"] is True
+
+
+def test_clean_llm_output_strips_think_blocks_and_truncates_abstract():
+    assert _clean_llm_output('Short title: "CO2 & VOCs: Flight Cognition."\nExtra line') == "CO2 & VOCs Flight Cognition"
+    assert (
+        _clean_llm_output("<think>\nLet me summarize this carefully...\n</think>\n\nCO2 and VOCs effects on cognition")
+        == "CO2 and VOCs effects on cognition"
+    )
+    prompt = _build_qwen3_non_thinking_prompt(
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}]
+    )
+    assert prompt.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    long_abs = "First sentence is here. " + ("word " * 250)
+    trunc = _truncate_abstract(long_abs, max_chars=120)
+    assert len(trunc) <= 120
+
+
+def test_short_title_preserved_completely():
+    title = "Stray fields above artificial magnetic in-plane domains"
+    short, was_shortened = shorten_title(title, max_length=70)
+    assert short == title
+    assert was_shortened is False
+
+
+def test_long_aip_2012_title_condensed_cleanly():
+    title = "Controlled movement of superparamagnetic bead rows for microfluid mixing"
+    short, was_shortened = shorten_title(title, max_length=70)
+    assert was_shortened is True
+    assert len(short) <= 70
+    assert "superparamagnetic bead rows" in short
+    assert "microfluid mixing" in short
+
+
+def test_long_aip_2013_title_condensed_semantically():
+    title = (
+        "Tailored domain wall charges by individually set in-plane magnetic domains "
+        "for magnetic field landscape design"
+    )
+    short, was_shortened = shorten_title(title, max_length=70)
+    assert was_shortened is True
+    assert len(short) <= 70
+    assert short == "Tailored domain wall charges for magnetic field landscape design"
+
+
+def test_colon_subtitle_keeps_substantive_main_title():
+    title = "Exchange bias patterning in thin films: A very long experimental and theoretical review of mechanisms"
+    short, was_shortened = shorten_title(title, max_length=70)
+    assert was_shortened is True
+    assert short == "Exchange bias patterning in thin films"
+
+
+def test_weak_colon_prefix_not_used_alone():
+    title = "Review: Quantitative magnetic force microscopy and scanning Hall probe measurements of thin film systems"
+    short, was_shortened = shorten_title(title, max_length=70)
+    assert was_shortened is True
+    assert short != "Review"
+    assert len(short) <= 70
+
+
+def test_html_tags_and_entities_cleaned():
+    raw = "Magnetic stray fields of <i>in-plane</i> Co<sub>70</sub>Fe<sub>30</sub> &amp; IrMn\n bilayers."
+    cleaned = clean_raw_title(raw)
+    assert cleaned == "Magnetic stray fields of in-plane Co70Fe30 & IrMn bilayers"
+
+
+def test_no_dangling_preposition_on_hard_truncation():
+    title = (
+        "Characterization of superparamagnetic nanoparticles suspended within microfluidic "
+        "channels under alternating magnetic fields for biomedical separation applications"
+    )
+    short, was_shortened = shorten_title(title, max_length=55)
+    assert was_shortened is True
+    assert len(short) <= 55
+    last_word = short.split()[-1].lower()
+    assert last_word not in {"of", "for", "in", "by", "under", "within", "the", "and"}

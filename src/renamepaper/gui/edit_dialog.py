@@ -1,0 +1,402 @@
+"""Dialog zum Bearbeiten einzelner Metadaten-Felder und des Zieldateinamens."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..formatter import build_filename
+from ..local_llm import is_llama_cpp_available, is_model_ready
+from ..models import AppSettings, PaperItem, PaperMetadata
+from ..title_shortener import summarize_title_detailed
+
+_MISSING_STYLE = (
+    "QLineEdit { border: 1.5px solid #d97706; background-color: #fffbeb; border-radius: 4px; padding: 5px 8px; }"
+)
+_NORMAL_STYLE = (
+    "QLineEdit { border: 1px solid #cbd5e1; background-color: #ffffff; border-radius: 4px; padding: 5px 8px; }"
+    "QLineEdit:focus { border: 1.5px solid #2563eb; }"
+)
+
+
+class EditPaperDialog(QDialog):
+    """Ermöglicht das Nachpflegen fehlender Felder oder direktes Anpassen des Dateinamens."""
+
+    def __init__(
+        self,
+        item: PaperItem,
+        settings: AppSettings,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.item = item
+        self.settings = settings
+        self.edited_metadata: PaperMetadata = deepcopy(item.metadata)
+        self.remember_journal_mapping: tuple[str, str] | None = None
+
+        self.setWindowTitle("Paper-Metadaten bearbeiten")
+        self.setMinimumWidth(620)
+        self.setModal(True)
+
+        self._build_ui()
+        self._load_values()
+        self._connect_signals()
+        self._refresh_preview()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setSpacing(12)
+        root.setContentsMargins(18, 16, 18, 16)
+
+        # Info-Kopf
+        header = QFrame()
+        header.setObjectName("dialogHeader")
+        header.setStyleSheet(
+            "QFrame#dialogHeader { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; }"
+        )
+        h_layout = QVBoxLayout(header)
+        h_layout.setContentsMargins(10, 8, 10, 8)
+        h_layout.setSpacing(3)
+
+        orig_lbl = QLabel(f"<b>Originaldatei:</b> {self.item.current_path.name}")
+        orig_lbl.setWordWrap(True)
+        h_layout.addWidget(orig_lbl)
+
+        source_parts = [f"Quelle: {self.edited_metadata.source or 'Unbekannt'}"]
+        if self.edited_metadata.doi:
+            source_parts.append(f"DOI: {self.edited_metadata.doi}")
+        if self.edited_metadata.title_summarized_by:
+            source_parts.append(f"Titelkürzer: {self.edited_metadata.title_summarized_by}")
+        if self.edited_metadata.abstract:
+            source_parts.append("Abstract erkannt")
+        meta_lbl = QLabel("  ·  ".join(source_parts))
+        meta_lbl.setStyleSheet("color: #475569; font-size: 12px;")
+        meta_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        h_layout.addWidget(meta_lbl)
+        root.addWidget(header)
+
+        # Warnhinweis bei fehlenden Feldern
+        self.warning_banner = QLabel()
+        self.warning_banner.setWordWrap(True)
+        self.warning_banner.setStyleSheet(
+            "background: #fffbeb; color: #92400e; border: 1px solid #fcd34d; "
+            "border-radius: 6px; padding: 8px 10px; font-size: 12px;"
+        )
+        root.addWidget(self.warning_banner)
+
+        # Formular für Einzelbausteine
+        form = QFormLayout()
+        form.setSpacing(8)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.year_edit = QLineEdit()
+        self.year_edit.setPlaceholderText("z. B. 2015")
+        self.year_edit.setMaximumWidth(140)
+        form.addRow("Jahr:", self.year_edit)
+
+        self.author_edit = QLineEdit()
+        self.author_edit.setPlaceholderText("Nachname des Erstautors, z. B. Ahrend")
+        form.addRow("Erstautor:", self.author_edit)
+
+        journal_box = QVBoxLayout()
+        journal_box.setSpacing(4)
+        self.journal_edit = QLineEdit()
+        self.journal_edit.setPlaceholderText("z. B. J. Magn. Magn. Mater. oder Appl. Phys. Lett.")
+        journal_box.addWidget(self.journal_edit)
+
+        self.journal_hint_row = QHBoxLayout()
+        self.journal_full_lbl = QLabel()
+        self.journal_full_lbl.setStyleSheet("color: #64748b; font-size: 11px;")
+        self.remember_journal_cb = QCheckBox("Abkürzung für dieses Journal merken")
+        self.remember_journal_cb.setStyleSheet("font-size: 11px; color: #334155;")
+        self.journal_hint_row.addWidget(self.journal_full_lbl, 1)
+        self.journal_hint_row.addWidget(self.remember_journal_cb)
+        journal_box.addLayout(self.journal_hint_row)
+        form.addRow("Journal (Abk.):", journal_box)
+
+        vol_pages_row = QHBoxLayout()
+        vol_pages_row.setSpacing(10)
+        self.volume_edit = QLineEdit()
+        self.volume_edit.setPlaceholderText("z. B. 381")
+        self.volume_edit.setMaximumWidth(140)
+        self.pages_edit = QLineEdit()
+        self.pages_edit.setPlaceholderText("z. B. 292-296 oder 153504")
+        vol_pages_row.addWidget(self.volume_edit)
+        vol_pages_row.addWidget(QLabel("Seiten / Artikel-ID:"))
+        vol_pages_row.addWidget(self.pages_edit, 1)
+        form.addRow("Volume:", vol_pages_row)
+
+        # Titel & Volltext-Hilfe
+        title_box = QVBoxLayout()
+        title_box.setSpacing(4)
+        self.title_edit = QLineEdit()
+        self.title_edit.setPlaceholderText("Titel oder Kurzfassung für den Dateinamen")
+        title_box.addWidget(self.title_edit)
+
+        title_tools = QHBoxLayout()
+        self.title_len_lbl = QLabel()
+        self.title_len_lbl.setStyleSheet("color: #64748b; font-size: 11px;")
+        self.use_full_title_btn = QPushButton("Vollen Titel verwenden")
+        self.use_full_title_btn.setFixedHeight(24)
+        llm_ready = (
+            self.settings.local_llm_enabled
+            and is_llama_cpp_available()
+            and is_model_ready(self.settings.local_llm_model_path)
+        )
+        short_label = (
+            f"✨ Mit KI kürzen (≤{self.settings.max_title_length})"
+            if llm_ready
+            else f"Auf ≤{self.settings.max_title_length} Z. kürzen"
+        )
+        self.shorten_title_btn = QPushButton(short_label)
+        self.shorten_title_btn.setFixedHeight(24)
+        title_tools.addWidget(self.title_len_lbl, 1)
+        title_tools.addWidget(self.use_full_title_btn)
+        title_tools.addWidget(self.shorten_title_btn)
+        title_box.addLayout(title_tools)
+
+        self.full_title_lbl = QLabel()
+        self.full_title_lbl.setWordWrap(True)
+        self.full_title_lbl.setStyleSheet(
+            "color: #475569; font-size: 11px; background: #f8fafc; "
+            "border: 1px solid #e2e8f0; border-radius: 4px; padding: 5px 7px;"
+        )
+        self.full_title_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        title_box.addWidget(self.full_title_lbl)
+        form.addRow("Titel:", title_box)
+
+        root.addLayout(form)
+
+        # Direkter Dateinamen-Override
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setStyleSheet("color: #e2e8f0;")
+        root.addWidget(sep)
+
+        self.direct_override_cb = QCheckBox("Dateinamen direkt frei bearbeiten (überschreibt Einzelfelder)")
+        root.addWidget(self.direct_override_cb)
+
+        self.preview_edit = QLineEdit()
+        self.preview_edit.setReadOnly(True)
+        self.preview_edit.setStyleSheet(
+            "QLineEdit { background: #f1f5f9; border: 1px solid #cbd5e1; "
+            "border-radius: 4px; padding: 7px 10px; font-weight: 600; color: #0f172a; }"
+        )
+        root.addWidget(QLabel("Vorschau des neuen Dateinamens:"))
+        root.addWidget(self.preview_edit)
+
+        # Buttons unten
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        self.ignore_warn_cb = QCheckBox("Warnung für fehlende Felder ignorieren")
+        btn_row.addWidget(self.ignore_warn_cb)
+        btn_row.addStretch(1)
+
+        cancel_btn = QPushButton("Abbrechen")
+        self.cancel_btn = cancel_btn
+        self.save_btn = QPushButton("Übernehmen")
+        self.save_btn.setDefault(True)
+        self.save_btn.setStyleSheet(
+            "QPushButton { background: #2563eb; color: white; border: none; border-radius: 5px; "
+            "padding: 7px 18px; font-weight: 600; }"
+            "QPushButton:hover { background: #1d4ed8; }"
+        )
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(self.save_btn)
+        root.addLayout(btn_row)
+
+    def _connect_signals(self) -> None:
+        for edit in (
+            self.year_edit,
+            self.author_edit,
+            self.journal_edit,
+            self.volume_edit,
+            self.pages_edit,
+            self.title_edit,
+        ):
+            edit.textChanged.connect(self._on_field_changed)
+
+        self.direct_override_cb.toggled.connect(self._on_direct_override_toggled)
+        self.preview_edit.textChanged.connect(self._on_preview_edited)
+        self.use_full_title_btn.clicked.connect(self._on_use_full_title)
+        self.shorten_title_btn.clicked.connect(self._on_shorten_title)
+        self.cancel_btn.clicked.connect(self.reject)
+        self.save_btn.clicked.connect(self._on_accept)
+
+    def _load_values(self) -> None:
+        m = self.edited_metadata
+        self.year_edit.setText(m.year)
+        self.author_edit.setText(m.first_author)
+        self.journal_edit.setText(m.journal)
+        self.volume_edit.setText(m.volume)
+        self.pages_edit.setText(m.pages)
+        self.title_edit.setText(m.title)
+        self.ignore_warn_cb.setChecked(m.warnings_ignored)
+
+        if m.journal_full:
+            self.journal_full_lbl.setText(f"Erkanntes Journal: {m.journal_full}")
+            self.journal_full_lbl.show()
+            self.remember_journal_cb.show()
+        else:
+            self.journal_full_lbl.hide()
+            self.remember_journal_cb.hide()
+
+        if m.full_title:
+            self.full_title_lbl.setText(f"Vollständiger Titel: {m.full_title}")
+            self.full_title_lbl.show()
+            self.use_full_title_btn.setEnabled(True)
+            self.shorten_title_btn.setEnabled(True)
+        else:
+            self.full_title_lbl.hide()
+            self.use_full_title_btn.setEnabled(False)
+            self.shorten_title_btn.setEnabled(False)
+
+        if m.custom_filename:
+            self.direct_override_cb.setChecked(True)
+            self.preview_edit.setText(m.custom_filename)
+
+    def _sync_fields_to_metadata(self) -> None:
+        m = self.edited_metadata
+        m.year = self.year_edit.text().strip()
+        m.first_author = self.author_edit.text().strip()
+        m.journal = self.journal_edit.text().strip()
+        m.volume = self.volume_edit.text().strip()
+        m.pages = self.pages_edit.text().strip()
+        m.title = self.title_edit.text().strip()
+        m.title_was_shortened = bool(m.full_title and m.title and len(m.title) < len(m.full_title))
+        if self.direct_override_cb.isChecked():
+            m.custom_filename = self.preview_edit.text().strip()
+        else:
+            m.custom_filename = ""
+        m.rebuild_warnings()
+
+    def _highlight_missing(self) -> None:
+        field_widgets = {
+            "year": self.year_edit,
+            "first_author": self.author_edit,
+            "journal": self.journal_edit,
+            "volume": self.volume_edit,
+            "pages": self.pages_edit,
+            "title": self.title_edit,
+        }
+        missing = self.edited_metadata.missing_fields
+        for key, widget in field_widgets.items():
+            widget.setStyleSheet(_MISSING_STYLE if key in missing else _NORMAL_STYLE)
+
+        if self.edited_metadata.warnings:
+            self.warning_banner.setText(
+                f"⚠ {self.edited_metadata.warnings[0]} — Fehlende Felder sind gelb markiert. "
+                "Du kannst sie nachtragen oder leer lassen (ignorieren)."
+            )
+            self.warning_banner.show()
+            self.ignore_warn_cb.show()
+        else:
+            self.warning_banner.hide()
+            self.ignore_warn_cb.hide()
+
+    def _refresh_preview(self) -> None:
+        self._sync_fields_to_metadata()
+        self._highlight_missing()
+
+        tlen = len(self.title_edit.text().strip())
+        self.title_len_lbl.setText(f"{tlen} / {self.settings.max_title_length} Zeichen")
+
+        if not self.direct_override_cb.isChecked():
+            preview = build_filename(
+                self.edited_metadata,
+                self.settings,
+                parent_dir=self.item.current_path.parent,
+            )
+            self.preview_edit.blockSignals(True)
+            self.preview_edit.setText(preview or "(Bitte mindestens ein Feld ausfüllen)")
+            self.preview_edit.blockSignals(False)
+
+    def _on_field_changed(self) -> None:
+        self._refresh_preview()
+
+    def _on_direct_override_toggled(self, checked: bool) -> None:
+        self.preview_edit.setReadOnly(not checked)
+        if checked:
+            self.preview_edit.setStyleSheet(
+                "QLineEdit { background: #ffffff; border: 1.5px solid #2563eb; "
+                "border-radius: 4px; padding: 7px 10px; font-weight: 600; color: #0f172a; }"
+            )
+            if not self.preview_edit.text().strip() or self.preview_edit.text().startswith("("):
+                self.preview_edit.setText(self.item.target_filename or self.item.current_path.name)
+        else:
+            self.preview_edit.setStyleSheet(
+                "QLineEdit { background: #f1f5f9; border: 1px solid #cbd5e1; "
+                "border-radius: 4px; padding: 7px 10px; font-weight: 600; color: #0f172a; }"
+            )
+            self.edited_metadata.custom_filename = ""
+            self._refresh_preview()
+
+    def _on_preview_edited(self) -> None:
+        if self.direct_override_cb.isChecked():
+            self.edited_metadata.custom_filename = self.preview_edit.text().strip()
+
+    def _on_use_full_title(self) -> None:
+        if self.edited_metadata.full_title:
+            self.title_edit.setText(self.edited_metadata.full_title)
+
+    def _on_shorten_title(self) -> None:
+        source_title = self.edited_metadata.full_title or self.title_edit.text().strip()
+        if source_title:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                short, was_short, method = summarize_title_detailed(
+                    source_title,
+                    max_length=self.settings.max_title_length,
+                    abstract=self.edited_metadata.abstract,
+                    keywords=self.edited_metadata.keywords,
+                    local_llm_enabled=self.settings.local_llm_enabled,
+                    local_llm_use_abstract=self.settings.local_llm_use_abstract,
+                    local_llm_model_path=self.settings.local_llm_model_path,
+                )
+            finally:
+                QApplication.restoreOverrideCursor()
+            self.edited_metadata.title_was_shortened = was_short
+            self.edited_metadata.title_summarized_by = method
+            self.title_edit.setText(short)
+
+    def _on_accept(self) -> None:
+        self._sync_fields_to_metadata()
+        self.edited_metadata.warnings_ignored = self.ignore_warn_cb.isChecked()
+        if self.edited_metadata.source != "Manuell":
+            self.edited_metadata.source = (
+                f"{self.edited_metadata.source} (bearbeitet)"
+                if self.edited_metadata.source
+                else "Manuell"
+            )
+        if (
+            self.remember_journal_cb.isChecked()
+            and self.edited_metadata.journal_full
+            and self.edited_metadata.journal
+        ):
+            self.remember_journal_mapping = (
+                self.edited_metadata.journal_full,
+                self.edited_metadata.journal,
+            )
+        self.accept()
+
+    def get_result(self) -> tuple[PaperMetadata, str, tuple[str, str] | None]:
+        filename = build_filename(
+            self.edited_metadata,
+            self.settings,
+            parent_dir=self.item.current_path.parent,
+        )
+        return self.edited_metadata, filename, self.remember_journal_mapping
