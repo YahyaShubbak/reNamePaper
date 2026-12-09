@@ -123,8 +123,10 @@ if !errorlevel! neq 0 (
     echo.
     echo Fuer besonders gute inhaltliche Zusammenfassungen langer Titel ^(inkl. Abstract^)
     echo nutzt RenamePaper das lokale Modell Qwen3.5-2B ^(~1,3 GB, ohne Ollama^).
+    echo   Quelle Engine: https://github.com/ggml-org/llama.cpp/releases ^(MIT, ~25 MB^)
+    echo   Quelle Modell: https://huggingface.co/unsloth/Qwen3.5-2B-GGUF ^(Apache-2.0, ~1,3 GB^)
     echo Wenn du ablehnst, nutzt das Tool zunaechst den schnellen Offline-Regelkuerzer
-    echo ^(du kannst das Modell spaeter jederzeit in den Einstellungen nachladen^).
+    echo ^(du kannst das Modell spaeter jederzeit in den Einstellungen nachladen oder manuell waehlen^).
     echo.
     if /i not "%CLI_MODE%"=="--no-prompt" (
         call :ask_yes_no "KI-Modell Qwen3.5-2B (~1,3 GB) jetzt herunterladen?"

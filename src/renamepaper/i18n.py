@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QLineF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
 from .models import DocumentType, RenameStatus
@@ -217,6 +217,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_llm_enable": "Lange Titel lokal mit {model} zusammenfassen (ohne Ollama)",
         "set_llm_abstract": "Abstract und Keywords aus der PDF für bessere Zusammenfassungen einbeziehen",
         "set_llm_extract": "Fehlende Metadaten per KI auslesen (falls keine DOI gefunden oder bei Büchern)",
+        "set_llm_sources": (
+            'Quellen: <a style="color:#2563eb;" href="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF">'
+            "Qwen3.5-2B (Hugging Face, Apache-2.0)</a> · "
+            '<a style="color:#2563eb;" href="https://github.com/ggml-org/llama.cpp/releases">'
+            "llama.cpp (GitHub, MIT)</a>"
+        ),
         "set_model_ready": "Status: Bereit ({gb:.2f} GB) — {path}",
         "set_model_ready_btn": "Modell && Engine installiert",
         "set_engine_missing": "Status: Modell vorhanden, llama.cpp-Engine (~25 MB) fehlt noch.",
@@ -461,6 +467,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_llm_enable": "Summarize long titles locally with {model} (no Ollama needed)",
         "set_llm_abstract": "Include PDF abstract and keywords for better summaries",
         "set_llm_extract": "Use AI to extract missing metadata (when no DOI is found or for books)",
+        "set_llm_sources": (
+            'Sources: <a style="color:#2563eb;" href="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF">'
+            "Qwen3.5-2B (Hugging Face, Apache-2.0)</a> · "
+            '<a style="color:#2563eb;" href="https://github.com/ggml-org/llama.cpp/releases">'
+            "llama.cpp (GitHub, MIT)</a>"
+        ),
         "set_model_ready": "Status: Ready ({gb:.2f} GB) — {path}",
         "set_model_ready_btn": "Model && Engine Installed",
         "set_engine_missing": "Status: Model present, llama.cpp engine (~25 MB) is missing.",
@@ -592,7 +604,7 @@ def format_missing_warning(lang: str, missing_fields: list[str], doc_type: Docum
 
 
 def make_flag_icon(lang: str, width: int = 18, height: int = 12) -> QIcon:
-    """Zeichnet eine kleine, schlichte Vektor-Flagge (Deutschland / England) ohne Rahmenbox."""
+    """Zeichnet eine kleine, schlichte Vektor-Flagge (Deutschland / UK Union Jack)."""
     scale = 2
     pw, ph = width * scale, height * scale
     pix = QPixmap(pw, ph)
@@ -601,19 +613,49 @@ def make_flag_icon(lang: str, width: int = 18, height: int = 12) -> QIcon:
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-    rect = QRectF(0.75, 0.75, pw - 1.5, ph - 1.5)
+    rect = QRectF(1.0, 1.0, pw - 2.0, ph - 2.0)
+    radius = 2.0 * scale
+
     clip = QPainterPath()
-    clip.addRoundedRect(rect, 2.0, 2.0)
+    clip.addRoundedRect(rect, radius, radius)
     painter.setClipPath(clip)
 
     if norm_lang(lang) == "en":
-        painter.fillRect(rect, QColor("#FFFFFF"))
-        red = QColor("#CE1124")
-        cross_t = max(3.5, round(ph * 0.22))
-        cx = pw / 2.0
-        cy = ph / 2.0
-        painter.fillRect(QRectF(cx - cross_t / 2.0, 0.0, cross_t, ph), red)
-        painter.fillRect(QRectF(0.0, cy - cross_t / 2.0, pw, cross_t), red)
+        blue = QColor("#012169")
+        white = QColor("#FFFFFF")
+        red = QColor("#C8102E")
+
+        # 1. Navy blue field
+        painter.fillRect(rect, blue)
+
+        # 2. White diagonal saltire (St. Andrew's Cross)
+        diag_white = ph * 0.22
+        painter.setPen(QPen(white, diag_white, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+        painter.drawLine(QLineF(0.0, 0.0, pw, ph))
+        painter.drawLine(QLineF(0.0, ph, pw, 0.0))
+
+        # 3. Red diagonal saltire (St. Patrick's Cross, counterchanged in quadrants)
+        cx, cy = pw / 2.0, ph / 2.0
+        diag_red = ph * 0.08
+        offset = diag_red * 0.55
+        painter.setPen(QPen(red, diag_red, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+
+        # Top-left & bottom-right quadrants
+        painter.drawLine(QLineF(0.0, -offset, cx, cy - offset))
+        painter.drawLine(QLineF(cx, cy + offset, pw, ph + offset))
+        # Bottom-left & top-right quadrants
+        painter.drawLine(QLineF(0.0, ph - offset, cx, cy - offset))
+        painter.drawLine(QLineF(cx, cy + offset, pw, offset))
+
+        # 4. White fimbriation (border) for St. George's Cross
+        cross_white = ph * 0.34
+        painter.fillRect(QRectF(cx - cross_white / 2.0, 0.0, cross_white, ph), white)
+        painter.fillRect(QRectF(0.0, cy - cross_white / 2.0, pw, cross_white), white)
+
+        # 5. Red St. George's Cross
+        cross_red = ph * 0.20
+        painter.fillRect(QRectF(cx - cross_red / 2.0, 0.0, cross_red, ph), red)
+        painter.fillRect(QRectF(0.0, cy - cross_red / 2.0, pw, cross_red), red)
     else:
         band_h = ph / 3.0
         painter.fillRect(QRectF(0.0, 0.0, pw, band_h + 0.5), QColor("#111111"))
@@ -621,8 +663,10 @@ def make_flag_icon(lang: str, width: int = 18, height: int = 12) -> QIcon:
         painter.fillRect(QRectF(0.0, band_h * 2.0, pw, band_h + 1.0), QColor("#FFCE00"))
 
     painter.setClipping(False)
-    painter.setPen(QPen(QColor("#cbd5e1"), 1.0))
-    painter.drawRoundedRect(rect, 2.0, 2.0)
+    pen = QPen(QColor("#cbd5e1"), 1.0)
+    pen.setCosmetic(True)
+    painter.setPen(pen)
+    painter.drawRoundedRect(rect, radius, radius)
     painter.end()
 
     pix.setDevicePixelRatio(scale)

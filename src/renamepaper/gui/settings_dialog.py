@@ -184,8 +184,14 @@ class SettingsDialog(QDialog):
 
         self.model_status_lbl = QLabel()
         self.model_status_lbl.setWordWrap(True)
-        self.model_status_lbl.setStyleSheet("font-size: 12px; padding: 4px 0;")
+        self.model_status_lbl.setStyleSheet("font-size: 12px; padding: 4px 0 0 0;")
         llm_layout.addWidget(self.model_status_lbl)
+
+        self.model_sources_lbl = QLabel(self._t("set_llm_sources"))
+        self.model_sources_lbl.setWordWrap(True)
+        self.model_sources_lbl.setOpenExternalLinks(True)
+        self.model_sources_lbl.setStyleSheet("color: #64748b; font-size: 11px; padding: 0 0 4px 0;")
+        llm_layout.addWidget(self.model_sources_lbl)
 
         self.download_progress = QProgressBar()
         self.download_progress.setRange(0, 100)

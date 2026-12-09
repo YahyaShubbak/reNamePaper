@@ -77,10 +77,13 @@ chmod +x install.sh start.sh
 
 ---
 
-## Drittanbieter-Komponenten & Lizenzen
+## Lizenz & Drittanbieter-Komponenten
 
+Dieses Projekt steht unter der **GNU Affero General Public License v3.0 (AGPL-3.0)** – siehe [LICENSE](LICENSE).
+
+Verwendete Drittanbieter-Komponenten:
 - [PyMuPDF](https://github.com/pymupdf/PyMuPDF) – **AGPL-3.0**
 - [PySide6-Essentials](https://doc.qt.io/qtforpython-6/) – **LGPL-3.0**
 - [requests](https://github.com/psf/requests) – **Apache-2.0**
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) (optional) – **MIT**
-- [Qwen3.5-2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) (optional) – **Apache-2.0**
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) (optionaler Download) – **MIT**
+- [Qwen3.5-2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) (optionaler Download) – **Apache-2.0**
