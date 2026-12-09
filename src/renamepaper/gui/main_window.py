@@ -32,13 +32,14 @@ from .. import __version__
 from ..config import ConfigStore
 from ..file_lock import suggest_unique_target, try_rename_pdf
 from ..formatter import build_filename
-from ..i18n import format_missing_warning, make_flag_icon, norm_lang, status_label, tr
+from ..i18n import format_missing_warning, localize_source, make_flag_icon, norm_lang, status_label, tr
 from ..journals import abbreviate_journal
 from ..local_llm import MODEL_DISPLAY_NAME, MODEL_SHORT_NAME, LocalTitleLLM, is_llama_cpp_available, is_model_ready
 from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, RenameStatus
 from ..title_shortener import summarize_title_detailed
 from .edit_dialog import EditPaperDialog
 from .settings_dialog import SettingsDialog
+from .styles import get_app_stylesheet
 from .workers import AnalyzePdfWorker
 
 
@@ -90,20 +91,20 @@ class DropZoneWidget(QFrame):
 
     _IDLE_STYLE = (
         "DropZoneWidget {"
-        "  background-color: #f8fafc;"
-        "  border: 2px dashed #94a3b8;"
-        "  border-radius: 10px;"
+        "  background-color: #fafbfc;"
+        "  border: 1.5px dashed #94a3b8;"
+        "  border-radius: 4px;"
         "}"
         "DropZoneWidget:hover {"
         "  background-color: #f1f5f9;"
-        "  border-color: #3b82f6;"
+        "  border-color: #2563eb;"
         "}"
     )
     _ACTIVE_STYLE = (
         "DropZoneWidget {"
         "  background-color: #eff6ff;"
-        "  border: 2px dashed #2563eb;"
-        "  border-radius: 10px;"
+        "  border: 1.5px dashed #2563eb;"
+        "  border-radius: 4px;"
         "}"
     )
 
@@ -111,18 +112,18 @@ class DropZoneWidget(QFrame):
         super().__init__(parent)
         self.setAcceptDrops(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(92)
-        self.setMaximumHeight(110)
+        self.setMinimumHeight(74)
+        self.setMaximumHeight(86)
         self.setStyleSheet(self._IDLE_STYLE)
 
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.setSpacing(4)
+        layout.setSpacing(2)
 
         self.title_lbl = QLabel()
         self.title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.title_lbl.setStyleSheet(
-            "font-size: 15px; font-weight: 600; color: #0f172a; background: transparent; border: none;"
+            "font-size: 14px; font-weight: 600; color: #1e293b; background: transparent; border: none;"
         )
 
         self.sub_lbl = QLabel()
@@ -222,76 +223,7 @@ class MainWindow(QMainWindow):
         return tr(self.lang, key, **kwargs)
 
     def _apply_global_style(self) -> None:
-        self.setStyleSheet(
-            """
-            QMainWindow, QWidget {
-                background-color: #ffffff;
-                color: #0f172a;
-                font-family: "Segoe UI", "Inter", "Ubuntu", "Noto Sans", "DejaVu Sans", sans-serif;
-                font-size: 13px;
-            }
-            QTableWidget {
-                background-color: #ffffff;
-                alternate-background-color: #f8fafc;
-                border: 1px solid #e2e8f0;
-                border-radius: 8px;
-                gridline-color: #f1f5f9;
-                selection-background-color: #dbeafe;
-                selection-color: #0f172a;
-                outline: none;
-            }
-            QHeaderView::section {
-                background-color: #f8fafc;
-                color: #334155;
-                font-weight: 600;
-                font-size: 12px;
-                padding: 7px 8px;
-                border: none;
-                border-bottom: 1px solid #e2e8f0;
-                border-right: 1px solid #f1f5f9;
-            }
-            QPushButton {
-                background-color: #f1f5f9;
-                color: #0f172a;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 6px 12px;
-                font-weight: 500;
-            }
-            QPushButton:hover {
-                background-color: #e2e8f0;
-            }
-            QPushButton:disabled {
-                color: #94a3b8;
-                background-color: #f8fafc;
-                border-color: #e2e8f0;
-            }
-            QPushButton#primaryBtn {
-                background-color: #2563eb;
-                color: #ffffff;
-                border: none;
-                padding: 8px 18px;
-                font-weight: 600;
-            }
-            QPushButton#primaryBtn:hover {
-                background-color: #1d4ed8;
-            }
-            QPushButton#primaryBtn:disabled {
-                background-color: #93c5fd;
-                color: #eff6ff;
-            }
-            QPushButton#flagBtn {
-                background-color: #f8fafc;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 3px 6px;
-            }
-            QPushButton#flagBtn:hover {
-                background-color: #e2e8f0;
-                border-color: #94a3b8;
-            }
-            """
-        )
+        self.setStyleSheet(get_app_stylesheet())
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -314,11 +246,12 @@ class MainWindow(QMainWindow):
         title_col.addWidget(self.fmt_lbl)
         top_bar.addLayout(title_col, 1)
 
-        # Flaggen-Sprachumschalter direkt neben Online DOI
+        # Kompakte rahmenlose Flagge direkt neben Online DOI
         self.lang_btn = QPushButton()
         self.lang_btn.setObjectName("flagBtn")
-        self.lang_btn.setFixedSize(38, 28)
-        self.lang_btn.setIconSize(QSize(24, 16))
+        self.lang_btn.setFlat(True)
+        self.lang_btn.setFixedSize(22, 18)
+        self.lang_btn.setIconSize(QSize(18, 12))
         self.lang_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.lang_btn.clicked.connect(self._on_toggle_language)
         top_bar.addWidget(self.lang_btn)
@@ -352,7 +285,7 @@ class MainWindow(QMainWindow):
         # --- Kontextuelles Banner für gesperrte PDFs ---
         self.lock_banner = QFrame()
         self.lock_banner.setStyleSheet(
-            "QFrame { background-color: #fff7ed; border: 1px solid #fdba74; border-radius: 7px; }"
+            "QFrame { background-color: #fff7ed; border: 1px solid #fdba74; border-radius: 4px; }"
         )
         lb_layout = QHBoxLayout(self.lock_banner)
         lb_layout.setContentsMargins(12, 7, 10, 7)
@@ -410,11 +343,7 @@ class MainWindow(QMainWindow):
         bottom_bar.setSpacing(8)
 
         self.version_lbl = QLabel(f"v{__version__}")
-        self.version_lbl.setStyleSheet(
-            "color: #64748b; font-size: 11px; font-weight: 600; "
-            "background-color: #f1f5f9; border: 1px solid #e2e8f0; "
-            "border-radius: 4px; padding: 2px 6px;"
-        )
+        self.version_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: 600;")
         bottom_bar.addWidget(self.version_lbl)
 
         self.summary_lbl = QLabel()
@@ -612,7 +541,7 @@ class MainWindow(QMainWindow):
             item.status_message = self._t("no_meta_msg")
         elif item.target_filename == item.current_path.name:
             item.status = RenameStatus.UNCHANGED
-            item.status_message = self._t("already_matching", source=item.metadata.source)
+            item.status_message = self._t("already_matching", source=localize_source(self.lang, item.metadata.source))
         elif item.metadata.has_unresolved_warnings:
             item.status = RenameStatus.WARNING
             warn_txt = format_missing_warning(self.lang, item.metadata.missing_fields, item.metadata.doc_type)
@@ -624,7 +553,7 @@ class MainWindow(QMainWindow):
             if item.metadata.doc_type == DocumentType.BOOK:
                 parts.append(self._t("book_badge"))
             if item.metadata.source:
-                parts.append(item.metadata.source)
+                parts.append(localize_source(self.lang, item.metadata.source))
             if item.metadata.title_was_shortened and item.metadata.full_title:
                 via = self._t("via_ai") if "Qwen" in item.metadata.title_summarized_by else self._t("via_rules")
                 parts.append(
@@ -1209,8 +1138,9 @@ class MainWindow(QMainWindow):
             self.llm_badge_btn.setText(self._t("llm_off"))
             self.llm_badge_btn.setToolTip(self._t("llm_off_tip"))
             self.llm_badge_btn.setStyleSheet(
-                "QPushButton { background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; "
-                "border-radius: 6px; padding: 5px 10px; font-size: 12px; }"
+                "QPushButton { background: transparent; color: #64748b; border: 1px solid #d5dbe3; "
+                "border-radius: 4px; padding: 4px 8px; font-size: 12px; }"
+                "QPushButton:hover { background: #f1f5f9; }"
             )
         elif is_llama_cpp_available() and is_model_ready(self.settings.local_llm_model_path):
             abs_hint = " + Abstract" if self.settings.local_llm_use_abstract else ""
@@ -1224,17 +1154,17 @@ class MainWindow(QMainWindow):
                 )
             )
             self.llm_badge_btn.setStyleSheet(
-                "QPushButton { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; "
-                "border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; }"
-                "QPushButton:hover { background: #d1fae5; }"
+                "QPushButton { background: transparent; color: #15803d; border: 1px solid #d5dbe3; "
+                "border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: 500; }"
+                "QPushButton:hover { background: #f1f5f9; }"
             )
         else:
             self.llm_badge_btn.setText(self._t("llm_missing"))
             self.llm_badge_btn.setToolTip(self._t("llm_missing_tip", display=MODEL_DISPLAY_NAME))
             self.llm_badge_btn.setStyleSheet(
-                "QPushButton { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; "
-                "border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; }"
-                "QPushButton:hover { background: #fef3c7; }"
+                "QPushButton { background: transparent; color: #b45309; border: 1px solid #d5dbe3; "
+                "border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: 500; }"
+                "QPushButton:hover { background: #f1f5f9; }"
             )
 
     def _reformat_pending_items(self) -> None:

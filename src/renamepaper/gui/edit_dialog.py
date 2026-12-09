@@ -21,10 +21,11 @@ from PySide6.QtWidgets import (
 )
 
 from ..formatter import build_filename
-from ..i18n import format_missing_warning, norm_lang, tr
+from ..i18n import format_missing_warning, localize_source, norm_lang, tr
 from ..local_llm import is_model_ready, is_runtime_ready
 from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, normalize_edition
 from ..title_shortener import summarize_title_detailed
+from .styles import get_app_stylesheet
 
 _MISSING_STYLE = (
     "QLineEdit { border: 1.5px solid #d97706; background-color: #fffbeb; border-radius: 4px; padding: 5px 8px; }"
@@ -54,6 +55,7 @@ class EditPaperDialog(QDialog):
         self.setWindowTitle(self._t("edit_title"))
         self.setMinimumWidth(640)
         self.setModal(True)
+        self.setStyleSheet(get_app_stylesheet())
 
         self._build_ui()
         self._load_values()
@@ -72,7 +74,7 @@ class EditPaperDialog(QDialog):
         header = QFrame()
         header.setObjectName("dialogHeader")
         header.setStyleSheet(
-            "QFrame#dialogHeader { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; }"
+            "QFrame#dialogHeader { background: #f8fafc; border: 1px solid #d5dbe3; border-radius: 4px; padding: 8px; }"
         )
         h_layout = QVBoxLayout(header)
         h_layout.setContentsMargins(10, 8, 10, 8)
@@ -83,7 +85,7 @@ class EditPaperDialog(QDialog):
         h_layout.addWidget(orig_lbl)
 
         unknown = "Unknown" if self.lang == "en" else "Unbekannt"
-        source_parts = [self._t("edit_source", src=self.edited_metadata.source or unknown)]
+        source_parts = [self._t("edit_source", src=localize_source(self.lang, self.edited_metadata.source) or unknown)]
         if self.edited_metadata.page_count:
             source_parts.append(self._t("edit_pages_count", n=self.edited_metadata.page_count))
         if self.edited_metadata.doi:
@@ -104,7 +106,7 @@ class EditPaperDialog(QDialog):
         self.warning_banner.setWordWrap(True)
         self.warning_banner.setStyleSheet(
             "background: #fffbeb; color: #92400e; border: 1px solid #fcd34d; "
-            "border-radius: 6px; padding: 8px 10px; font-size: 12px;"
+            "border-radius: 4px; padding: 8px 10px; font-size: 12px;"
         )
         root.addWidget(self.warning_banner)
 
@@ -232,12 +234,8 @@ class EditPaperDialog(QDialog):
 
         self.cancel_btn = QPushButton(self._t("btn_cancel"))
         self.save_btn = QPushButton(self._t("btn_apply"))
+        self.save_btn.setObjectName("primaryBtn")
         self.save_btn.setDefault(True)
-        self.save_btn.setStyleSheet(
-            "QPushButton { background: #2563eb; color: white; border: none; border-radius: 5px; "
-            "padding: 7px 18px; font-weight: 600; }"
-            "QPushButton:hover { background: #1d4ed8; }"
-        )
         btn_row.addWidget(self.cancel_btn)
         btn_row.addWidget(self.save_btn)
         root.addLayout(btn_row)

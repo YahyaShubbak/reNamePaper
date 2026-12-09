@@ -40,6 +40,7 @@ from ..local_llm import (
     resolve_model_path,
 )
 from ..models import AppSettings
+from .styles import get_app_stylesheet
 
 
 class _ModelDownloadThread(QThread):
@@ -113,6 +114,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle(self._t("settings_title"))
         self.setMinimumSize(620, 520)
         self.setModal(True)
+        self.setStyleSheet(get_app_stylesheet())
 
         self._build_ui()
         self._load_values()
@@ -148,6 +150,7 @@ class SettingsDialog(QDialog):
 
         self.max_title_spin = QSpinBox()
         self.max_title_spin.setRange(30, 160)
+        self.max_title_spin.setMaximumWidth(140)
         self.max_title_spin.setSuffix(self._t("set_chars_suffix"))
         f_form.addRow(self._t("set_max_title"), self.max_title_spin)
 
@@ -238,12 +241,8 @@ class SettingsDialog(QDialog):
         btn_row.addStretch(1)
         cancel_btn = QPushButton(self._t("btn_cancel"))
         self.save_btn = QPushButton(self._t("btn_save"))
+        self.save_btn.setObjectName("primaryBtn")
         self.save_btn.setDefault(True)
-        self.save_btn.setStyleSheet(
-            "QPushButton { background: #2563eb; color: white; border: none; border-radius: 5px; "
-            "padding: 7px 18px; font-weight: 600; }"
-            "QPushButton:hover { background: #1d4ed8; }"
-        )
         btn_row.addWidget(cancel_btn)
         btn_row.addWidget(self.save_btn)
         root.addLayout(btn_row)

@@ -1,4 +1,4 @@
-"""Zweisprachige UI-Übersetzungen (Deutsch / Englisch) und Vektor-Flaggen-Icons für RenamePaper."""
+"""Zweisprachige UI-Übersetzungen (Deutsch / Englisch) und kompakte Vektor-Flaggen für RenamePaper."""
 
 from __future__ import annotations
 
@@ -9,78 +9,78 @@ from .models import DocumentType, RenameStatus
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "de": {
-        "window_title": "RenamePaper – PDF Paper Umbenennen",
-        "format_subtitle": "Paper: Jahr-Autor-Journal-Vol-Pages-Titel  ·  Buch: Jahr-Autor-Titel-Auflage",
-        "online_doi": "Online DOI (Crossref)",
+        "window_title": "RenamePaper – PDF Umbenennen",
+        "format_subtitle": "Paper: Jahr-Autor-Journal-Vol-Pages-Titel  |  Buch: Jahr-Autor-Titel-Auflage",
+        "online_doi": "Online DOI",
         "online_doi_tip": (
             "Fragt gefundene DOIs bei api.crossref.org ab (Hybrid-Modus). "
             "Deaktivieren für reinen Offline-Betrieb."
         ),
-        "lang_btn_tip": "Sprache: Deutsch – Klicken zum Wechseln auf Englisch",
-        "always_on_top": "Immer im Vordergrund",
-        "settings_btn": "⚙ Einstellungen",
+        "lang_btn_tip": "Sprache: Deutsch (klicken für Englisch)",
+        "always_on_top": "Im Vordergrund",
+        "settings_btn": "Einstellungen",
         "llm_off": "KI: Aus",
-        "llm_off_tip": "Lokale KI-Titelzusammenfassung ist deaktiviert (Regel-Fallback aktiv).",
-        "llm_ready": "🧠 {model} bereit",
-        "llm_ready_tip": "Lokales KI-Modell {display}{abs_hint} aktiv für Titel > {max_len} Zeichen.",
-        "llm_missing": "⬇ KI-Modell fehlt",
+        "llm_off_tip": "Lokale KI-Zusammenfassung ist deaktiviert (Regel-Fallback aktiv).",
+        "llm_ready": "● {model}",
+        "llm_ready_tip": "Lokales KI-Modell {display}{abs_hint} bereit (Titel > {max_len} Zeichen).",
+        "llm_missing": "○ KI-Modell fehlt",
         "llm_missing_tip": (
             "{display} ist noch nicht heruntergeladen (aktuell aktiver Regel-Fallback). "
             "Klicken zum Herunterladen in den Einstellungen."
         ),
-        "drop_title": "📄  PDF-Paper oder Bücher hier per Drag & Drop ablegen",
-        "drop_sub": "Einzelne Dateien, mehrere PDFs oder ganze Ordner — oder hier klicken zum Auswählen",
+        "drop_title": "PDF-Paper oder Bücher hier ablegen",
+        "drop_sub": "Einzelne Dateien, mehrere PDFs oder Ordner — oder klicken zum Auswählen",
         "lock_banner": (
-            "🔒 {count} PDF-Datei(en) sind noch geöffnet. Bitte im PDF-Reader schließen – "
+            "{count} PDF-Datei(en) sind noch geöffnet. Bitte im PDF-Reader schließen – "
             "der neue Name wird danach automatisch übertragen."
         ),
         "check_now": "Jetzt prüfen",
-        "preview_heading": "Vorschau der neuen Dateinamen",
-        "preview_tip": "Tipp: Rechtsklick oder Doppelklick auf eine Zeile zum Bearbeiten",
+        "preview_heading": "Vorschau",
+        "preview_tip": "Rechtsklick oder Doppelklick zum Bearbeiten",
         "col_status": "Status",
         "col_original": "Aktueller Dateiname",
-        "col_target": "Vorgeschlagener neuer Name",
-        "col_info": "Hinweis / Quelle",
+        "col_target": "Neuer Dateiname",
+        "col_info": "Quelle / Hinweis",
         "no_files": "Keine Dateien geladen",
         "sum_files": "{n} Datei(en)",
-        "sum_analyzing": "{n} analysiert...",
+        "sum_analyzing": "{n} analysiert…",
         "sum_warnings": "{n} Warnung(en)",
         "sum_locked": "{n} gesperrt",
         "sum_done": "{n} erledigt",
         "clear_done": "Erledigte entfernen",
         "clear_all": "Liste leeren",
-        "undo": "↩ Rückgängig",
-        "accept_all": "Alle akzeptieren & umbenennen",
-        "accept_all_n": "Alle akzeptieren & umbenennen ({n})",
+        "undo": "Rückgängig",
+        "accept_all": "Alle umbenennen",
+        "accept_all_n": "Alle umbenennen ({n})",
         "select_pdfs_title": "PDF-Dateien auswählen",
         "pdf_filter": "PDF-Dateien (*.pdf)",
-        "analyzing_msg": "Analysiere PDF...",
+        "analyzing_msg": "Analysiere PDF…",
         "no_meta_msg": "Keine Metadaten erkannt – bitte manuell bearbeiten",
         "already_matching": "{source} · Name bereits passend",
-        "book_badge": "📚 Buch",
+        "book_badge": "Buch",
         "title_short_tag": "Titel ({via}: {full}→{short})",
         "via_ai": "KI",
         "via_rules": "Regeln",
         "warn_ignored_tag": "Warnung ignoriert",
-        "ready_msg": "Bereit zum Umbenennen",
-        "renamed_msg": "Erfolgreich umbenannt",
-        "renamed_auto_msg": "Nachträglich automatisch umbenannt",
-        "restored_pending_msg": "Aus voriger Sitzung vorgemerkt – warte auf Schließen...",
-        "missing_prefix": "Nicht erkannt: {fields}",
+        "ready_msg": "Bereit",
+        "renamed_msg": "Umbenannt",
+        "renamed_auto_msg": "Nachträglich umbenannt",
+        "restored_pending_msg": "Aus voriger Sitzung vorgemerkt – warte auf Schließen…",
+        "missing_prefix": "Fehlt: {fields}",
         "tip_new_name": "Neuer Name: {name}",
         "tip_full_title": "Voller Titel: {title}",
-        "ctx_edit": "✏️  Bearbeiten…",
-        "ctx_rename_one": "✅  Nur diese Datei umbenennen",
-        "ctx_ignore_warn": "✓  Warnung ignorieren",
-        "ctx_retry_lock": "🔁  Umbenennen jetzt erneut versuchen",
-        "ctx_cancel_wait": "⏹  Warten auf Schließen abbrechen",
-        "ctx_as_paper": "📄  Als Paper behandeln",
-        "ctx_as_book": "📚  Als Buch behandeln",
-        "ctx_reanalyze": "🔄  Erneut analysieren",
-        "ctx_open_pdf": "📄  PDF öffnen",
-        "ctx_reveal_win": "📁  Im Explorer anzeigen",
-        "ctx_reveal_unix": "📁  Im Dateimanager anzeigen",
-        "ctx_remove": "🗑️  Aus Liste entfernen",
+        "ctx_edit": "Bearbeiten…",
+        "ctx_rename_one": "Nur diese Datei umbenennen",
+        "ctx_ignore_warn": "Warnung ignorieren",
+        "ctx_retry_lock": "Umbenennen jetzt erneut versuchen",
+        "ctx_cancel_wait": "Warten auf Schließen abbrechen",
+        "ctx_as_paper": "Als Paper behandeln",
+        "ctx_as_book": "Als Buch behandeln",
+        "ctx_reanalyze": "Erneut analysieren",
+        "ctx_open_pdf": "PDF öffnen",
+        "ctx_reveal_win": "Im Explorer anzeigen",
+        "ctx_reveal_unix": "Im Dateimanager anzeigen",
+        "ctx_remove": "Aus Liste entfernen",
         "already_renamed_title": "Bereits umbenannt",
         "already_renamed_body": "Diese Datei wurde bereits umbenannt in:\n{name}",
         "file_missing_title": "Datei fehlt",
@@ -95,7 +95,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "Möchtest du die fehlenden Angaben ignorieren und trotzdem umbenennen, "
             "oder erst per Rechtsklick/Doppelklick nachtragen?"
         ),
-        "warn_dialog_ignore_btn": "Fehlende ignorieren && umbenennen",
+        "warn_dialog_ignore_btn": "Ignorieren && umbenennen",
         "warn_dialog_cancel_btn": "Abbrechen (erst bearbeiten)",
         "invalid_target_msg": "Kein gültiger Zielname vorhanden – bitte bearbeiten.",
         "collision_title": "Dateiname existiert bereits",
@@ -130,12 +130,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "edit_shortener": "Titelkürzer: {by}",
         "edit_abstract_found": "Abstract erkannt",
         "edit_warn_banner": (
-            "⚠ {warn} — Fehlende Felder sind gelb markiert. "
+            "{warn} — Fehlende Felder sind markiert. "
             "Du kannst sie nachtragen oder leer lassen (ignorieren)."
         ),
         "edit_doc_type": "Dokumenttyp:",
-        "edit_type_paper": "📄 Paper (Jahr-Autor-Journal-Volume-Pages-Titel)",
-        "edit_type_book": "📚 Buch (Jahr-Autor-Titel-Auflage)",
+        "edit_type_paper": "Paper (Jahr-Autor-Journal-Volume-Pages-Titel)",
+        "edit_type_book": "Buch (Jahr-Autor-Titel-Auflage)",
         "edit_year": "Jahr:",
         "edit_year_ph": "z. B. 2015",
         "edit_author_paper": "Erstautor:",
@@ -154,8 +154,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "edit_title_lbl": "Titel:",
         "edit_title_ph": "Titel oder Kurzfassung für den Dateinamen",
         "edit_title_len": "{cur} / {max} Zeichen",
-        "edit_use_full": "Vollen Titel verwenden",
-        "edit_ai_shorten": "✨ Mit KI kürzen (≤{max})",
+        "edit_use_full": "Vollen Titel übernehmen",
+        "edit_ai_shorten": "Per KI kürzen (≤{max})",
         "edit_rule_shorten": "Auf ≤{max} Z. kürzen",
         "edit_full_title": "Vollständiger Titel: {title}",
         "edit_direct_override": "Dateinamen direkt frei bearbeiten (überschreibt Einzelfelder)",
@@ -180,21 +180,21 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_chars_suffix": " Zeichen",
         "set_underscores": "Unterstriche (_) statt Leerzeichen verwenden",
         "set_confirm_warn": "Vor Umbenennen nachfragen, falls Angaben fehlen",
-        "grp_llm": "Integriertes lokales KI-Modell ({model})",
-        "set_llm_enable": "Lange Titel lokal mit {model} inhaltlich zusammenfassen (ohne Ollama)",
-        "set_llm_abstract": "Abstract und Keywords aus der PDF für präzisere Zusammenfassungen einbeziehen",
+        "grp_llm": "Lokales KI-Modell ({model})",
+        "set_llm_enable": "Lange Titel lokal mit {model} zusammenfassen (ohne Ollama)",
+        "set_llm_abstract": "Abstract und Keywords aus der PDF für bessere Zusammenfassungen einbeziehen",
         "set_llm_extract": "Fehlende Metadaten per KI auslesen (falls keine DOI gefunden oder bei Büchern)",
-        "set_model_ready": "✅ KI-Engine & Modell bereit ({gb:.2f} GB) — {path}",
-        "set_model_ready_btn": "✅ Modell & Engine installiert",
-        "set_engine_missing": "ℹ Modell vorhanden, aber die offizielle llama.cpp-Engine (~25 MB) fehlt noch.",
-        "set_engine_dl_btn": "⬇ KI-Engine herunterladen (~25 MB)",
+        "set_model_ready": "Status: Bereit ({gb:.2f} GB) — {path}",
+        "set_model_ready_btn": "Modell && Engine installiert",
+        "set_engine_missing": "Status: Modell vorhanden, llama.cpp-Engine (~25 MB) fehlt noch.",
+        "set_engine_dl_btn": "KI-Engine laden (~25 MB)",
         "set_model_missing": (
-            "ℹ Modell noch nicht heruntergeladen – solange greift der Offline-Regelkürzer.\n"
+            "Status: Nicht heruntergeladen (aktuell aktiver Offline-Regelkürzer).\n"
             "Zielpfad: {path}"
         ),
-        "set_model_dl_btn": "⬇ KI-Engine & Modell laden ({size})",
-        "set_pick_gguf": "📂 GGUF wählen…",
-        "set_delete_model": "🗑️ Modell löschen",
+        "set_model_dl_btn": "KI-Engine && Modell laden ({size})",
+        "set_pick_gguf": "GGUF wählen…",
+        "set_delete_model": "Modell löschen",
         "set_connecting": "Verbinde mit Hugging Face…",
         "set_cancelling": "Breche Download ab…",
         "set_dl_engine_pct": "Lade KI-Engine (llama.cpp)… {dl:.0f} / {tot:.0f} MB ({pct} %)",
@@ -214,82 +214,82 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "set_journals_col1": "Voller Journalname",
         "set_journals_col2": "Gewünschte Abkürzung",
-        "set_journals_add": "+ Eintrag hinzufügen",
-        "set_journals_rem": "− Markierte entfernen",
+        "set_journals_add": "Hinzufügen",
+        "set_journals_rem": "Markierte entfernen",
     },
     "en": {
         "window_title": "RenamePaper – Rename PDF Papers",
-        "format_subtitle": "Paper: Year-Author-Journal-Vol-Pages-Title  ·  Book: Year-Author-Title-Edition",
-        "online_doi": "Online DOI (Crossref)",
+        "format_subtitle": "Paper: Year-Author-Journal-Vol-Pages-Title  |  Book: Year-Author-Title-Edition",
+        "online_doi": "Online DOI",
         "online_doi_tip": (
             "Looks up detected DOIs via api.crossref.org (hybrid mode). "
             "Disable for strictly offline extraction."
         ),
-        "lang_btn_tip": "Language: English – Click to switch to German",
+        "lang_btn_tip": "Language: English (click for German)",
         "always_on_top": "Always on Top",
-        "settings_btn": "⚙ Settings",
+        "settings_btn": "Settings",
         "llm_off": "AI: Off",
         "llm_off_tip": "Local AI title summarization is disabled (offline rule fallback active).",
-        "llm_ready": "🧠 {model} ready",
-        "llm_ready_tip": "Local AI model {display}{abs_hint} active for titles > {max_len} characters.",
-        "llm_missing": "⬇ AI Model Missing",
+        "llm_ready": "● {model}",
+        "llm_ready_tip": "Local AI model {display}{abs_hint} ready (titles > {max_len} chars).",
+        "llm_missing": "○ AI Model Missing",
         "llm_missing_tip": (
             "{display} has not been downloaded yet (rule-based fallback active). "
             "Click to download in Settings."
         ),
-        "drop_title": "📄  Drag & drop PDF papers or books here",
-        "drop_sub": "Single files, multiple PDFs, or entire folders — or click here to browse",
+        "drop_title": "Drop PDF papers or books here",
+        "drop_sub": "Single files, multiple PDFs, or folders — or click to browse",
         "lock_banner": (
-            "🔒 {count} PDF file(s) are currently open. Please close them in your PDF reader – "
+            "{count} PDF file(s) are currently open. Please close them in your PDF reader – "
             "the new filename will be applied automatically afterwards."
         ),
         "check_now": "Check Now",
-        "preview_heading": "Proposed New Filenames",
-        "preview_tip": "Tip: Right-click or double-click any row to edit",
+        "preview_heading": "Preview",
+        "preview_tip": "Right-click or double-click any row to edit",
         "col_status": "Status",
         "col_original": "Current Filename",
-        "col_target": "Proposed New Name",
-        "col_info": "Details / Source",
+        "col_target": "New Filename",
+        "col_info": "Source / Details",
         "no_files": "No files loaded",
         "sum_files": "{n} file(s)",
-        "sum_analyzing": "{n} analyzing...",
+        "sum_analyzing": "{n} analyzing…",
         "sum_warnings": "{n} warning(s)",
         "sum_locked": "{n} locked",
         "sum_done": "{n} done",
         "clear_done": "Clear Done",
         "clear_all": "Clear All",
-        "undo": "↩ Undo",
-        "accept_all": "Accept All & Rename",
-        "accept_all_n": "Accept All & Rename ({n})",
+        "undo": "Undo",
+        "accept_all": "Rename All",
+        "accept_all_n": "Rename All ({n})",
         "select_pdfs_title": "Select PDF Files",
         "pdf_filter": "PDF Files (*.pdf)",
-        "analyzing_msg": "Analyzing PDF...",
+        "analyzing_msg": "Analyzing PDF…",
         "no_meta_msg": "No metadata detected – please edit manually",
         "already_matching": "{source} · Filename already matches",
-        "book_badge": "📚 Book",
+        "book_badge": "Book",
         "title_short_tag": "Title ({via}: {full}→{short})",
         "via_ai": "AI",
         "via_rules": "Rules",
         "warn_ignored_tag": "Warning ignored",
-        "ready_msg": "Ready to rename",
-        "renamed_msg": "Renamed successfully",
-        "renamed_auto_msg": "Automatically renamed after closing",
-        "restored_pending_msg": "Restored from previous session – waiting for close...",
+        "ready_msg": "Ready",
+        "renamed_msg": "Renamed",
+        "renamed_auto_msg": "Renamed after closing",
+        "restored_pending_msg": "Restored from previous session – waiting for close…",
         "missing_prefix": "Missing: {fields}",
         "tip_new_name": "New name: {name}",
         "tip_full_title": "Full title: {title}",
-        "ctx_edit": "✏️  Edit…",
-        "ctx_rename_one": "✅  Rename this file only",
-        "ctx_ignore_warn": "✓  Ignore warning",
-        "ctx_retry_lock": "🔁  Retry rename now",
-        "ctx_cancel_wait": "⏹  Cancel waiting for close",
-        "ctx_as_paper": "📄  Treat as Paper",
-        "ctx_as_book": "📚  Treat as Book",
-        "ctx_reanalyze": "🔄  Re-analyze",
-        "ctx_open_pdf": "📄  Open PDF",
-        "ctx_reveal_win": "📁  Show in Explorer",
-        "ctx_reveal_unix": "📁  Show in File Manager",
-        "ctx_remove": "🗑️  Remove from list",
+        "ctx_edit": "Edit…",
+        "ctx_rename_one": "Rename this file only",
+        "ctx_ignore_warn": "Ignore warning",
+        "ctx_retry_lock": "Retry rename now",
+        "ctx_cancel_wait": "Cancel waiting for close",
+        "ctx_as_paper": "Treat as Paper",
+        "ctx_as_book": "Treat as Book",
+        "ctx_reanalyze": "Re-analyze",
+        "ctx_open_pdf": "Open PDF",
+        "ctx_reveal_win": "Show in Explorer",
+        "ctx_reveal_unix": "Show in File Manager",
+        "ctx_remove": "Remove from list",
         "already_renamed_title": "Already Renamed",
         "already_renamed_body": "This file has already been renamed to:\n{name}",
         "file_missing_title": "File Missing",
@@ -304,7 +304,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "Would you like to ignore the missing fields and rename anyway, "
             "or cancel to edit them first via right-click/double-click?"
         ),
-        "warn_dialog_ignore_btn": "Ignore Missing && Rename",
+        "warn_dialog_ignore_btn": "Ignore && Rename",
         "warn_dialog_cancel_btn": "Cancel (Edit First)",
         "invalid_target_msg": "No valid target filename – please edit.",
         "collision_title": "File Already Exists",
@@ -339,12 +339,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "edit_shortener": "Title shortener: {by}",
         "edit_abstract_found": "Abstract detected",
         "edit_warn_banner": (
-            "⚠ {warn} — Missing fields are highlighted in yellow. "
+            "{warn} — Missing fields are highlighted. "
             "You can fill them in or leave them empty (ignore)."
         ),
         "edit_doc_type": "Document Type:",
-        "edit_type_paper": "📄 Paper (Year-Author-Journal-Volume-Pages-Title)",
-        "edit_type_book": "📚 Book (Year-Author-Title-Edition)",
+        "edit_type_paper": "Paper (Year-Author-Journal-Volume-Pages-Title)",
+        "edit_type_book": "Book (Year-Author-Title-Edition)",
         "edit_year": "Year:",
         "edit_year_ph": "e.g. 2015",
         "edit_author_paper": "First Author:",
@@ -364,7 +364,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "edit_title_ph": "Title or summary for the filename",
         "edit_title_len": "{cur} / {max} chars",
         "edit_use_full": "Use Full Title",
-        "edit_ai_shorten": "✨ AI Shorten (≤{max})",
+        "edit_ai_shorten": "AI Shorten (≤{max})",
         "edit_rule_shorten": "Shorten to ≤{max}",
         "edit_full_title": "Full title: {title}",
         "edit_direct_override": "Edit filename directly (overrides individual fields)",
@@ -389,21 +389,21 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_chars_suffix": " chars",
         "set_underscores": "Use underscores (_) instead of spaces",
         "set_confirm_warn": "Ask before renaming when metadata fields are missing",
-        "grp_llm": "Integrated Local AI Model ({model})",
+        "grp_llm": "Local AI Model ({model})",
         "set_llm_enable": "Summarize long titles locally with {model} (no Ollama needed)",
         "set_llm_abstract": "Include PDF abstract and keywords for better summaries",
         "set_llm_extract": "Use AI to extract missing metadata (when no DOI is found or for books)",
-        "set_model_ready": "✅ AI engine & model ready ({gb:.2f} GB) — {path}",
-        "set_model_ready_btn": "✅ Model & Engine Installed",
-        "set_engine_missing": "ℹ Model is present, but the official llama.cpp engine (~25 MB) is missing.",
-        "set_engine_dl_btn": "⬇ Download AI Engine (~25 MB)",
+        "set_model_ready": "Status: Ready ({gb:.2f} GB) — {path}",
+        "set_model_ready_btn": "Model && Engine Installed",
+        "set_engine_missing": "Status: Model present, llama.cpp engine (~25 MB) is missing.",
+        "set_engine_dl_btn": "Download AI Engine (~25 MB)",
         "set_model_missing": (
-            "ℹ Model not downloaded yet – offline rule shortener is active meanwhile.\n"
+            "Status: Not downloaded (offline rule shortener active).\n"
             "Target path: {path}"
         ),
-        "set_model_dl_btn": "⬇ Download AI Engine & Model ({size})",
-        "set_pick_gguf": "📂 Choose GGUF…",
-        "set_delete_model": "🗑️ Delete Model",
+        "set_model_dl_btn": "Download AI Engine && Model ({size})",
+        "set_pick_gguf": "Choose GGUF…",
+        "set_delete_model": "Delete Model",
         "set_connecting": "Connecting to Hugging Face…",
         "set_cancelling": "Cancelling download…",
         "set_dl_engine_pct": "Downloading AI engine (llama.cpp)… {dl:.0f} / {tot:.0f} MB ({pct}%)",
@@ -423,29 +423,29 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "set_journals_col1": "Full Journal Name",
         "set_journals_col2": "Preferred Abbreviation",
-        "set_journals_add": "+ Add Entry",
-        "set_journals_rem": "− Remove Selected",
+        "set_journals_add": "Add Entry",
+        "set_journals_rem": "Remove Selected",
     },
 }
 
 STATUS_LABELS: dict[str, dict[RenameStatus, str]] = {
     "de": {
-        RenameStatus.ANALYZING: "⏳ Analysiere...",
-        RenameStatus.READY: "● Bereit",
-        RenameStatus.WARNING: "⚠ Warnung",
-        RenameStatus.LOCKED_PENDING: "🔒 Gesperrt",
-        RenameStatus.RENAMED: "✅ Umbenannt",
-        RenameStatus.UNCHANGED: "— Unverändert",
-        RenameStatus.ERROR: "✖ Fehler",
+        RenameStatus.ANALYZING: "Analysiere…",
+        RenameStatus.READY: "Bereit",
+        RenameStatus.WARNING: "Warnung",
+        RenameStatus.LOCKED_PENDING: "Gesperrt",
+        RenameStatus.RENAMED: "Umbenannt",
+        RenameStatus.UNCHANGED: "Unverändert",
+        RenameStatus.ERROR: "Fehler",
     },
     "en": {
-        RenameStatus.ANALYZING: "⏳ Analyzing...",
-        RenameStatus.READY: "● Ready",
-        RenameStatus.WARNING: "⚠ Warning",
-        RenameStatus.LOCKED_PENDING: "🔒 Locked",
-        RenameStatus.RENAMED: "✅ Renamed",
-        RenameStatus.UNCHANGED: "— Unchanged",
-        RenameStatus.ERROR: "✖ Error",
+        RenameStatus.ANALYZING: "Analyzing…",
+        RenameStatus.READY: "Ready",
+        RenameStatus.WARNING: "Warning",
+        RenameStatus.LOCKED_PENDING: "Locked",
+        RenameStatus.RENAMED: "Renamed",
+        RenameStatus.UNCHANGED: "Unchanged",
+        RenameStatus.ERROR: "Error",
     },
 }
 
@@ -487,6 +487,29 @@ def status_label(lang: str, status: RenameStatus) -> str:
     return STATUS_LABELS[norm_lang(lang)][status]
 
 
+def localize_source(lang: str, source: str) -> str:
+    """Übersetzt interne Quellen-Labels konsistent in beide Richtungen (DE <-> EN)."""
+    if not source:
+        return source
+    s = source
+    pairs = (
+        ("(Lokal)", "(Local)"),
+        ("(bearbeitet)", "(edited)"),
+        ("Heuristik (Crossref nicht erreichbar)", "Heuristic (Crossref unreachable)"),
+        ("Heuristik (Offline)", "Heuristic (Offline)"),
+        ("PDF-Metadaten (Offline)", "PDF Metadata (Offline)"),
+        ("Manuell", "Manual"),
+        ("Warteschlange", "Queue"),
+    )
+    target_en = norm_lang(lang) == "en"
+    for de_s, en_s in pairs:
+        if target_en:
+            s = s.replace(de_s, en_s)
+        else:
+            s = s.replace(en_s, de_s)
+    return s
+
+
 def format_missing_warning(lang: str, missing_fields: list[str], doc_type: DocumentType) -> str:
     if not missing_fields:
         return ""
@@ -498,9 +521,9 @@ def format_missing_warning(lang: str, missing_fields: list[str], doc_type: Docum
     return tr(lang, "missing_prefix", fields=", ".join(labels))
 
 
-def make_flag_icon(lang: str, width: int = 24, height: int = 16) -> QIcon:
-    """Zeichnet gestochen scharfe Vektor-Flaggen (Deutschland / England) ohne Emoji-Schriftabhängigkeit."""
-    scale = 2  # HiDPI-scharf
+def make_flag_icon(lang: str, width: int = 18, height: int = 12) -> QIcon:
+    """Zeichnet eine kleine, schlichte Vektor-Flagge (Deutschland / England) ohne Rahmenbox."""
+    scale = 2
     pw, ph = width * scale, height * scale
     pix = QPixmap(pw, ph)
     pix.fill(Qt.GlobalColor.transparent)
@@ -508,31 +531,28 @@ def make_flag_icon(lang: str, width: int = 24, height: int = 16) -> QIcon:
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-    rect = QRectF(1.0, 1.0, pw - 2.0, ph - 2.0)
+    rect = QRectF(0.75, 0.75, pw - 1.5, ph - 1.5)
     clip = QPainterPath()
-    clip.addRoundedRect(rect, 4.0, 4.0)
+    clip.addRoundedRect(rect, 2.0, 2.0)
     painter.setClipPath(clip)
 
     if norm_lang(lang) == "en":
-        # Englandflagge (St. George's Cross: weiß mit zentriertem rotem Kreuz)
         painter.fillRect(rect, QColor("#FFFFFF"))
         red = QColor("#CE1124")
-        cross_t = max(4.0, round(ph * 0.22))
+        cross_t = max(3.5, round(ph * 0.22))
         cx = pw / 2.0
         cy = ph / 2.0
         painter.fillRect(QRectF(cx - cross_t / 2.0, 0.0, cross_t, ph), red)
         painter.fillRect(QRectF(0.0, cy - cross_t / 2.0, pw, cross_t), red)
     else:
-        # Deutschlandflagge (Schwarz-Rot-Gold)
         band_h = ph / 3.0
         painter.fillRect(QRectF(0.0, 0.0, pw, band_h + 0.5), QColor("#111111"))
         painter.fillRect(QRectF(0.0, band_h, pw, band_h + 0.5), QColor("#DD0000"))
         painter.fillRect(QRectF(0.0, band_h * 2.0, pw, band_h + 1.0), QColor("#FFCE00"))
 
-    # Dezenter Rahmen, damit besonders die weiße Englandflagge klar sichtbar ist
     painter.setClipping(False)
-    painter.setPen(QPen(QColor("#94a3b8"), 1.5))
-    painter.drawRoundedRect(rect, 4.0, 4.0)
+    painter.setPen(QPen(QColor("#cbd5e1"), 1.0))
+    painter.drawRoundedRect(rect, 2.0, 2.0)
     painter.end()
 
     pix.setDevicePixelRatio(scale)

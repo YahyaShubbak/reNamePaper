@@ -140,13 +140,16 @@ def test_language_flag_toggle_switches_gui_between_de_and_en(tmp_path: Path):
     store = ConfigStore(config_dir=tmp_path / "cfg")
     win = MainWindow(config_store=store)
 
-    # Standardmäßig Deutsch + Version 0.7 sichtbar
+    # Standardmäßig Deutsch + Version 0.7 sichtbar + schlichte rahmenlose Flagge
     assert win.lang == "de"
     assert win.version_lbl.text() == "v0.7"
     assert "Umbenennen" in win.windowTitle()
     assert win.clear_all_btn.text() == "Liste leeren"
-    assert win.settings_btn.text() == "⚙ Einstellungen"
+    assert win.settings_btn.text() == "Einstellungen"
     assert not win.lang_btn.icon().isNull()
+    assert win.lang_btn.isFlat() is True
+    assert win.lang_btn.width() <= 24
+    assert "check.svg" in win.styleSheet()
 
     # Klick auf Deutschlandflagge -> Englandflagge & englische GUI
     win.lang_btn.click()
@@ -154,8 +157,8 @@ def test_language_flag_toggle_switches_gui_between_de_and_en(tmp_path: Path):
     assert store.load_settings().language == "en"
     assert "Rename PDF Papers" in win.windowTitle()
     assert win.clear_all_btn.text() == "Clear All"
-    assert win.settings_btn.text() == "⚙ Settings"
-    assert "Drag & drop" in win.drop_zone.title_lbl.text()
+    assert win.settings_btn.text() == "Settings"
+    assert "Drop PDF papers or books here" in win.drop_zone.title_lbl.text()
 
     # Auch Dialoge laufen auf Englisch
     s_dlg = SettingsDialog(win.settings, {})
