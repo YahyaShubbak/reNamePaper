@@ -52,10 +52,9 @@ echo      "%VENV_DIR%"
 echo   2. Installiert RenamePaper und alle benoetigten Pakete NUR in ".venv":
 echo      - PySide6-Essentials  (Desktop-Oberflaeche)
 echo      - PyMuPDF             (lokales Auslesen von PDF-Text ^& Abstract)
-echo      - requests            (Crossref DOI-Abfrage)
-echo      - llama-cpp-python    (lokale KI-Engine fuer Titel-Zusammenfassungen)
+echo      - requests            (Crossref DOI-Abfrage ^& lokaler KI-Connector)
 echo   3. Prueft alle Abhaengigkeiten (pip check) und fuehrt einen Selbsttest aus.
-echo   4. Optional: Laedt das lokale KI-Modell Qwen3.5-2B (~1,3 GB)
+echo   4. Optional: Laedt die offizielle llama.cpp-Engine (~25 MB) + Qwen3.5-2B (~1,3 GB)
 echo      fuer inhaltliche Titel-Zusammenfassungen herunter (ohne Ollama).
 echo   5. Optional: Erstellt eine Desktop-Verknuepfung fuer RenamePaper.
 echo.
@@ -87,8 +86,8 @@ if !errorlevel! neq 0 (
 )
 
 echo.
-echo [3/4] Installiere Pakete aus requirements.txt (inkl. llama-cpp-python) ...
-"%VENV_PYTHON%" -m pip install --only-binary=llama-cpp-python -r requirements.txt
+echo [3/4] Installiere Pakete aus requirements.txt ...
+"%VENV_PYTHON%" -m pip install -r requirements.txt
 if !errorlevel! neq 0 (
     echo [FEHLER] Installation der Pakete fehlgeschlagen.
     if /i not "%CLI_MODE%"=="--no-prompt" pause
@@ -109,7 +108,7 @@ if !errorlevel! neq 0 (
     echo [WARNUNG] pip check hat Hinweise gemeldet ^(siehe oben^).
 )
 
-"%VENV_PYTHON%" -c "import PySide6, pymupdf, requests, llama_cpp, renamepaper"
+"%VENV_PYTHON%" -c "import PySide6, pymupdf, requests, renamepaper"
 if !errorlevel! neq 0 (
     echo [FEHLER] Selbsttest fehlgeschlagen.
     if /i not "%CLI_MODE%"=="--no-prompt" pause
@@ -263,7 +262,7 @@ if !UPD_CODE!==10 (
 echo.
 echo Aktualisiere RenamePaper-Paketverknuepfung ...
 "%VENV_PYTHON%" -m pip install --no-deps -e . --quiet
-"%VENV_PYTHON%" -c "import PySide6, pymupdf, requests, llama_cpp, renamepaper"
+"%VENV_PYTHON%" -c "import PySide6, pymupdf, requests, renamepaper"
 if !errorlevel! neq 0 (
     echo [FEHLER] Selbsttest nach Update fehlgeschlagen.
     if /i not "%CLI_MODE%"=="--no-prompt" pause

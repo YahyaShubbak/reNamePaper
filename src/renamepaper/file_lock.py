@@ -1,14 +1,16 @@
-"""Sicheres Umbenennen auf Windows inkl. Lock-Erkennung (Restart Manager API) und Warteschlange."""
+"""Sicheres Umbenennen auf Windows und Linux inkl. Lock-Erkennung (Restart Manager / /proc) und Warteschlange."""
 
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import sys
 import uuid
+
+if sys.platform == "win32":
+    from ctypes import wintypes
 
 ERROR_MORE_DATA = 234
 CCH_RM_MAX_APP_NAME = 255
@@ -18,34 +20,44 @@ CCH_RM_SESSION_KEY = 32
 # Windows-Fehlercodes für gesperrte / geöffnete Dateien
 _LOCK_WINERRORS: set[int] = {5, 32, 33}  # ACCESS_DENIED, SHARING_VIOLATION, LOCK_VIOLATION
 
-
-class _FILETIME(ctypes.Structure):
-    _fields_ = [
-        ("dwLowDateTime", wintypes.DWORD),
-        ("dwHighDateTime", wintypes.DWORD),
-    ]
-
-
-class _RM_UNIQUE_PROCESS(ctypes.Structure):
-    _fields_ = [
-        ("dwProcessId", wintypes.DWORD),
-        ("ProcessStartTime", _FILETIME),
-    ]
+# Harmlose Linux-Hintergrund-Indexer, die eine PDF nicht als "vom Nutzer geöffnet" blockieren sollen
+_IGNORED_LINUX_PROCS: set[str] = {
+    "tracker-miner-f",
+    "tracker-extract",
+    "localsearch-3",
+    "baloo_file",
+    "baloo_file_extr",
+    "gvfsd-metadata",
+    "tumblerd",
+}
 
 
-class _RM_PROCESS_INFO(ctypes.Structure):
-    _fields_ = [
-        ("Process", _RM_UNIQUE_PROCESS),
-        ("strAppName", ctypes.c_wchar * (CCH_RM_MAX_APP_NAME + 1)),
-        ("strServiceShortName", ctypes.c_wchar * (CCH_RM_MAX_SVC_NAME + 1)),
-        ("ApplicationType", wintypes.DWORD),
-        ("AppStatus", wintypes.ULONG),
-        ("TSSessionId", wintypes.DWORD),
-        ("bRestartable", wintypes.BOOL),
-    ]
+if sys.platform == "win32":
+    class _FILETIME(ctypes.Structure):
+        _fields_ = [
+            ("dwLowDateTime", wintypes.DWORD),
+            ("dwHighDateTime", wintypes.DWORD),
+        ]
+
+    class _RM_UNIQUE_PROCESS(ctypes.Structure):
+        _fields_ = [
+            ("dwProcessId", wintypes.DWORD),
+            ("ProcessStartTime", _FILETIME),
+        ]
+
+    class _RM_PROCESS_INFO(ctypes.Structure):
+        _fields_ = [
+            ("Process", _RM_UNIQUE_PROCESS),
+            ("strAppName", ctypes.c_wchar * (CCH_RM_MAX_APP_NAME + 1)),
+            ("strServiceShortName", ctypes.c_wchar * (CCH_RM_MAX_SVC_NAME + 1)),
+            ("ApplicationType", wintypes.DWORD),
+            ("AppStatus", wintypes.ULONG),
+            ("TSSessionId", wintypes.DWORD),
+            ("bRestartable", wintypes.BOOL),
+        ]
 
 
-def get_locking_processes(path: Path) -> list[str]:
+def _get_windows_locking_processes(path: Path) -> list[str]:
     """Ermittelt unter Windows über die Restart Manager API, welche Programme eine Datei sperren."""
     if sys.platform != "win32":
         return []
@@ -117,6 +129,71 @@ def get_locking_processes(path: Path) -> list[str]:
             pass
 
 
+def _get_linux_locking_processes(path: Path, proc_root: Path = Path("/proc")) -> list[str]:
+    """Ermittelt unter Linux über /proc/<pid>/fd, welche Nutzerprozesse eine PDF aktuell geöffnet haben."""
+    if not proc_root.is_dir():
+        return []
+
+    try:
+        target_real = os.path.realpath(str(path))
+    except OSError:
+        return []
+
+    my_pid = str(os.getpid())
+    found: list[str] = []
+
+    try:
+        entries = list(os.scandir(proc_root))
+    except OSError:
+        return []
+
+    for entry in entries:
+        pid = entry.name
+        if not pid.isdigit() or pid == my_pid:
+            continue
+        fd_dir = Path(entry.path) / "fd"
+        try:
+            fds = list(os.scandir(fd_dir))
+        except OSError:
+            continue
+
+        matched = False
+        for fd_entry in fds:
+            try:
+                link_target = os.readlink(fd_entry.path)
+            except OSError:
+                continue
+            # Gelöschte Suffixe (" (deleted)") ignorieren, nur aktive Pfade vergleichen
+            if link_target == target_real or os.path.realpath(link_target) == target_real:
+                matched = True
+                break
+
+        if not matched:
+            continue
+
+        comm_path = Path(entry.path) / "comm"
+        try:
+            proc_name = comm_path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            proc_name = f"PID {pid}"
+
+        if proc_name.lower() in _IGNORED_LINUX_PROCS:
+            continue
+        if proc_name and proc_name not in found:
+            found.append(proc_name)
+
+    return found
+
+
+def get_locking_processes(path: Path) -> list[str]:
+    """Ermittelt plattformübergreifend, welche Programme eine Datei derzeit geöffnet haben."""
+    if sys.platform == "win32":
+        return _get_windows_locking_processes(path)
+    if sys.platform.startswith("linux"):
+        return _get_linux_locking_processes(path)
+    return []
+
+
 @dataclass
 class RenameResult:
     outcome: str  # "renamed" | "unchanged" | "locked" | "collision" | "missing" | "error"
@@ -149,9 +226,12 @@ def suggest_unique_target(target: Path) -> Path:
 
 
 def is_file_locked(path: Path) -> tuple[bool, list[str]]:
-    """Prüft nicht-destruktiv, ob eine Datei derzeit exklusiv gesperrt ist."""
+    """Prüft nicht-destruktiv, ob eine Datei derzeit geöffnet bzw. gesperrt ist."""
     if not path.exists():
         return False, []
+    if sys.platform.startswith("linux"):
+        procs = _get_linux_locking_processes(path)
+        return (bool(procs), procs)
     try:
         with open(path, "r+b"):
             return False, []
@@ -185,8 +265,13 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
             message="Dateiname entspricht bereits dem Zielnamen.",
         )
 
-    # Nur Groß-/Kleinschreibung geändert (auf Windows via 2-Step-Rename)
-    case_only = _is_same_path_case_insensitive(source, target) and source.name != target.name
+    # Case-only Umbenennung nur auf case-insensitiven Dateisystemen (Windows / macOS)
+    is_case_insensitive_os = sys.platform in ("win32", "darwin")
+    case_only = (
+        is_case_insensitive_os
+        and _is_same_path_case_insensitive(source, target)
+        and source.name != target.name
+    )
     if not case_only and target.exists():
         return RenameResult(
             outcome="collision",
@@ -195,6 +280,19 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
             message=f"Zieldatei existiert bereits: {target.name}",
         )
 
+    # Unter Linux erlaubt POSIX ein Umbenennen offener Dateien; wir prüfen /proc proaktiv,
+    # damit offene PDFs (z. B. in Evince/Okular/Firefox) konsistent in die Warteschlange gehen.
+    if sys.platform.startswith("linux"):
+        open_procs = get_locking_processes(source)
+        if open_procs:
+            return RenameResult(
+                outcome="locked",
+                source=source,
+                target=target,
+                message=_format_lock_message(open_procs),
+                blocking_processes=open_procs,
+            )
+
     try:
         if case_only:
             tmp = source.with_name(f".__rp_tmp_{uuid.uuid4().hex[:8]}_{source.name}")
@@ -202,7 +300,6 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
             try:
                 os.rename(tmp, target)
             except Exception:
-                # Rollback versuchen
                 try:
                     os.rename(tmp, source)
                 except Exception:

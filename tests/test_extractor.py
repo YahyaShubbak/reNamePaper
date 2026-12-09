@@ -98,7 +98,7 @@ def test_offline_aip_cover_page_ignores_related_articles(tmp_path: Path):
     pdf = tmp_path / "1.4812576.pdf"
     _create_aip_cover_pdf(pdf)
 
-    settings = AppSettings(online_doi_lookup=False, max_title_length=70)
+    settings = AppSettings(online_doi_lookup=False, local_llm_enabled=False, max_title_length=70)
     meta = extract_paper_metadata(pdf, settings)
 
     assert meta.doi == "10.1063/1.4812576"

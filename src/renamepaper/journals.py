@@ -112,6 +112,17 @@ KNOWN_JOURNALS: dict[str, str] = {
     "chemical engineering science": "Chem. Eng. Sci.",
     "aiche journal": "AIChE J.",
     "journal of colloid and interface science": "J. Colloid Interface Sci.",
+    "advances in colloid and interface science": "Adv. Colloid Interface Sci.",
+    "colloids and surfaces a": "Colloids Surf. A",
+    "colloids and surfaces a: physicochemical and engineering aspects": "Colloids Surf. A",
+    "colloids and surfaces b": "Colloids Surf. B",
+    "colloids and surfaces b: biointerfaces": "Colloids Surf. B",
+    "journal of molecular liquids": "J. Mol. Liq.",
+    "transactions of the faraday society": "Trans. Faraday Soc.",
+    "annalen der physik": "Ann. Phys.",
+    "journal de physique": "J. Phys. France",
+    "journal of materials science research": "J. Mater. Sci. Res.",
+    "molecules": "Molecules",
     # Nature / Science / Multidisziplinär
     "nature": "Nature",
     "nature physics": "Nat. Phys.",
@@ -205,6 +216,12 @@ ABBR_NORMALIZATION: dict[str, str] = {
     "phys status solidi a": "Phys. Status Solidi A",
     "phys status solidi b": "Phys. Status Solidi B",
     "int j hyg environ health": "Int. J. Hyg. Environ. Health",
+    "trans faraday soc": "Trans. Faraday Soc.",
+    "annalen physik": "Ann. Phys.",
+    "j mol liquids": "J. Mol. Liq.",
+    "j colloid interface sci": "J. Colloid Interface Sci.",
+    "adv colloid interface sci": "Adv. Colloid Interface Sci.",
+    "colloids surf b biointerfaces": "Colloids Surf. B",
 }
 
 # ISO-4 LTWA Stoppwörter, die in Abkürzungen entfallen

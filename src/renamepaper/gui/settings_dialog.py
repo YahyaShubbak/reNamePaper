@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+import sys
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
@@ -31,10 +32,11 @@ from ..local_llm import (
     MODEL_SHORT_NAME,
     MODEL_SIZE_HINT,
     LocalTitleLLM,
+    download_llama_runtime,
     download_model,
     get_model_size_mb,
-    is_llama_cpp_available,
     is_model_ready,
+    is_runtime_ready,
     resolve_model_path,
 )
 from ..models import AppSettings
@@ -65,6 +67,21 @@ class _ModelDownloadThread(QThread):
                 self.percent.emit(0, f"Lade herunter… {dl_mb:.0f} MB")
 
         try:
+            if not is_runtime_ready():
+                def _on_rt_progress(downloaded: int, total: int) -> None:
+                    dl_mb = downloaded / (1024 * 1024)
+                    if total > 0:
+                        tot_mb = total / (1024 * 1024)
+                        pct = min(100, int((downloaded * 100) / total))
+                        self.percent.emit(pct, f"Lade KI-Engine (llama.cpp)… {dl_mb:.0f} / {tot_mb:.0f} MB ({pct} %)")
+                    else:
+                        self.percent.emit(0, f"Lade KI-Engine… {dl_mb:.0f} MB")
+
+                download_llama_runtime(
+                    progress_callback=_on_rt_progress,
+                    cancel_check=lambda: self._cancelled,
+                )
+
             dest = download_model(
                 target_path=self.target_path,
                 progress_callback=_on_progress,
@@ -150,8 +167,12 @@ class SettingsDialog(QDialog):
         self.llm_abstract_cb = QCheckBox(
             "Abstract und Keywords aus der PDF für präzisere Zusammenfassungen einbeziehen"
         )
+        self.llm_extract_cb = QCheckBox(
+            "Fehlende Metadaten per KI auslesen (falls keine DOI gefunden oder bei Büchern)"
+        )
         llm_layout.addWidget(self.llm_enabled_cb)
         llm_layout.addWidget(self.llm_abstract_cb)
+        llm_layout.addWidget(self.llm_extract_cb)
 
         self.model_status_lbl = QLabel()
         self.model_status_lbl.setWordWrap(True)
@@ -249,6 +270,7 @@ class SettingsDialog(QDialog):
         self.confirm_warn_cb.setChecked(self.settings.confirm_on_warnings)
         self.llm_enabled_cb.setChecked(self.settings.local_llm_enabled)
         self.llm_abstract_cb.setChecked(self.settings.local_llm_use_abstract)
+        self.llm_extract_cb.setChecked(self.settings.local_llm_extract_metadata)
         self._sync_llm_controls(self.settings.local_llm_enabled)
         self._refresh_model_status()
 
@@ -261,28 +283,29 @@ class SettingsDialog(QDialog):
 
     def _sync_llm_controls(self, enabled: bool) -> None:
         self.llm_abstract_cb.setEnabled(enabled)
+        self.llm_extract_cb.setEnabled(enabled)
 
     def _refresh_model_status(self) -> None:
         model_path = resolve_model_path(self.settings.local_llm_model_path)
-        has_runtime = is_llama_cpp_available()
+        has_runtime = is_runtime_ready()
         ready = is_model_ready(self.settings.local_llm_model_path)
 
-        if not has_runtime:
-            self.model_status_lbl.setText(
-                "⚠ llama-cpp-python ist in dieser Umgebung nicht installiert. "
-                "Bitte install.bat → Update ausführen (Regel-Fallback aktiv)."
-            )
-            self.model_status_lbl.setStyleSheet("color: #b45309; font-size: 12px;")
-            self.download_btn.setEnabled(False)
-            self.delete_model_btn.setEnabled(False)
-        elif ready:
+        if has_runtime and ready:
             size_gb = get_model_size_mb(self.settings.local_llm_model_path) / 1024.0
             self.model_status_lbl.setText(
-                f"✅ Modell bereit ({size_gb:.2f} GB) — {model_path}"
+                f"✅ KI-Engine & Modell bereit ({size_gb:.2f} GB) — {model_path}"
             )
             self.model_status_lbl.setStyleSheet("color: #15803d; font-size: 12px;")
             self.download_btn.setEnabled(False)
-            self.download_btn.setText("✅ Modell installiert")
+            self.download_btn.setText("✅ Modell & Engine installiert")
+            self.delete_model_btn.setEnabled(True)
+        elif ready and not has_runtime:
+            self.model_status_lbl.setText(
+                "ℹ Modell vorhanden, aber die offizielle llama.cpp-Engine (~25 MB) fehlt noch."
+            )
+            self.model_status_lbl.setStyleSheet("color: #b45309; font-size: 12px;")
+            self.download_btn.setEnabled(True)
+            self.download_btn.setText("⬇ KI-Engine herunterladen (~25 MB)")
             self.delete_model_btn.setEnabled(True)
         else:
             self.model_status_lbl.setText(
@@ -291,7 +314,7 @@ class SettingsDialog(QDialog):
             )
             self.model_status_lbl.setStyleSheet("color: #475569; font-size: 12px;")
             self.download_btn.setEnabled(True)
-            self.download_btn.setText(f"⬇ Modell herunterladen ({MODEL_SIZE_HINT})")
+            self.download_btn.setText(f"⬇ KI-Engine & Modell laden ({MODEL_SIZE_HINT})")
             self.delete_model_btn.setEnabled(False)
 
     def _on_download_model(self) -> None:
@@ -397,6 +420,7 @@ class SettingsDialog(QDialog):
         self.settings.confirm_on_warnings = self.confirm_warn_cb.isChecked()
         self.settings.local_llm_enabled = self.llm_enabled_cb.isChecked()
         self.settings.local_llm_use_abstract = self.llm_abstract_cb.isChecked()
+        self.settings.local_llm_extract_metadata = self.llm_extract_cb.isChecked()
 
         if not self.settings.local_llm_enabled:
             LocalTitleLLM.unload()

@@ -1,4 +1,6 @@
-"""Hybrid-Metadatenextraktor: Lokale PDF-Analyse (PyMuPDF) + Crossref DOI-Lookup + Offline-Fallback."""
+"""Hybrid-Metadatenextraktor für Paper & Bücher:
+Lokale PDF-Analyse (PyMuPDF) + PII/DOI-Erkennung + Crossref + Qwen3.5-2B KI-Fallback + Offline-Heuristik.
+"""
 
 from __future__ import annotations
 
@@ -15,18 +17,35 @@ import requests
 
 from .config import ConfigStore
 from .journals import abbreviate_journal
-from .models import AppSettings, PaperMetadata
+from .local_llm import LocalTitleLLM, is_model_ready, is_runtime_ready
+from .models import AppSettings, DocumentType, PaperMetadata, normalize_edition
 from .title_shortener import clean_raw_title, summarize_title_detailed
 
-USER_AGENT = "RenamePaper/1.0 (https://github.com/renamepaper; mailto:renamepaper@local.invalid)"
+USER_AGENT = "RenamePaper/1.2 (https://github.com/renamepaper; mailto:renamepaper@local.invalid)"
 
-# DOI-Muster (inkl. Schutz vor abgeschnittenen Zeichen am Zeilenumbruch)
+# DOI-Muster (inkl. Schutz vor OCR-Tippfehler "DOl:" und umbrochenen DOIs)
 _DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\"'<>\]\)}{,;]+)", re.I)
 _DOI_BROKEN_LINE_RE = re.compile(
     r"\b(10\.\d{4,9}/[^\s\"'<>\]\)}{,;]+[\.\-/])\s*\r?\n\s*([0-9A-Za-z][^\s\"'<>\]\)}{,;]{0,25})",
     re.I,
 )
+# Ältere Elsevier / Academic Press PIIs wie "PII: 0021-9797(81)90018-7" -> DOI "10.1016/0021-9797(81)90018-7"
+_ELSEVIER_OLD_PII_RE = re.compile(
+    r"\b(?:PII\s*:\s*)?S?(\d{4}-\d{3}[\dX]\(\d{2}\)\d{5}-[\dX])\b",
+    re.I,
+)
 _ARXIV_RE = re.compile(r"\barXiv\s*:\s*(\d{4}\.\d{4,5}(?:v\d+)?)\b", re.I)
+_ISBN_RE = re.compile(
+    r"\b(?:e-?ISBN(?:-1[03])?|ISBN(?:-1[03])?)\s*[:#]?\s*((?:97[89][-\s]?)?(?:\d[-\s]?){9}[\dX])\b",
+    re.I,
+)
+
+# Ungültige Platzhalter-Titel in alten PDF-Metadaten
+_JUNK_PDF_TITLE_RE = re.compile(
+    r"^(?:pii\s*:.*|doi\s*:.*|untitled.*|no\s+job\s+name.*|microsoft\s+word.*|document\d*|"
+    r"main|1-s2\.0-.*|layout-.*|slide\s*\d*|powerpoint.*|\d{5,}|.*\.(?:tif|tiff|dvi|doc|docx|ps|tex|pdf))$",
+    re.I,
+)
 
 # Abschnitte auf Deckblättern / Artikeln, ab denen keine eigenen Metadaten mehr gesucht werden
 _CUTOFF_HEADINGS_RE = re.compile(
@@ -35,36 +54,80 @@ _CUTOFF_HEADINGS_RE = re.compile(
     re.I,
 )
 
-# Deckblatt-Indikatoren (AIP, APS, ScienceDirect, ResearchGate, JSTOR)
+# Deckblatt-Indikatoren (AIP, APS, ScienceDirect, ResearchGate, JSTOR, HAL)
 _COVER_PAGE_INDICATORS_RE = re.compile(
     r"(?:Related Articles|Articles You May Be Interested In|View Table of Contents|"
     r"Export\s*\n?\s*Citation|View\s*\n?\s*Online|Downloaded\s+\d+\s+[A-Za-z]+\s+\d{4}|"
-    r"ADVERTISEMENT|See discussions, stats, and author profiles)",
+    r"ADVERTISEMENT|See discussions, stats, and author profiles|HAL\s+Id\s*:)",
     re.I,
 )
 
 # Zitierzeilen-Muster verschiedener Verlage
-# 1) Elsevier: "Journal of Magnetism and Magnetic Materials 381 (2015) 292–296"
+# 1) Elsevier: "Journal of Magnetism and Magnetic Materials 381 (2015) 292–296" oder ", 27 (1987) 189-209"
 _CITE_ELSEVIER_RE = re.compile(
-    r"(?P<journal>[A-Za-z][A-Za-z &.:'\-]{3,85}?)\s+(?P<vol>\d{1,5})\s*\(\s*(?P<year>(?:19|20)\d{2})\s*\)\s*"
+    r"(?P<journal>[A-Za-z][A-Za-z &.:'\-/]{3,85}?)[,]?\s+(?P<vol>\d{1,5})\s*\(\s*(?P<year>(?:18|19|20)\d{2})\s*\)\s*"
     r"(?P<pages>\d{1,6}\s*[-\u2013\u2014\u2212\u00b7]\s*\d{1,6}|[A-Za-z]?\d{4,7})",
 )
 
 # 2) AIP / APS / Standard: "Appl. Phys. Lett. 100, 153504 (2012)" oder "J. Appl. Phys. 114, 013908 (2013)"
 _CITE_AIP_RE = re.compile(
     r"(?:Citation\s*:\s*)?(?P<journal>[A-Za-z][A-Za-z &.:'\-]{2,75}?)\s+(?P<vol>\d{1,5})\s*,\s*"
-    r"(?P<pages>\d{1,6}\s*[-\u2013\u2014\u2212\u00b7]\s*\d{1,6}|[A-Za-z]?\d{4,7})\s*\(\s*(?P<year>(?:19|20)\d{2})\s*\)",
+    r"(?P<pages>\d{1,6}\s*[-\u2013\u2014\u2212\u00b7]\s*\d{1,6}|[A-Za-z]?\d{4,7})\s*\(\s*(?P<year>(?:18|19|20)\d{2})\s*\)",
 )
 
-# 3) ACS / Nature / Springer: "Adv. Mater. 2011, 23, 5568-5573" oder "J. Am. Chem. Soc. 2020, 142, 1234"
+# 3) Pergamon / ältere Chemie-/Physik-Journals: "Chemical Engineering Science, 1967, Vol. 22, pp. 637-651"
+_CITE_PERGAMON_RE = re.compile(
+    r"(?P<journal>[A-Za-z][A-Za-z &.:'\-/]{3,85}?),\s*(?P<year>(?:18|19|20)\d{2}),\s*Vol\.?\s*(?P<vol>\d{1,5})"
+    r"(?:,\s*pp?\.?\s*(?P<pages>\d{1,6}(?:\s*[-\u2013\u2014\u2212\u00b7]\s*\d{1,6})?))?",
+    re.I,
+)
+
+# 4) Klassischer Academic Press / Elsevier Footer:
+#    "Journal of Colloid and Interface Science, Vol. 83, No. 1, September 1981"
+#    "Journal of Materials Science Research; Vol. 2, No. 1; 2013"
+_CITE_VOL_NO_YEAR_RE = re.compile(
+    r"(?P<journal>[A-Za-z][A-Za-z &.:'\-/]{3,85}?)[,;]\s*Vol\.?\s*(?P<vol>\d{1,5})"
+    r"(?:[,;\s]+(?:No\.?|Iss\.?|Issue)\s*[A-Za-z0-9\-]+)?"
+    r"[,;\s]+(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?"
+    r"(?P<year>(?:18|19|20)\d{2})\b",
+    re.I,
+)
+
+# 5) ACS / Nature / Springer: "Adv. Mater. 2011, 23, 5568-5573"
 _CITE_YEAR_FIRST_RE = re.compile(
-    r"(?P<journal>[A-Za-z][A-Za-z &.:'\-]{2,75}?)\s+(?P<year>(?:19|20)\d{2})\s*,\s*"
+    r"(?P<journal>[A-Za-z][A-Za-z &.:'\-]{2,75}?)\s+(?P<year>(?:18|19|20)\d{2})\s*,\s*"
     r"(?P<vol>\d{1,5})\s*,\s*(?P<pages>\d{1,6}\s*[-\u2013\u2014\u2212\u00b7]\s*\d{1,6}|[A-Za-z]?\d{4,7})",
 )
 
-# 4) Running Header mit Erstautor: "F. Ahrend et al. / Journal ..." oder "153504-2 Holzinger et al. Appl. Phys. Lett."
+# 6) Running Header mit Erstautor: "F. Ahrend et al. / Journal ..." oder "153504-2 Holzinger et al."
 _RUNNING_AUTHOR_RE = re.compile(
     r"(?:^|\s)(?:[A-Z]\.\s*)*([A-Z][A-Za-z\u00C0-\u017F'\-]{1,30})\s+et\s+al\.",
+)
+
+# Buch-Indikatoren & Auflagenmuster
+_BOOK_PUBLISHER_RE = re.compile(
+    r"\b(?:Springer|John\s+Wiley|Wiley-?Interscience|Cambridge\s+University\s+Press|"
+    r"Oxford\s+University\s+Press|de\s+Gruyter|Walter\s+de\s+Gruyter|Academic\s+Press|"
+    r"Kluwer\s+Academic|Martinus\s+Nijhoff|Prentice\s+Hall|McGraw-?Hill|Elsevier|"
+    r"Oldenbourg|Teubner|Vieweg|Hanser|Spektrum\s+Akademischer\s+Verlag|"
+    r"Library\s+of\s+Congress\s+Cataloging)\b",
+    re.I,
+)
+
+_EDITION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(\d{1,2})\s*\.\s*(?:[a-zäöüß\-,\s]{0,28})?Aufl(?:age|\.)\b", re.I),
+    re.compile(r"\b(\d{1,2}(?:st|nd|rd|th))\s+(?:[a-z\-,\s]{0,20})?edition\b", re.I),
+    re.compile(
+        r"\b(second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|"
+        r"zweite|dritte|vierte|fünfte|fuenfte|sechste)\s+(?:[a-zäöüß\-,\s]{0,20})?(?:edition|auflage)\b",
+        re.I,
+    ),
+)
+
+_BOOK_COPYRIGHT_YEAR_RE = re.compile(
+    r"(?:©|\u00a9|Copyright\s*[@©c(]?\s*(?:\(c\))?|First\s+paperback\s+edition|"
+    r"Published\s+in|All\s+rights\s+reserved[^\n]{0,40})\s*(?:by\s+[^\n\d]{0,50})?\b((?:18|19|20)\d{2})\b",
+    re.I,
 )
 
 # Namenspartikel, die zum Nachnamen gehören
@@ -79,9 +142,17 @@ _NON_TITLE_PATTERNS = re.compile(
     r"research\s+article|original\s+article|review\s+article|letter|brief\s+report|"
     r"contents\s+lists\s+available|journal\s+homepage|applied\s+physics\s+letters|"
     r"journal\s+of\s+applied\s+physics|journal\s+of\s+magnetism\s+and\s+magnetic\s+materials|"
-    r"physical\s+review(?:\s+[a-z]+)?|available\s+online|open\s+access|advertisement)$",
+    r"physical\s+review(?:\s+[a-z]+)?|available\s+online|open\s+access|advertisement|"
+    r"contents|table\s+of\s+contents|preface|foreword|index)$",
     re.I,
 )
+
+_CROSSREF_BOOK_TYPES: set[str] = {
+    "book",
+    "monograph",
+    "edited-book",
+    "reference-book",
+}
 
 
 @dataclass
@@ -91,6 +162,8 @@ class _PdfRawInfo:
     page_texts: list[str] = field(default_factory=list)
     page_dicts: list[dict[str, Any]] = field(default_factory=list)
     page_links: list[list[dict[str, Any]]] = field(default_factory=list)
+    last_page_text: str = ""
+    page_count: int = 0
     is_cover_page: bool = False
 
 
@@ -100,10 +173,8 @@ def clean_doi(raw_doi: str) -> str:
         return ""
     doi = raw_doi.strip()
     doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi, flags=re.I)
-    doi = re.sub(r"^doi\s*:\s*", "", doi, flags=re.I)
-    # Häufige angehängte Satzzeichen abschneiden
+    doi = re.sub(r"^do[il]\s*:\s*", "", doi, flags=re.I)
     doi = doi.rstrip(".,;:) ]}>'\"")
-    # Balancierte Klammern prüfen (manche DOIs enthalten Klammern, z.B. S0003-6951(99)...)
     while doi.endswith(")") and doi.count(")") > doi.count("("):
         doi = doi[:-1]
     return doi.strip()
@@ -114,27 +185,25 @@ def normalize_surname(raw_name: str) -> str:
     if not raw_name:
         return ""
     name = html.unescape(raw_name)
+    # Führendes "By " / "Von " (bei älteren Artikeln wie "BY R. HOGG") entfernen
+    name = re.sub(r"^(?:by|von)\s+", "", name.strip(), flags=re.I)
     # Nachgestellte Affiliations-Marker (z.B. "F. Ahrend a,*", "F. Ahrend a,n", "M. Fohler a,b") zuerst entfernen
     name = re.sub(r"\s+[a-z](?:\s*,\s*[a-z*n\u2020\u2021]+)*\s*$", "", name)
-    # Fußnoten-/Affiliationszeichen entfernen (z.B. "Dennis Holzinger1,2")
-    name = re.sub(r"[\*\u2020\u2021\u00a7#]", "", name)
+    name = re.sub(r"[\*\u2020\u2021\u00a7#~$']", "", name)
     name = re.sub(r"(?<=\w)\d+(?:,\d+)*", "", name)
     name = re.sub(r"\s+", " ", name).strip(" ,;.")
     name = re.sub(r"\s+[a-z]\s*$", "", name).strip(" ,;.")
     if not name:
         return ""
 
-    # Format "Nachname, Vorname"
     if "," in name:
         candidate = name.split(",", 1)[0].strip()
     else:
         tokens = name.split()
         if not tokens:
             return ""
-        # Suffixe wie Jr., Sr., III ignorieren
         while len(tokens) > 1 and tokens[-1].rstrip(".").lower() in {"jr", "sr", "ii", "iii", "iv", "phd", "md"}:
             tokens.pop()
-        # Namenspartikel wie "van der Waals" erfassen
         surname_parts = [tokens[-1]]
         idx = len(tokens) - 2
         while idx >= 1 and tokens[idx].lower() in _SURNAME_PARTICLES:
@@ -143,10 +212,19 @@ def normalize_surname(raw_name: str) -> str:
         candidate = " ".join(surname_parts)
 
     candidate = candidate.strip(" ,;.")
-    # ALL-CAPS Namen wie "AHREND" -> "Ahrend", gemischte wie "DeKieviet" oder "McCord" beibehalten
     if candidate.isupper() and len(candidate) > 2:
         candidate = "-".join(p.capitalize() for p in candidate.split("-"))
     return candidate
+
+
+def _format_book_authors(author_surnames: list[str]) -> str:
+    """Formatiert Buchautoren: bei genau 2 Autoren 'Autor1-Autor2' (z.B. Bergmann-Schaefer), sonst Erstautor."""
+    cleaned = [normalize_surname(a) for a in author_surnames if normalize_surname(a)]
+    if not cleaned:
+        return ""
+    if len(cleaned) == 2 and cleaned[0].lower() != cleaned[1].lower():
+        return f"{cleaned[0]}-{cleaned[1]}"
+    return cleaned[0]
 
 
 def _extract_first_author_from_line(author_line: str) -> str:
@@ -154,23 +232,35 @@ def _extract_first_author_from_line(author_line: str) -> str:
     if not author_line:
         return ""
     line = re.sub(r"\s+", " ", author_line).strip()
-    # Vor erstem Trenner splitten (Semikolon oder Komma nach Namen, nicht nach Affiliations-Superscript)
-    # Zuerst Affiliations-Marker wie "a,*" oder "a,b" entfernen
+    line = re.sub(r"^(?:by|von)\s+", "", line, flags=re.I)
     cleaned = re.sub(r"\s+[a-z](?:,[a-z*n]+)+", "", line)
     cleaned = re.sub(r"\s+[a-z]\b(?=\s*[,;])", "", cleaned)
-    cleaned = re.sub(r"[\*\u2020\u2021\u00a7]", "", cleaned)
+    cleaned = re.sub(r"[\*\u2020\u2021\u00a7~$']", "", cleaned)
     cleaned = re.sub(r"(?<=[A-Za-z\u00C0-\u017F])\d+(?:,\d+)*", "", cleaned)
 
-    # Nach Semikolon, Komma oder " and " splitten
     parts = re.split(r"\s*;\s*|\s*,\s*|\s+and\s+|\s*&\s*", cleaned)
     for part in parts:
         p = part.strip()
-        # Muss mindestens ein Wort mit >= 2 Buchstaben enthalten (nicht nur "a" oder "1")
         if re.search(r"[A-Za-z\u00C0-\u017F]{2,}", p):
             surname = normalize_surname(p)
             if surname and len(surname) >= 2:
                 return surname
     return ""
+
+
+def _extract_all_authors_from_line(author_line: str) -> list[str]:
+    """Extrahiert alle Nachnamen aus einer Autorenliste (nützlich für 2-Autoren-Bücher)."""
+    if not author_line:
+        return []
+    line = re.sub(r"\s+", " ", author_line).strip()
+    parts = re.split(r"\s*;\s*|\s*,\s*|\s+and\s+|\s*&\s*|\s*·\s*", line)
+    surnames: list[str] = []
+    for p in parts:
+        if re.search(r"[A-Za-z\u00C0-\u017F]{2,}", p):
+            s = normalize_surname(p)
+            if s and len(s) >= 2 and s not in surnames:
+                surnames.append(s)
+    return surnames
 
 
 def _parse_xmp_xml(xml_str: str) -> dict[str, str]:
@@ -188,21 +278,19 @@ def _parse_xmp_xml(xml_str: str) -> dict[str, str]:
 
     for elem in root.iter():
         lname = _local_name(elem.tag)
-        # Attribute prüfen (oft prism:doi="..." direkt am rdf:Description)
         for attr_k, attr_v in elem.attrib.items():
             alname = _local_name(attr_k)
             val = (attr_v or "").strip()
             if val and alname in {
                 "doi", "publicationname", "volume", "startingpage", "endingpage",
-                "pagerange", "coverdate", "publicationdate", "issn",
+                "pagerange", "coverdate", "publicationdate", "issn", "isbn",
             }:
                 result.setdefault(alname, val)
 
-        # Text-Inhalte und rdf:Seq / rdf:Alt Listen prüfen
         text = (elem.text or "").strip()
         if lname in {
             "doi", "publicationname", "volume", "startingpage", "endingpage",
-            "pagerange", "coverdate", "publicationdate", "identifier",
+            "pagerange", "coverdate", "publicationdate", "identifier", "isbn",
         } and text:
             if lname == "identifier":
                 if "10." in text:
@@ -210,7 +298,6 @@ def _parse_xmp_xml(xml_str: str) -> dict[str, str]:
             else:
                 result.setdefault(lname, text)
         elif lname in {"title", "creator"}:
-            # Ersten <li>-Eintrag suchen
             li_texts = [
                 (li.text or "").strip()
                 for li in elem.iter()
@@ -225,9 +312,10 @@ def _parse_xmp_xml(xml_str: str) -> dict[str, str]:
 
 
 def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
-    """Liest Metadaten, XMP, Text, Layout und Links der ersten 2 Seiten lokal aus."""
+    """Liest Metadaten, XMP, Front-Seiten (bei Büchern/Scans bis zu 8 Seiten) und letzte Seite lokal aus."""
     raw = _PdfRawInfo()
     with pymupdf.open(pdf_path) as doc:
+        raw.page_count = len(doc)
         meta = doc.metadata or {}
         raw.pdf_info = {str(k).lower(): str(v).strip() for k, v in meta.items() if v}
         try:
@@ -237,8 +325,9 @@ def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
         except Exception:
             pass
 
-        max_pages = min(len(doc), 3)
-        for idx in range(max_pages):
+        # Bei Büchern (>= 40 Seiten) oder gescannten leeren Titelseiten bis zu 8 Front-Seiten lesen
+        initial_pages = min(raw.page_count, 3)
+        for idx in range(initial_pages):
             page = doc[idx]
             raw.page_texts.append(page.get_text("text") or "")
             raw.page_dicts.append(page.get_text("dict") or {})
@@ -246,6 +335,21 @@ def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
                 raw.page_links.append(page.get_links() or [])
             except Exception:
                 raw.page_links.append([])
+
+        low_front_text = sum(len(t.strip()) for t in raw.page_texts[:2]) < 250
+        if raw.page_count >= 40 or low_front_text:
+            extra_limit = min(raw.page_count, 8)
+            for idx in range(initial_pages, extra_limit):
+                page = doc[idx]
+                raw.page_texts.append(page.get_text("text") or "")
+                raw.page_dicts.append(page.get_text("dict") or {})
+                try:
+                    raw.page_links.append(page.get_links() or [])
+                except Exception:
+                    raw.page_links.append([])
+
+        if raw.page_count >= 2:
+            raw.last_page_text = doc[raw.page_count - 1].get_text("text") or ""
 
     if raw.page_texts:
         p1 = raw.page_texts[0]
@@ -264,8 +368,40 @@ def _slice_before_cutoff(text: str) -> str:
     return text
 
 
+def _extract_elsevier_pii_as_doi(raw: _PdfRawInfo) -> str:
+    """Wandelt klassische Elsevier/Academic-Press PIIs (z. B. 'PII: 0021-9797(81)90018-7') in echte DOIs um."""
+    for field_name in ("title", "subject", "keywords"):
+        val = raw.pdf_info.get(field_name, "")
+        if val:
+            m = _ELSEVIER_OLD_PII_RE.search(val)
+            if m:
+                return f"10.1016/{m.group(1)}"
+    for txt in raw.page_texts[:2]:
+        m = _ELSEVIER_OLD_PII_RE.search(_slice_before_cutoff(txt))
+        if m:
+            return f"10.1016/{m.group(1)}"
+    return ""
+
+
+def extract_isbn(raw: _PdfRawInfo) -> str:
+    """Extrahiert eine ISBN-13 oder ISBN-10 aus PDF-Metadaten oder den Front-Seiten."""
+    if raw.xmp.get("isbn"):
+        return raw.xmp["isbn"].strip()
+    for field_name in ("keywords", "subject", "title"):
+        val = raw.pdf_info.get(field_name, "")
+        if val:
+            m = _ISBN_RE.search(val)
+            if m:
+                return re.sub(r"\s+", "", m.group(1))
+    for txt in raw.page_texts[:8]:
+        m = _ISBN_RE.search(txt)
+        if m:
+            return re.sub(r"\s+", "", m.group(1))
+    return ""
+
+
 def extract_doi(raw: _PdfRawInfo) -> str:
-    """Sucht gezielt die eigene DOI des Artikels (ohne DOIs aus Related Articles / Referenzen)."""
+    """Sucht gezielt die eigene DOI des Artikels oder Buchs (inkl. Elsevier-PII-Konvertierung)."""
     # 1. XMP-Metadaten
     if raw.xmp.get("doi"):
         m = _DOI_RE.search(raw.xmp["doi"])
@@ -280,11 +416,11 @@ def extract_doi(raw: _PdfRawInfo) -> str:
             if m:
                 return clean_doi(m.group(1))
 
-    # 3. Hyperlinks auf Seite 1 und 2 (vermeidet umbrochene DOIs im Text!)
+    # 3. Hyperlinks auf Front-Seiten
     link_dois_by_page: list[list[str]] = []
-    for p_idx in range(min(2, len(raw.page_links))):
+    scan_pages = min(len(raw.page_links), 6 if raw.page_count >= 40 else 2)
+    for p_idx in range(scan_pages):
         page_dois: list[str] = []
-        # Bei Deckblättern (Seite 1) nur obere Hälfte bevorzugen
         page_height = float(raw.page_dicts[p_idx].get("height", 800)) if p_idx < len(raw.page_dicts) else 800.0
         for link in raw.page_links[p_idx]:
             uri = str(link.get("uri", ""))
@@ -296,7 +432,6 @@ def extract_doi(raw: _PdfRawInfo) -> str:
             doi = clean_doi(m.group(1))
             if not doi:
                 continue
-            # Bei Cover-Page auf Seite 1 Links im unteren Bereich (Related Articles) ignorieren
             if raw.is_cover_page and p_idx == 0:
                 rect = link.get("from")
                 if rect is not None and getattr(rect, "y0", 0) > page_height * 0.45:
@@ -305,7 +440,6 @@ def extract_doi(raw: _PdfRawInfo) -> str:
                 page_dois.append(doi)
         link_dois_by_page.append(page_dois)
 
-    # Wenn dieselbe DOI sowohl auf Seite 1 als auch Seite 2 verlinkt ist -> höchste Sicherheit!
     if len(link_dois_by_page) >= 2:
         common = [d for d in link_dois_by_page[0] if d in link_dois_by_page[1]]
         if common:
@@ -314,10 +448,10 @@ def extract_doi(raw: _PdfRawInfo) -> str:
         if page_dois:
             return page_dois[0]
 
-    # 4. Textsuche auf Seite 1 (vor Related Articles/References) und Seite 2
-    for p_idx in range(min(2, len(raw.page_texts))):
+    # 4. Textsuche auf Front-Seiten (bei Büchern bis Seite 7 inkl. Impressum!)
+    text_scan_pages = min(len(raw.page_texts), 7 if raw.page_count >= 40 else 2)
+    for p_idx in range(text_scan_pages):
         snippet = _slice_before_cutoff(raw.page_texts[p_idx])
-        # Zuerst nach umbrochener DOI schauen
         m_broken = _DOI_BROKEN_LINE_RE.search(snippet)
         if m_broken:
             candidate = clean_doi(m_broken.group(1) + m_broken.group(2))
@@ -328,6 +462,11 @@ def extract_doi(raw: _PdfRawInfo) -> str:
             candidate = clean_doi(m.group(1))
             if candidate:
                 return candidate
+
+    # 5. Klassische Elsevier/Academic-Press PII (z.B. 'PII: 0021-9797(81)90018-7' -> '10.1016/...')
+    pii_doi = _extract_elsevier_pii_as_doi(raw)
+    if pii_doi:
+        return pii_doi
 
     return ""
 
@@ -374,8 +513,10 @@ def fetch_crossref_metadata(
 
 
 def _parse_crossref_message(msg: dict[str, Any], doi: str) -> dict[str, Any]:
-    """Wandelt eine Crossref-API-Antwort in kompakte, saubere Felder um."""
-    # Jahr (bevorzugt Druckveröffentlichung -> issued -> online -> created)
+    """Wandelt eine Crossref-API-Antwort in kompakte, saubere Felder um (Paper & Buch)."""
+    cr_type = str(msg.get("type") or "").lower()
+    is_book = cr_type in _CROSSREF_BOOK_TYPES
+
     year = ""
     for date_key in ("published-print", "issued", "published-online", "published", "created"):
         part = msg.get(date_key)
@@ -383,39 +524,36 @@ def _parse_crossref_message(msg: dict[str, Any], doi: str) -> dict[str, Any]:
             dp = part.get("date-parts")
             if isinstance(dp, list) and dp and isinstance(dp[0], list) and dp[0]:
                 y = str(dp[0][0])
-                if re.fullmatch(r"(?:19|20)\d{2}", y):
+                if re.fullmatch(r"(?:18|19|20)\d{2}", y):
                     year = y
                     break
 
-    # Erstautor
-    first_author = ""
-    authors = msg.get("author")
-    if isinstance(authors, list) and authors:
-        a0 = authors[0]
-        if isinstance(a0, dict):
-            if a0.get("family"):
-                first_author = normalize_surname(str(a0["family"]))
-            elif a0.get("name"):
-                first_author = normalize_surname(str(a0["name"]))
-            elif a0.get("literal"):
-                first_author = normalize_surname(str(a0["literal"]))
+    author_surnames: list[str] = []
+    authors = msg.get("author") or msg.get("editor") or []
+    if isinstance(authors, list):
+        for a in authors[:4]:
+            if not isinstance(a, dict):
+                continue
+            raw_a = str(a.get("family") or a.get("name") or a.get("literal") or "")
+            s = normalize_surname(raw_a)
+            if s:
+                author_surnames.append(s)
 
-    # Journal & Kurzform
+    first_author = _format_book_authors(author_surnames) if is_book else (author_surnames[0] if author_surnames else "")
+
     container = msg.get("container-title") or []
     short_container = msg.get("short-container-title") or []
     journal_full = clean_raw_title(str(container[0])) if isinstance(container, list) and container else ""
     journal_short = clean_raw_title(str(short_container[0])) if isinstance(short_container, list) and short_container else ""
 
-    # Volume & Pages / Article-Number
     volume = str(msg.get("volume") or "").strip()
     pages = str(msg.get("page") or msg.get("article-number") or "").strip()
     pages = re.sub(r"\s*[-\u2013\u2014]\s*", "-", pages)
+    edition = normalize_edition(str(msg.get("edition-number") or ""))
 
-    # Titel
     titles = msg.get("title") or []
     full_title = clean_raw_title(str(titles[0])) if isinstance(titles, list) and titles else ""
 
-    # Abstract (falls von Crossref als JATS-XML geliefert)
     raw_abstract = str(msg.get("abstract") or "").strip()
     abstract = ""
     if raw_abstract:
@@ -426,49 +564,110 @@ def _parse_crossref_message(msg: dict[str, Any], doi: str) -> dict[str, Any]:
 
     return {
         "doi": doi,
+        "doc_type": "book" if is_book else "paper",
         "year": year,
         "first_author": first_author,
-        "journal_full": journal_full,
-        "journal_short": journal_short,
-        "volume": volume,
-        "pages": pages,
+        "journal_full": "" if is_book else journal_full,
+        "journal_short": "" if is_book else journal_short,
+        "volume": "" if is_book else volume,
+        "pages": "" if is_book else pages,
+        "edition": edition,
         "full_title": full_title,
         "abstract": abstract,
     }
 
 
 def _clean_journal_candidate(raw_j: str) -> str:
-    """Bereinigt Rauschen am Anfang einer erkannten Journal-Zeile (z.B. 'F. Ahrend et al. / ...')."""
+    """Bereinigt Rauschen und häufige OCR-Artefakte in erkannten Journal-Zeilen."""
     j = raw_j.strip(" /|;:,.-")
-    # Running Header wie "F. Ahrend et al. / Journal of ..." abtrennen
+    # Typischer OCR-Fehler "Inter/ace" -> "Interface" vor Slash-Split reparieren
+    j = re.sub(r"(?<=[A-Za-z])/(?=[a-z])", "f", j)
     if "/" in j:
         j = j.rsplit("/", 1)[-1].strip()
     j = re.sub(r"^.*?\bet\s+al\.\s*", "", j, flags=re.I).strip(" /|;:,.-")
     j = re.sub(r"^(?:Citation|Published in|Journal)\s*:\s*", "", j, flags=re.I).strip()
-    # Führende Seitenzahl-Reste wie "296 " entfernen
     j = re.sub(r"^\d+(?:-\d+)?\s+", "", j).strip()
-    # Großgeschriebene Header wie "APPLIED PHYSICS LETTERS" -> Title Case für sauberes Matching
     if j.isupper() and len(j) > 5:
         j = j.title()
     return j
 
 
+def _fix_ocr_pages(raw_pages: str) -> str:
+    """Bereinigt Seitenzahlen (inkl. fehlendem Bindestrich wie '637651' -> '637-651')."""
+    p = re.sub(r"\s*[-\u2013\u2014\u2212\u00b7]\s*", "-", (raw_pages or "").strip())
+    # OCR-Artefakt bei 6-stelligen Pergamon-Seitenbereichen wie "pp. 637651"
+    if re.fullmatch(r"\d{6}", p):
+        a, b = int(p[:3]), int(p[3:])
+        if 100 <= a < b <= a + 80:
+            return f"{a}-{b}"
+    return p
+
+
 def _extract_citation_from_text(text: str) -> dict[str, str]:
-    """Sucht Journal, Volume, Jahr und Pages aus Zitierzeilen (Elsevier, AIP, APS, ACS...)."""
+    """Sucht Journal, Volume, Jahr und Pages aus Zitierzeilen (Elsevier, AIP, Academic Press, Pergamon, ACS...)."""
     snippet = _slice_before_cutoff(text)
-    for pattern in (_CITE_ELSEVIER_RE, _CITE_AIP_RE, _CITE_YEAR_FIRST_RE):
+    patterns = (
+        _CITE_ELSEVIER_RE,
+        _CITE_AIP_RE,
+        _CITE_PERGAMON_RE,
+        _CITE_VOL_NO_YEAR_RE,
+        _CITE_YEAR_FIRST_RE,
+    )
+    for pattern in patterns:
         for m in pattern.finditer(snippet):
             journal = _clean_journal_candidate(m.group("journal"))
-            if len(journal) < 3 or re.search(r"\b(?:received|accepted|available|downloaded|fig\.|table|equation)\b", journal, re.I):
+            if len(journal) < 3 or re.search(
+                r"\b(?:received|accepted|available|downloaded|fig\.|table|equation|copyright|printed|chapter)\b",
+                journal,
+                re.I,
+            ):
                 continue
-            pages = re.sub(r"\s*[-\u2013\u2014\u2212\u00b7]\s*", "-", m.group("pages").strip())
+            pages_raw = m.groupdict().get("pages") or ""
             return {
                 "journal": journal,
-                "volume": m.group("vol").strip(),
-                "year": m.group("year").strip(),
-                "pages": pages,
+                "volume": (m.group("vol") or "").strip(),
+                "year": (m.group("year") or "").strip(),
+                "pages": _fix_ocr_pages(pages_raw),
             }
     return {}
+
+
+def _infer_page_range_from_document(raw: _PdfRawInfo, doi: str = "") -> str:
+    """Ermittelt Seitenbereich (z.B. '138-145' oder '23-33') aus Start-/Endseite oder DOI."""
+    if not raw.page_texts or raw.page_count <= 0 or raw.page_count >= 50:
+        return ""
+
+    # 1. Startseite aus Seite 1 (standalone Zahl nahe Anfang oder direkt über Footer)
+    p1_lines = [ln.strip() for ln in raw.page_texts[0].splitlines() if ln.strip()]
+    start_candidates: list[int] = []
+    for ln in p1_lines[:6] + p1_lines[-6:]:
+        if re.fullmatch(r"\d{1,5}", ln):
+            val = int(ln)
+            if 1 <= val <= 50000:
+                start_candidates.append(val)
+
+    # 2. Endseite aus letzter Seite
+    if raw.last_page_text and start_candidates:
+        last_lines = [ln.strip() for ln in raw.last_page_text.splitlines() if ln.strip()]
+        end_candidates: list[int] = []
+        for ln in last_lines[:6] + last_lines[-6:]:
+            if re.fullmatch(r"\d{1,5}", ln):
+                end_candidates.append(int(ln))
+        for sp in start_candidates:
+            expected_end = sp + raw.page_count - 1
+            if expected_end in end_candidates:
+                return f"{sp}-{expected_end}" if raw.page_count > 1 else str(sp)
+
+    # 3. Fallback: DOI enthält explizite Startseite wie "...p23" (z.B. 10.5539/jmsr.v2n1p23)
+    if doi:
+        m_p = re.search(r"v\d+n\d+p(\d{1,5})$", doi, re.I)
+        if m_p:
+            sp = int(m_p.group(1))
+            if raw.page_count > 1:
+                return f"{sp}-{sp + raw.page_count - 1}"
+            return str(sp)
+
+    return ""
 
 
 def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str, str]:
@@ -476,7 +675,7 @@ def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str,
     blocks = page_dict.get("blocks") or []
     page_height = float(page_dict.get("height") or 800.0)
 
-    lines_info: list[tuple[float, float, float, str]] = []  # (y0, y1, max_font_size, text)
+    lines_info: list[tuple[float, float, float, str]] = []
     for b in blocks:
         if b.get("type") != 0:
             continue
@@ -490,7 +689,6 @@ def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str,
                 continue
             bbox = line.get("bbox") or (0, 0, 0, 0)
             y0, y1 = float(bbox[1]), float(bbox[3])
-            # Haupt-Schriftgröße (gewichteter Durchschnitt / Maximum nicht-leerer Spans)
             sizes = [float(s.get("size", 0)) for s in spans if str(s.get("text", "")).strip()]
             max_size = max(sizes) if sizes else 0.0
             lines_info.append((y0, y1, max_size, text))
@@ -498,23 +696,20 @@ def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str,
     if not lines_info:
         return "", ""
 
-    # Kandidaten in den oberen 55% der Seite suchen
     upper = [ln for ln in lines_info if ln[0] < page_height * 0.55]
     title_candidates = [
         ln for ln in upper
-        if len(ln[3]) >= 12
+        if len(ln[3]) >= 10
         and not _NON_TITLE_PATTERNS.match(ln[3].strip())
         and not re.match(r"^(?:http|doi:|www\.|\d+$)", ln[3], re.I)
     ]
     if not title_candidates:
         return "", ""
 
-    # Größte Schriftgröße finden (aber extreme Logo-Riesenschrift > 28pt wie "AIP" ignorieren)
-    plausible = [ln for ln in title_candidates if 10.5 <= ln[2] <= 26.0]
+    plausible = [ln for ln in title_candidates if 10.5 <= ln[2] <= 28.0]
     pool = plausible or title_candidates
     best_size = max(ln[2] for ln in pool)
 
-    # Alle aufeinanderfolgenden Zeilen mit nahezu gleicher Schriftgröße zusammenfassen
     title_lines = [ln for ln in pool if ln[2] >= best_size - 1.2]
     title_lines.sort(key=lambda x: x[0])
 
@@ -522,7 +717,7 @@ def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str,
     for ln in title_lines:
         if not grouped:
             grouped.append(ln)
-        elif ln[0] - grouped[-1][1] <= max(best_size * 1.6, 22.0):
+        elif ln[0] - grouped[-1][1] <= max(best_size * 1.8, 24.0):
             grouped.append(ln)
         else:
             break
@@ -530,7 +725,6 @@ def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str,
     title_text = clean_raw_title(" ".join(ln[3] for ln in grouped))
     title_bottom = grouped[-1][1] if grouped else 0.0
 
-    # Erstautor in den Zeilen direkt unter dem Titel suchen (max. ~75pt Abstand)
     author_surname = ""
     below = [
         ln for ln in lines_info
@@ -541,7 +735,11 @@ def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str,
     below.sort(key=lambda x: x[0])
     for ln in below[:4]:
         txt = ln[3]
-        if re.search(r"\b(?:Department|Institute|University|Center|Centre|Received|Accepted|Abstract|http|doi:|@)\b", txt, re.I):
+        if re.search(
+            r"\b(?:Department|Deportment|Institute|University|Center|Centre|Received|Accepted|Abstract|http|doi:|@|Printed|Elsevier|Pergamon)\b",
+            txt,
+            re.I,
+        ):
             continue
         candidate = _extract_first_author_from_line(txt)
         if candidate:
@@ -551,22 +749,85 @@ def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str,
     return title_text, author_surname
 
 
+def _extract_edition_from_texts(texts: list[str]) -> str:
+    """Sucht eine Auflagenangabe (z. B. 'Third Edition', '2. Auflage') in Buch-Frontseiten."""
+    best_num = 0
+    for txt in texts:
+        for pat in _EDITION_PATTERNS:
+            for m in pat.finditer(txt):
+                norm = normalize_edition(m.group(0), include_first=False)
+                if norm:
+                    num = int(norm.split(".")[1])
+                    if num > best_num:
+                        best_num = num
+    return f"Auf.{best_num}" if best_num >= 2 else ""
+
+
+def _extract_book_year(texts: list[str]) -> str:
+    """Extrahiert das Publikations-/Copyright-Jahr aus Buch-Impressum/Titelseiten."""
+    years: list[int] = []
+    for txt in texts:
+        for m in _BOOK_COPYRIGHT_YEAR_RE.finditer(txt):
+            y = int(m.group(1))
+            if 1850 <= y <= 2099:
+                years.append(y)
+        # Library of Congress Zeile wie "QD506.04213 1987"
+        for m_loc in re.finditer(r"\b[A-Z]{1,3}\d{2,4}\.\S+\s+((?:19|20)\d{2})\b", txt):
+            years.append(int(m_loc.group(1)))
+    if years:
+        # Neuestes explizites Copyright-/Auflagenjahr aus dem Buch (z.B. 1983 bei 1963/1973/1983)
+        return str(max(years))
+    return ""
+
+
+def _detect_is_book(
+    raw: _PdfRawInfo,
+    isbn: str,
+    has_journal_citation: bool,
+    crossref_data: dict[str, Any] | None,
+) -> bool:
+    """Erkennt zuverlässig, ob eine PDF ein Buch/Lehrbuch/Monographie statt eines Journal-Papers ist."""
+    if crossref_data and crossref_data.get("doc_type") == "book":
+        return True
+    if crossref_data and crossref_data.get("journal_full"):
+        return False
+    if has_journal_citation:
+        return False
+    if raw.page_count >= 50:
+        return True
+    if isbn and raw.page_count >= 15:
+        return True
+    front_combined = "\n".join(raw.page_texts[:6])
+    if raw.page_count >= 25 and _BOOK_PUBLISHER_RE.search(front_combined) and _extract_edition_from_texts(raw.page_texts[:6]):
+        return True
+    return False
+
+
+def _is_valid_pdf_info_title(raw_title: str) -> bool:
+    t = clean_raw_title(raw_title)
+    if len(t) < 6:
+        return False
+    return not bool(_JUNK_PDF_TITLE_RE.match(t))
+
+
 def extract_local_metadata(
     raw: _PdfRawInfo,
     custom_journals: dict[str, str] | None = None,
+    doi: str = "",
 ) -> dict[str, str]:
-    """Extrahiert Metadaten rein lokal (XMP -> PDF Info -> Zitierzeilen -> Layout)."""
+    """Extrahiert Metadaten rein lokal (XMP -> PDF Info -> Zitierzeilen -> Layout -> Buch-Impressum)."""
     year = ""
     first_author = ""
     journal_full = ""
     journal_short = ""
     volume = ""
     pages = ""
+    edition = ""
     full_title = ""
 
     # 1. XMP-Metadaten
     xmp = raw.xmp
-    if xmp.get("title"):
+    if xmp.get("title") and _is_valid_pdf_info_title(xmp["title"]):
         full_title = clean_raw_title(xmp["title"])
     if xmp.get("creator"):
         first_author = _extract_first_author_from_line(xmp["creator"])
@@ -575,19 +836,19 @@ def extract_local_metadata(
     if xmp.get("volume"):
         volume = xmp["volume"]
     if xmp.get("pagerange"):
-        pages = re.sub(r"\s*[-\u2013\u2014]\s*", "-", xmp["pagerange"])
+        pages = _fix_ocr_pages(xmp["pagerange"])
     elif xmp.get("startingpage"):
         sp = xmp["startingpage"]
         ep = xmp.get("endingpage", "")
         pages = f"{sp}-{ep}" if ep and ep != sp else sp
     for dkey in ("coverdate", "publicationdate"):
         if xmp.get(dkey):
-            ym = re.search(r"\b((?:19|20)\d{2})\b", xmp[dkey])
+            ym = re.search(r"\b((?:18|19|20)\d{2})\b", xmp[dkey])
             if ym:
                 year = ym.group(1)
                 break
 
-    # 2. PDF Info-Dictionary (z. B. Elsevier-Subject enthält Journal, Vol, Jahr, Seiten!)
+    # 2. PDF Info-Dictionary
     info = raw.pdf_info
     if info.get("subject"):
         subj_cite = _extract_citation_from_text(info["subject"])
@@ -595,14 +856,14 @@ def extract_local_metadata(
         volume = volume or subj_cite.get("volume", "")
         year = year or subj_cite.get("year", "")
         pages = pages or subj_cite.get("pages", "")
-    if not full_title and info.get("title"):
-        t = clean_raw_title(info["title"])
-        if len(t) >= 8 and not re.match(r"^(?:untitled|microsoft\s+word|document|main|1-s2\.0-)", t, re.I):
-            full_title = t
+    if not full_title and info.get("title") and _is_valid_pdf_info_title(info["title"]):
+        full_title = clean_raw_title(info["title"])
     if not first_author and info.get("author"):
-        first_author = _extract_first_author_from_line(info["author"])
+        auth_val = info["author"]
+        if auth_val.lower() not in {"administrator", "admin", "user", "owner"}:
+            first_author = _extract_first_author_from_line(auth_val)
 
-    # 3. Zitierzeilen aus Seite 1 und Seite 2 (Deckblatt + Artikelkopf/-fußzeile)
+    # 3. Zitierzeilen aus Front-Seiten (inkl. Footer auf Seite 1!)
     for p_idx in range(min(3, len(raw.page_texts))):
         cite = _extract_citation_from_text(raw.page_texts[p_idx])
         if cite:
@@ -613,6 +874,10 @@ def extract_local_metadata(
             if journal_full and volume and year and pages:
                 break
 
+    # Seitenbereich aus Seite 1 + letzter Seite ableiten, falls noch leer (z.B. Gregory 1981: 138-145)
+    if not pages and raw.page_count < 50:
+        pages = _infer_page_range_from_document(raw, doi=doi)
+
     # 4. Layout-Analyse (Schriftgrößen) auf der eigentlichen Artikel-Startseite
     article_page_idx = 1 if (raw.is_cover_page and len(raw.page_dicts) >= 2) else 0
     if article_page_idx < len(raw.page_dicts):
@@ -622,13 +887,12 @@ def extract_local_metadata(
         if not first_author and layout_author:
             first_author = layout_author
 
-    # Falls Deckblatt-Titel sauberer war und Artikel-Seite nichts lieferte
     if (not full_title or not first_author) and raw.is_cover_page and raw.page_dicts:
         cov_title, cov_author = _extract_title_and_author_by_layout(raw.page_dicts[0])
         full_title = full_title or cov_title
         first_author = first_author or cov_author
 
-    # 5. Running Header "Ahrend et al." / "Holzinger et al." als starker Fallback für Erstautor
+    # 5. Running Header "Ahrend et al." / "Holzinger et al." als Fallback für Erstautor
     if not first_author:
         for p_idx in range(1, min(3, len(raw.page_texts))):
             m_auth = _RUNNING_AUTHOR_RE.search(raw.page_texts[p_idx])
@@ -636,7 +900,7 @@ def extract_local_metadata(
                 first_author = normalize_surname(m_auth.group(1))
                 break
 
-    # 6. arXiv-Erkennung als Journal-Fallback für Preprints
+    # 6. arXiv-Erkennung
     if not journal_full:
         for p_idx in range(min(2, len(raw.page_texts))):
             m_arxiv = _ARXIV_RE.search(raw.page_texts[p_idx])
@@ -644,23 +908,36 @@ def extract_local_metadata(
                 journal_full = "arXiv"
                 pages = pages or m_arxiv.group(1)
                 if not year:
-                    y2 = m_arxiv.group(1)[:2]
-                    year = f"20{y2}"
+                    year = f"20{m_arxiv.group(1)[:2]}"
                 break
 
-    # 7. Jahr-Fallback aus Text (Copyright / Published online / CreationDate)
+    # 7. Buch-Spezifika (Auflage + Copyright-Jahr auf Seiten 1–8)
+    isbn = extract_isbn(raw)
+    edition = _extract_edition_from_texts(raw.page_texts[:8])
+    if raw.page_count >= 40 or isbn:
+        book_year = _extract_book_year(raw.page_texts[:8])
+        if book_year:
+            year = year or book_year
+        # Bei 2-Autoren-Buch aus PDF-Info beide Nachnamen übernehmen (z.B. "Happel-Brenner")
+        if info.get("author") and info["author"].lower() not in {"administrator", "admin", "user"}:
+            all_auths = _extract_all_authors_from_line(info["author"])
+            if len(all_auths) == 2:
+                first_author = _format_book_authors(all_auths)
+
+    # 8. Jahr-Fallback aus Text (accepted/published/Copyright VOR Received bevorzugen!)
     if not year and raw.page_texts:
         head_text = _slice_before_cutoff(raw.page_texts[article_page_idx])
         for ypat in (
-            r"(?:published\s+online|available\s+online|accepted)[^\n]{0,40}\b((?:19|20)\d{2})\b",
-            r"(?:\u00a9|copyright|\(c\))\s*((?:19|20)\d{2})\b",
-            r"\b((?:19|20)\d{2})\b",
+            r"(?:published\s+online|available\s+online|published|accepted)[^\n]{0,45}\b((?:18|19|20)\d{2})\b",
+            r"(?:\u00a9|copyright|\(c\))[^\n]{0,30}\b((?:18|19|20)\d{2})\b",
+            r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+((?:18|19|20)\d{2})\b",
         ):
             ym = re.search(ypat, head_text, re.I)
             if ym:
                 year = ym.group(1)
                 break
-    if not year and info.get("creationdate"):
+    # PDF creationDate NUR für Nicht-Bücher und als allerletzter Notanker (bei Scans oft Jahrzehnte neuer!)
+    if not year and raw.page_count < 40 and info.get("creationdate"):
         ym = re.search(r"D:((?:19|20)\d{2})", info["creationdate"])
         if ym:
             year = ym.group(1)
@@ -674,6 +951,8 @@ def extract_local_metadata(
         "journal_full": journal_full,
         "volume": volume,
         "pages": pages,
+        "edition": edition,
+        "isbn": isbn,
         "full_title": full_title,
     }
 
@@ -682,7 +961,6 @@ def _clean_extracted_prose(text: str) -> str:
     """Bereinigt Zeilenumbrüche und Worttrennungen im extrahierten Abstract."""
     if not text:
         return ""
-    # Silbentrennung am Zeilenende wieder zusammenfügen ("perfor-\nmance" oder "perfor\ufffd\nmance")
     cleaned = re.sub(r"[-\u00ad\ufffd]\s*\r?\n\s*", "", text)
     cleaned = re.sub(r"\r?\n+", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -691,7 +969,7 @@ def _clean_extracted_prose(text: str) -> str:
 
 def extract_abstract_and_keywords(raw: _PdfRawInfo) -> tuple[str, list[str]]:
     """Extrahiert Abstract und Keywords aus der Artikel-Startseite der PDF."""
-    if not raw.page_texts:
+    if not raw.page_texts or raw.page_count >= 50:
         return "", []
 
     article_page_idx = 1 if (raw.is_cover_page and len(raw.page_texts) >= 2) else 0
@@ -699,7 +977,6 @@ def extract_abstract_and_keywords(raw: _PdfRawInfo) -> tuple[str, list[str]]:
     abstract = ""
     keywords: list[str] = []
 
-    # 1. Keywords extrahieren (z. B. Elsevier "Keywords:\nIndoor air quality\nCarbon dioxide...")
     kw_match = re.search(
         r"(?:^|\n)\s*Keywords?\s*:?\s*\n?([\s\S]{5,450}?)(?=\n\s*(?:A\s*B\s*S\s*T\s*R\s*A\s*C\s*T|Abstract|"
         r"1\.?\s*Introduction|I\.?\s*INTRODUCTION|Article\s+info|©|\u00a9|\n\s*\n))",
@@ -715,7 +992,6 @@ def extract_abstract_and_keywords(raw: _PdfRawInfo) -> tuple[str, list[str]]:
                 keywords.append(k_clean)
         keywords = keywords[:8]
 
-    # 2. Expliziter Abstract-Block ("ABSTRACT", "Abstract", "Summary", "Zusammenfassung")
     abs_match = re.search(
         r"(?:^|\n)\s*(?:A\s*B\s*S\s*T\s*R\s*A\s*C\s*T|Abstract|Summary|Zusammenfassung)\s*[:.]?\s*\n?"
         r"([\s\S]{60,2600}?)"
@@ -727,7 +1003,6 @@ def extract_abstract_and_keywords(raw: _PdfRawInfo) -> tuple[str, list[str]]:
     if abs_match:
         abstract = _clean_extracted_prose(abs_match.group(1))
 
-    # 3. Unmarkierter Abstract (typisch für AIP / APS / Nature: zwischen "(Received ... published online ...)" und Copyright/Introduction)
     if not abstract:
         aip_match = re.search(
             r"\([^)\n]{10,120}(?:published\s+online|accepted)[^)\n]{0,60}\)\s*\n"
@@ -745,13 +1020,40 @@ def extract_abstract_and_keywords(raw: _PdfRawInfo) -> tuple[str, list[str]]:
     return abstract, keywords
 
 
+def _build_llm_front_matter_text(raw: _PdfRawInfo, is_book: bool) -> str:
+    """Stellt kompakten Text (Kopf-/Fußzeilen + Titelseite + Impressum) für die KI-Extraktion zusammen."""
+    chunks: list[str] = []
+    if is_book or raw.page_count >= 40:
+        for idx, txt in enumerate(raw.page_texts[:8]):
+            cleaned = txt.strip()
+            if not cleaned:
+                continue
+            chunks.append(f"--- Page {idx + 1} ---\n{cleaned[:700]}")
+            if sum(len(c) for c in chunks) >= 2100:
+                break
+    else:
+        if raw.page_texts:
+            p1 = raw.page_texts[0].strip()
+            if len(p1) > 1300:
+                # Kopf (Titel/Autoren) UND Fußzeile (Journal/Vol/Jahr/Seitenzahl!) behalten
+                chunks.append(f"--- Page 1 (top) ---\n{p1[:850]}\n--- Page 1 (bottom) ---\n{p1[-450:]}")
+            elif p1:
+                chunks.append(f"--- Page 1 ---\n{p1}")
+        if len(raw.page_texts) >= 2 and raw.page_texts[1].strip():
+            chunks.append(f"--- Page 2 (top) ---\n{raw.page_texts[1].strip()[:450]}")
+        if raw.last_page_text.strip():
+            lp = raw.last_page_text.strip()
+            chunks.append(f"--- Last page ({raw.page_count}) ---\n{lp[:180]}\n...\n{lp[-180:]}")
+    return "\n".join(chunks)
+
+
 def extract_paper_metadata(
     pdf_path: Path,
     settings: AppSettings,
     custom_journals: dict[str, str] | None = None,
     config_store: ConfigStore | None = None,
 ) -> PaperMetadata:
-    """Vollständige Hybrid-Analyse einer PDF-Datei inkl. Abstract-Extraktion und lokalem KI-Titelkürzer."""
+    """Vollständige Hybrid-Analyse einer PDF-Datei (Paper oder Buch) inkl. lokalem KI-Fallback."""
     raw = _read_pdf_raw(pdf_path)
     doi = extract_doi(raw)
 
@@ -763,31 +1065,43 @@ def extract_paper_metadata(
             config_store=config_store,
         )
 
-    local_data = extract_local_metadata(raw, custom_journals=custom_journals)
-    pdf_abstract, pdf_keywords = extract_abstract_and_keywords(raw)
+    local_data = extract_local_metadata(raw, custom_journals=custom_journals, doi=doi)
+    has_local_journal_cite = bool(local_data["journal_full"] and local_data["volume"])
+    is_book = _detect_is_book(raw, local_data["isbn"], has_local_journal_cite, crossref_data)
+
+    pdf_abstract, pdf_keywords = ("", []) if is_book else extract_abstract_and_keywords(raw)
 
     if crossref_data:
         year = crossref_data.get("year") or local_data["year"]
         first_author = crossref_data.get("first_author") or local_data["first_author"]
-        journal_full = crossref_data.get("journal_full") or local_data["journal_full"]
-        journal_short_hint = crossref_data.get("journal_short") or ""
-        journal = abbreviate_journal(
-            journal_full,
-            short_hint=journal_short_hint,
-            custom_overrides=custom_journals,
-        ) or local_data["journal"]
-        volume = crossref_data.get("volume") or local_data["volume"]
-        pages = crossref_data.get("pages") or local_data["pages"]
+        journal_full = "" if is_book else (crossref_data.get("journal_full") or local_data["journal_full"])
+        journal_short_hint = "" if is_book else (crossref_data.get("journal_short") or "")
+        journal = (
+            ""
+            if is_book
+            else (
+                abbreviate_journal(
+                    journal_full,
+                    short_hint=journal_short_hint,
+                    custom_overrides=custom_journals,
+                )
+                or local_data["journal"]
+            )
+        )
+        volume = "" if is_book else (crossref_data.get("volume") or local_data["volume"])
+        pages = "" if is_book else (crossref_data.get("pages") or local_data["pages"])
+        edition = crossref_data.get("edition") or local_data["edition"]
         full_title = crossref_data.get("full_title") or local_data["full_title"]
         abstract = pdf_abstract or crossref_data.get("abstract", "")
         source = "Crossref (DOI)"
     else:
         year = local_data["year"]
         first_author = local_data["first_author"]
-        journal_full = local_data["journal_full"]
-        journal = local_data["journal"]
-        volume = local_data["volume"]
-        pages = local_data["pages"]
+        journal_full = "" if is_book else local_data["journal_full"]
+        journal = "" if is_book else local_data["journal"]
+        volume = "" if is_book else local_data["volume"]
+        pages = "" if is_book else local_data["pages"]
+        edition = local_data["edition"]
         full_title = local_data["full_title"]
         abstract = pdf_abstract
         if raw.xmp:
@@ -796,6 +1110,67 @@ def extract_paper_metadata(
             source = "Heuristik (Crossref nicht erreichbar)"
         else:
             source = "Heuristik (Offline)"
+
+    # Lokaler KI-Fallback (Qwen3.5-2B) für fehlende Metadaten, wenn keine DOI gefunden oder Felder fehlen
+    needs_ai_extract = (
+        (not year or not first_author or not full_title)
+        or (not is_book and (not journal or not volume or not pages))
+        or (is_book and not edition and not crossref_data)
+    )
+    if (
+        needs_ai_extract
+        and settings.local_llm_enabled
+        and settings.local_llm_extract_metadata
+        and is_runtime_ready()
+        and is_model_ready(settings.local_llm_model_path)
+    ):
+        front_text = _build_llm_front_matter_text(raw, is_book=is_book)
+        ai_meta = LocalTitleLLM.extract_metadata_from_text(
+            front_text,
+            page_count=raw.page_count,
+            hint_doc_type="book" if is_book else "paper",
+            custom_model_path=settings.local_llm_model_path,
+        )
+        if ai_meta:
+            filled_by_ai = False
+            if ai_meta.get("doc_type") == "book" and not crossref_data and not has_local_journal_cite:
+                is_book = True
+            if not year and ai_meta.get("year"):
+                year = ai_meta["year"]
+                filled_by_ai = True
+            if not first_author and ai_meta.get("author"):
+                raw_a = ai_meta["author"]
+                first_author = (
+                    _format_book_authors(re.split(r"\s*[-,&/]\s*|\s+and\s+", raw_a))
+                    if is_book
+                    else normalize_surname(raw_a)
+                )
+                filled_by_ai = True
+            if not full_title and ai_meta.get("title"):
+                full_title = clean_raw_title(ai_meta["title"])
+                filled_by_ai = True
+            if is_book:
+                if not edition and ai_meta.get("edition"):
+                    edition = normalize_edition(ai_meta["edition"], include_first=False)
+                    if edition:
+                        filled_by_ai = True
+                journal = ""
+                journal_full = ""
+                volume = ""
+                pages = ""
+            else:
+                if not journal and ai_meta.get("journal"):
+                    journal_full = ai_meta["journal"]
+                    journal = abbreviate_journal(journal_full, custom_overrides=custom_journals)
+                    filled_by_ai = True
+                if not volume and ai_meta.get("volume"):
+                    volume = re.sub(r"[^0-9A-Za-z\-]", "", ai_meta["volume"])
+                    filled_by_ai = True
+                if not pages and ai_meta.get("pages"):
+                    pages = _fix_ocr_pages(ai_meta["pages"])
+                    filled_by_ai = True
+            if filled_by_ai:
+                source = f"{source} + Qwen3.5-2B" if crossref_data else "Qwen3.5-2B (Lokal)"
 
     short_title, was_shortened, summarized_by = summarize_title_detailed(
         full_title,
@@ -808,12 +1183,16 @@ def extract_paper_metadata(
     )
 
     meta = PaperMetadata(
+        doc_type=DocumentType.BOOK if is_book else DocumentType.PAPER,
         year=year,
         first_author=first_author,
         journal=journal,
         journal_full=journal_full,
         volume=volume,
         pages=pages,
+        edition=edition,
+        isbn=local_data["isbn"],
+        page_count=raw.page_count,
         title=short_title,
         full_title=full_title,
         abstract=abstract,

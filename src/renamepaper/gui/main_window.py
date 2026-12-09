@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -32,7 +33,7 @@ from ..file_lock import suggest_unique_target, try_rename_pdf
 from ..formatter import build_filename
 from ..journals import abbreviate_journal
 from ..local_llm import MODEL_DISPLAY_NAME, MODEL_SHORT_NAME, LocalTitleLLM, is_llama_cpp_available, is_model_ready
-from ..models import AppSettings, PaperItem, PaperMetadata, RenameStatus
+from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, RenameStatus
 from ..title_shortener import summarize_title_detailed
 from .edit_dialog import EditPaperDialog
 from .settings_dialog import SettingsDialog
@@ -211,7 +212,7 @@ class MainWindow(QMainWindow):
             QMainWindow, QWidget {
                 background-color: #ffffff;
                 color: #0f172a;
-                font-family: "Segoe UI", system-ui, sans-serif;
+                font-family: "Segoe UI", "Inter", "Ubuntu", "Noto Sans", "DejaVu Sans", sans-serif;
                 font-size: 13px;
             }
             QTableWidget {
@@ -282,7 +283,7 @@ class MainWindow(QMainWindow):
         title_col.setSpacing(1)
         app_lbl = QLabel("RenamePaper")
         app_lbl.setStyleSheet("font-size: 17px; font-weight: 700; color: #0f172a;")
-        fmt_lbl = QLabel("Format: Jahr-Erstautor-Journal (ISO-4)-Volume-Pages-Titel")
+        fmt_lbl = QLabel("Paper: Jahr-Autor-Journal-Vol-Pages-Titel  ·  Buch: Jahr-Autor-Titel-Auflage")
         fmt_lbl.setStyleSheet("font-size: 11px; color: #64748b;")
         title_col.addWidget(app_lbl)
         title_col.addWidget(fmt_lbl)
@@ -522,10 +523,13 @@ class MainWindow(QMainWindow):
             item.status_message = f"{item.metadata.source} · Name bereits passend"
         elif item.metadata.has_unresolved_warnings:
             item.status = RenameStatus.WARNING
-            item.status_message = item.metadata.warnings[0]
+            prefix = "📚 Buch · " if item.metadata.doc_type == DocumentType.BOOK else ""
+            item.status_message = f"{prefix}{item.metadata.warnings[0]}"
         else:
             item.status = RenameStatus.READY
             parts = []
+            if item.metadata.doc_type == DocumentType.BOOK:
+                parts.append("📚 Buch")
             if item.metadata.source:
                 parts.append(item.metadata.source)
             if item.metadata.title_was_shortened and item.metadata.full_title:
@@ -689,6 +693,15 @@ class MainWindow(QMainWindow):
             menu.addAction(cancel_wait)
 
         if item.status != RenameStatus.RENAMED:
+            switch_lbl = (
+                "📄  Als Paper behandeln"
+                if item.metadata.doc_type == DocumentType.BOOK
+                else "📚  Als Buch behandeln"
+            )
+            switch_type_action = QAction(switch_lbl, self)
+            switch_type_action.triggered.connect(lambda: self._toggle_doc_type(row))
+            menu.addAction(switch_type_action)
+
             reanalyze_action = QAction("🔄  Erneut analysieren", self)
             reanalyze_action.triggered.connect(lambda: self._start_analysis(item))
             menu.addAction(reanalyze_action)
@@ -699,7 +712,8 @@ class MainWindow(QMainWindow):
         open_pdf_action.triggered.connect(lambda: self._open_pdf(item.current_path))
         menu.addAction(open_pdf_action)
 
-        reveal_action = QAction("📁  Im Explorer anzeigen", self)
+        reveal_label = "📁  Im Explorer anzeigen" if sys.platform == "win32" else "📁  Im Dateimanager anzeigen"
+        reveal_action = QAction(reveal_label, self)
         reveal_action.triggered.connect(lambda: self._reveal_in_explorer(item.current_path))
         menu.addAction(reveal_action)
 
@@ -714,6 +728,20 @@ class MainWindow(QMainWindow):
     def _ignore_warning(self, row: int) -> None:
         item = self.items[row]
         item.metadata.warnings_ignored = True
+        self._recompute_item_status(item)
+        self._populate_row(row, item)
+        self._update_summary_and_buttons()
+
+    def _toggle_doc_type(self, row: int) -> None:
+        item = self.items[row]
+        item.metadata.doc_type = (
+            DocumentType.PAPER if item.metadata.doc_type == DocumentType.BOOK else DocumentType.BOOK
+        )
+        item.metadata.warnings_ignored = False
+        item.target_filename = (
+            build_filename(item.metadata, self.settings, parent_dir=item.current_path.parent)
+            or item.current_path.name
+        )
         self._recompute_item_status(item)
         self._populate_row(row, item)
         self._update_summary_and_buttons()
@@ -733,14 +761,65 @@ class MainWindow(QMainWindow):
             return
         if sys.platform == "win32":
             os.startfile(str(path))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
         else:
-            subprocess.Popen(["xdg-open", str(path)])
+            opener = shutil.which("xdg-open")
+            if opener:
+                subprocess.Popen([opener, str(path)])
+            else:
+                QMessageBox.warning(
+                    self,
+                    "Kein PDF-Starter gefunden",
+                    "Bitte installiere 'xdg-utils' (xdg-open), um PDFs direkt zu öffnen.",
+                )
 
     def _reveal_in_explorer(self, path: Path) -> None:
-        if sys.platform == "win32" and path.exists():
-            subprocess.Popen(["explorer", f"/select,{path}"])
-        elif path.parent.exists():
-            subprocess.Popen(["explorer", str(path.parent)])
+        if sys.platform == "win32":
+            if path.exists():
+                subprocess.Popen(["explorer", f"/select,{path}"])
+            elif path.parent.exists():
+                subprocess.Popen(["explorer", str(path.parent)])
+            return
+
+        if sys.platform == "darwin":
+            if path.exists():
+                subprocess.Popen(["open", "-R", str(path)])
+            elif path.parent.exists():
+                subprocess.Popen(["open", str(path.parent)])
+            return
+
+        # Linux: erst FreeDesktop DBus FileManager1 (markiert die Datei direkt in Nautilus/Dolphin/Thunar/Nemo)
+        if path.exists() and shutil.which("gdbus"):
+            try:
+                file_uri = path.resolve().as_uri()
+                res = subprocess.run(
+                    [
+                        "gdbus",
+                        "call",
+                        "--session",
+                        "--dest",
+                        "org.freedesktop.FileManager1",
+                        "--object-path",
+                        "/org/freedesktop/FileManager1",
+                        "--method",
+                        "org.freedesktop.FileManager1.ShowItems",
+                        f"['{file_uri}']",
+                        "",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                )
+                if res.returncode == 0:
+                    return
+            except Exception:
+                pass
+
+        # Fallback: übergeordneten Ordner mit xdg-open öffnen
+        opener = shutil.which("xdg-open")
+        if opener and path.parent.exists():
+            subprocess.Popen([opener, str(path.parent)])
 
     # --- Umbenennen, Kollisionen, Lock-Warteschlange & Undo ---
 

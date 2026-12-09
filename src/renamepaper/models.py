@@ -1,11 +1,17 @@
-"""Datenmodelle für RenamePaper."""
+"""Datenmodelle für RenamePaper (Paper & Bücher)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+import re
 import uuid
+
+
+class DocumentType(str, Enum):
+    PAPER = "paper"
+    BOOK = "book"
 
 
 FIELD_LABELS: dict[str, str] = {
@@ -15,9 +21,10 @@ FIELD_LABELS: dict[str, str] = {
     "volume": "Volume",
     "pages": "Seiten / Artikel-ID",
     "title": "Titel",
+    "edition": "Auflage",
 }
 
-CORE_FIELDS: tuple[str, ...] = (
+PAPER_CORE_FIELDS: tuple[str, ...] = (
     "year",
     "first_author",
     "journal",
@@ -25,6 +32,75 @@ CORE_FIELDS: tuple[str, ...] = (
     "pages",
     "title",
 )
+
+BOOK_CORE_FIELDS: tuple[str, ...] = (
+    "year",
+    "first_author",
+    "title",
+)
+
+# Kompatibilitäts-Alias
+CORE_FIELDS = PAPER_CORE_FIELDS
+
+_ORDINAL_WORDS: dict[str, str] = {
+    "first": "1",
+    "erste": "1",
+    "second": "2",
+    "zweite": "2",
+    "third": "3",
+    "dritte": "3",
+    "fourth": "4",
+    "vierte": "4",
+    "fifth": "5",
+    "fuenfte": "5",
+    "fünfte": "5",
+    "sixth": "6",
+    "sechste": "6",
+    "seventh": "7",
+    "siebte": "7",
+    "eighth": "8",
+    "achte": "8",
+    "ninth": "9",
+    "neunte": "9",
+    "tenth": "10",
+    "zehnte": "10",
+    "eleventh": "11",
+    "twelfth": "12",
+}
+
+
+def normalize_edition(raw: str, *, include_first: bool = False) -> str:
+    """Normalisiert Auflagen-Angaben in das einheitliche Format 'Auf.2', 'Auf.3' usw."""
+    if not raw or not raw.strip():
+        return ""
+    s = raw.strip()
+    # Bereits im Format Auf.X oder Aufl. X
+    m_auf = re.search(r"\bAufl?\.?\s*(\d{1,2})\b", s, re.I)
+    if m_auf:
+        num = m_auf.group(1)
+        if num == "1" and not include_first:
+            return ""
+        return f"Auf.{num}"
+
+    # Ziffern wie "2.", "2nd edition", "3rd ed.", "2. Auflage", "4"
+    m_num = re.search(r"\b(\d{1,2})(?:st|nd|rd|th|\.)?\b", s, re.I)
+    if m_num:
+        num = m_num.group(1)
+        if int(num) <= 0 or int(num) > 30:
+            return ""
+        if num == "1" and not include_first:
+            return ""
+        return f"Auf.{num}"
+
+    # Ausgeschriebene Ordinalzahlen ("Second Edition", "Third Edition", "Zweite Auflage")
+    low = s.lower()
+    for word, num in _ORDINAL_WORDS.items():
+        if re.search(rf"\b{re.escape(word)}\b", low):
+            if num == "1" and not include_first:
+                return ""
+            return f"Auf.{num}"
+
+    return ""
 
 
 class RenameStatus(str, Enum):
@@ -39,12 +115,16 @@ class RenameStatus(str, Enum):
 
 @dataclass
 class PaperMetadata:
+    doc_type: DocumentType = DocumentType.PAPER
     year: str = ""
     first_author: str = ""
     journal: str = ""
     journal_full: str = ""
     volume: str = ""
     pages: str = ""
+    edition: str = ""
+    isbn: str = ""
+    page_count: int = 0
     title: str = ""
     full_title: str = ""
     abstract: str = ""
@@ -59,8 +139,9 @@ class PaperMetadata:
     custom_filename: str = ""
 
     def compute_missing_fields(self) -> list[str]:
+        fields = BOOK_CORE_FIELDS if self.doc_type == DocumentType.BOOK else PAPER_CORE_FIELDS
         missing: list[str] = []
-        for key in CORE_FIELDS:
+        for key in fields:
             val = getattr(self, key, "")
             if not str(val).strip():
                 missing.append(key)
@@ -71,7 +152,10 @@ class PaperMetadata:
         missing = self.compute_missing_fields()
         msgs: list[str] = []
         if missing:
-            labels = [FIELD_LABELS[m] for m in missing]
+            labels = [
+                ("Autor" if (m == "first_author" and self.doc_type == DocumentType.BOOK) else FIELD_LABELS[m])
+                for m in missing
+            ]
             msgs.append(f"Nicht erkannt: {', '.join(labels)}")
         self.warnings = msgs
         return msgs
@@ -112,6 +196,7 @@ class AppSettings:
     always_on_top: bool = False
     local_llm_enabled: bool = True
     local_llm_use_abstract: bool = True
+    local_llm_extract_metadata: bool = True
     local_llm_model_path: str = ""
     crossref_timeout: float = 8.0
     retry_interval_ms: int = 1500

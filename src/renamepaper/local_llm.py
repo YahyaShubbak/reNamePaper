@@ -1,13 +1,29 @@
-"""Integriertes lokales Sprachmodell (Qwen3.5-2B GGUF, non-thinking) ohne Ollama."""
+"""Integriertes lokales Sprachmodell (Qwen3.5-2B GGUF) über offizielle llama.cpp Runtime (Windows & Linux).
+
+Nutzt die offiziellen vorgebauten llama.cpp-Binaries mit automatischer CPU-Feature-Erkennung
+(SSE4.2 / AVX2 / Alder Lake / AVX-512 / ARM64) als gekapselten Hintergrundprozess auf 127.0.0.1 –
+ohne Ollama, ohne C++-Compiler und ohne AVX-512-Abstürze auf Intel 12./13./14. Gen oder Ryzen CPUs.
+"""
 
 from __future__ import annotations
 
+import atexit
 from collections.abc import Callable
+import json
 import os
 from pathlib import Path
+import platform
 import re
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
 import threading
+import time
 from typing import Any
+import zipfile
 
 import requests
 
@@ -24,12 +40,23 @@ MODEL_DOWNLOAD_URL = (
 # Plausibilitätsgrenze (Qwen3.5-2B-Q4_K_M.gguf ist 1.280.835.840 Bytes ≈ 1,28 GB groß)
 MODEL_MIN_VALID_BYTES = 900_000_000
 
+# Gepinnter Fallback-Release von ggml-org/llama.cpp (falls GitHub-API-Rate-Limit greift)
+_FALLBACK_LLAMA_TAG = "b13099"
+_LLAMA_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
+
 
 def get_default_model_path() -> Path:
-    """Standard-Speicherpfad für das lokale GGUF-Modell in %APPDATA%\\RenamePaper\\models."""
+    """Standard-Speicherpfad für das lokale GGUF-Modell."""
     models_dir = get_config_dir() / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
     return models_dir / MODEL_FILENAME
+
+
+def get_runtime_dir() -> Path:
+    """Speicherordner für die offizielle lokale llama.cpp-Engine."""
+    rt_dir = get_config_dir() / "runtime"
+    rt_dir.mkdir(parents=True, exist_ok=True)
+    return rt_dir
 
 
 def resolve_model_path(custom_path: str = "") -> Path:
@@ -39,13 +66,36 @@ def resolve_model_path(custom_path: str = "") -> Path:
     return get_default_model_path()
 
 
-def is_llama_cpp_available() -> bool:
-    """Prüft, ob llama-cpp-python in der aktuellen Umgebung importierbar ist."""
+def get_llama_server_path() -> Path | None:
+    """Sucht die lokale llama-server-Binary (im App-Runtime-Ordner oder im PATH)."""
+    exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    rt_dir = get_runtime_dir()
+
+    direct = rt_dir / exe_name
+    if direct.is_file():
+        return direct
+
+    # Auch Unterordner prüfen (falls tar.gz/zip einen Top-Level-Ordner mitbringt)
     try:
-        import llama_cpp  # noqa: F401
-        return True
-    except Exception:
-        return False
+        for found in rt_dir.rglob(exe_name):
+            if found.is_file():
+                return found
+    except OSError:
+        pass
+
+    in_path = shutil.which(exe_name)
+    if in_path:
+        return Path(in_path)
+    return None
+
+
+def is_runtime_ready() -> bool:
+    """Prüft, ob die offizielle llama-server-Binary einsatzbereit ist."""
+    return get_llama_server_path() is not None
+
+
+# Abwärtskompatibler Alias für bestehende Aufrufer
+is_llama_cpp_available = is_runtime_ready
 
 
 def is_model_ready(custom_path: str = "") -> bool:
@@ -67,41 +117,87 @@ def get_model_size_mb(custom_path: str = "") -> float:
     return 0.0
 
 
-def download_model(
-    target_path: Path | None = None,
+def _platform_runtime_asset_patterns() -> tuple[list[str], str]:
+    """Gibt passende Asset-Namensmuster und Fallback-Dateinamen für das aktuelle System zurück."""
+    machine = platform.machine().lower()
+    is_arm = machine in ("arm64", "aarch64")
+
+    if sys.platform == "win32":
+        if is_arm:
+            return ["bin-win-cpu-arm64.zip"], f"llama-{_FALLBACK_LLAMA_TAG}-bin-win-cpu-arm64.zip"
+        return ["bin-win-cpu-x64.zip"], f"llama-{_FALLBACK_LLAMA_TAG}-bin-win-cpu-x64.zip"
+
+    if sys.platform == "darwin":
+        if is_arm:
+            return ["bin-macos-arm64.tar.gz", "bin-macos-arm64.zip"], f"llama-{_FALLBACK_LLAMA_TAG}-bin-macos-arm64.tar.gz"
+        return ["bin-macos-x64.tar.gz", "bin-macos-x64.zip"], f"llama-{_FALLBACK_LLAMA_TAG}-bin-macos-x64.tar.gz"
+
+    # Linux
+    if is_arm:
+        return (
+            ["bin-ubuntu-arm64.tar.gz", "bin-ubuntu-vulkan-arm64.tar.gz"],
+            f"llama-{_FALLBACK_LLAMA_TAG}-bin-ubuntu-vulkan-arm64.tar.gz",
+        )
+    return (
+        ["bin-ubuntu-x64.tar.gz", "bin-ubuntu-x64.zip"],
+        f"llama-{_FALLBACK_LLAMA_TAG}-bin-ubuntu-x64.tar.gz",
+    )
+
+
+def _resolve_runtime_download_url() -> tuple[str, str]:
+    """Ermittelt die Download-URL für das neueste passende offizielle llama.cpp-Release."""
+    patterns, fallback_name = _platform_runtime_asset_patterns()
+    try:
+        resp = requests.get(
+            _LLAMA_RELEASES_API,
+            headers={"User-Agent": "RenamePaper/1.2", "Accept": "application/vnd.github+json"},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            for release in resp.json():
+                tag = str(release.get("tag_name") or "")
+                if not tag.startswith("b"):
+                    continue
+                assets = release.get("assets") or []
+                for pat in patterns:
+                    for asset in assets:
+                        name = str(asset.get("name") or "")
+                        if name.lower().endswith(pat):
+                            url = str(asset.get("browser_download_url") or "")
+                            if url:
+                                return url, name
+    except Exception:
+        pass
+
+    fallback_url = f"https://github.com/ggml-org/llama.cpp/releases/download/{_FALLBACK_LLAMA_TAG}/{fallback_name}"
+    return fallback_url, fallback_name
+
+
+def _stream_download(
+    url: str,
+    dest: Path,
+    *,
     progress_callback: Callable[[int, int], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
-    url: str = MODEL_DOWNLOAD_URL,
+    resume: bool = True,
 ) -> Path:
-    """Lädt das Qwen3.5-2B GGUF-Modell sicher (inkl. Resume) herunter."""
-    dest = Path(target_path) if target_path else get_default_model_path()
+    """Lädt eine Datei per Streaming (optional mit Resume) sicher über eine .part-Datei."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-
-    if dest.is_file() and dest.stat().st_size >= MODEL_MIN_VALID_BYTES:
-        size = dest.stat().st_size
-        if progress_callback:
-            progress_callback(size, size)
-        return dest
-
     part_path = dest.with_suffix(dest.suffix + ".part")
-    existing_bytes = part_path.stat().st_size if part_path.is_file() else 0
+    existing_bytes = part_path.stat().st_size if (resume and part_path.is_file()) else 0
 
-    headers = {"User-Agent": "RenamePaper/1.1"}
+    headers = {"User-Agent": "RenamePaper/1.2"}
     if existing_bytes > 0:
         headers["Range"] = f"bytes={existing_bytes}-"
 
     with requests.get(url, headers=headers, stream=True, allow_redirects=True, timeout=30) as resp:
-        if resp.status_code == 416:
-            if existing_bytes >= MODEL_MIN_VALID_BYTES:
-                part_path.replace(dest)
-                if progress_callback:
-                    progress_callback(existing_bytes, existing_bytes)
-                return dest
-            part_path.unlink(missing_ok=True)
-            return download_model(dest, progress_callback, cancel_check, url)
+        if resp.status_code == 416 and existing_bytes > 0:
+            part_path.replace(dest)
+            if progress_callback:
+                progress_callback(existing_bytes, existing_bytes)
+            return dest
 
         resp.raise_for_status()
-
         resuming = resp.status_code == 206 and existing_bytes > 0
         if not resuming:
             existing_bytes = 0
@@ -124,15 +220,90 @@ def download_model(
                 if progress_callback:
                     progress_callback(downloaded, total_bytes)
 
-    final_size = part_path.stat().st_size
+    part_path.replace(dest)
+    return dest
+
+
+def download_llama_runtime(
+    progress_callback: Callable[[int, int], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> Path:
+    """Lädt die offizielle llama.cpp-Runtime (~25 MB) herunter und entpackt sie lokal."""
+    existing = get_llama_server_path()
+    if existing is not None:
+        return existing
+
+    rt_dir = get_runtime_dir()
+    url, archive_name = _resolve_runtime_download_url()
+    archive_path = rt_dir / archive_name
+
+    _stream_download(
+        url,
+        archive_path,
+        progress_callback=progress_callback,
+        cancel_check=cancel_check,
+        resume=False,
+    )
+
+    try:
+        if archive_name.endswith(".zip"):
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                zf.extractall(rt_dir)
+        elif archive_name.endswith(".tar.gz") or archive_name.endswith(".tgz"):
+            with tarfile.open(archive_path, "r:gz") as tf:
+                try:
+                    tf.extractall(rt_dir, filter="data")
+                except TypeError:
+                    tf.extractall(rt_dir)
+        else:
+            raise RuntimeError(f"Unbekanntes Archivformat: {archive_name}")
+    finally:
+        archive_path.unlink(missing_ok=True)
+
+    server_exe = get_llama_server_path()
+    if server_exe is None:
+        raise RuntimeError("llama-server wurde im heruntergeladenen Archiv nicht gefunden.")
+
+    # Auf Linux/macOS Ausführungsrechte sicherstellen
+    if sys.platform != "win32":
+        mode = server_exe.stat().st_mode
+        server_exe.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    return server_exe
+
+
+def download_model(
+    target_path: Path | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    url: str = MODEL_DOWNLOAD_URL,
+) -> Path:
+    """Lädt das Qwen3.5-2B GGUF-Modell sicher (inkl. Resume) herunter."""
+    dest = Path(target_path) if target_path else get_default_model_path()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    if dest.is_file() and dest.stat().st_size >= MODEL_MIN_VALID_BYTES:
+        size = dest.stat().st_size
+        if progress_callback:
+            progress_callback(size, size)
+        return dest
+
+    _stream_download(
+        url,
+        dest,
+        progress_callback=progress_callback,
+        cancel_check=cancel_check,
+        resume=True,
+    )
+
+    final_size = dest.stat().st_size
     if final_size < MODEL_MIN_VALID_BYTES:
-        part_path.unlink(missing_ok=True)
+        dest.unlink(missing_ok=True)
         raise RuntimeError(
             f"Heruntergeladene Datei ist zu klein ({final_size / (1024 * 1024):.1f} MB). "
             "Download war vermutlich unvollständig."
         )
 
-    part_path.replace(dest)
     return dest
 
 
@@ -152,14 +323,11 @@ def _clean_llm_output(raw_text: str) -> str:
     """Entfernt ggf. vorhandene <think>-Blöcke, Anführungszeichen, Labels und ungültige Zeichen."""
     if not raw_text:
         return ""
-    # Sicherheitsnetz: evtl. doch generierte <think>...</think>-Blöcke entfernen
     cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw_text, flags=re.I)
     cleaned = re.sub(r"<think>[\s\S]*$", "", cleaned, flags=re.I)
     cleaned = cleaned.replace("<|im_end|>", "").strip()
 
-    # Erste nicht-leere Zeile wählen
     line = next((ln.strip() for ln in cleaned.splitlines() if ln.strip()), "")
-    # Eventuelle Labels wie "Short title:" entfernen
     line = re.sub(
         r"^(?:short\s+title|title|summary|filename|kurztitel|titel)\s*[:\-]\s*",
         "",
@@ -167,7 +335,6 @@ def _clean_llm_output(raw_text: str) -> str:
         flags=re.I,
     )
     line = line.strip('"\'`*•- ')
-    # Auf Windows verbotene Zeichen bereinigen
     line = line.replace(":", " ").replace("/", "-").replace("\\", "-")
     line = re.sub(r'[<>"|?*]', "", line)
     line = re.sub(r"\s+", " ", line).strip()
@@ -177,11 +344,7 @@ def _clean_llm_output(raw_text: str) -> str:
 
 
 def _build_qwen3_non_thinking_prompt(messages: list[dict[str, str]]) -> str:
-    """Erzeugt das offizielle Qwen3 / Qwen3.5 ChatML-Prompt mit deaktiviertem Thinking-Modus.
-
-    Durch das Vorbefüllen von `<think>\\n\\n</think>\\n\\n` antwortet Qwen3.5 direkt ohne
-    zeitaufwändige interne Gedankengänge.
-    """
+    """Erzeugt das offizielle Qwen3 / Qwen3.5 ChatML-Prompt mit deaktiviertem Thinking-Modus."""
     parts: list[str] = []
     for msg in messages:
         role = msg["role"]
@@ -194,87 +357,156 @@ def _build_qwen3_non_thinking_prompt(messages: list[dict[str, str]]) -> str:
     return "".join(parts)
 
 
-def _is_qwen3_family(llm: Any, model_path: Path) -> bool:
-    """Prüft, ob das geladene Modell zur Qwen3/Qwen3.5-Familie gehört (mit Thinking-Tag-Template)."""
-    meta = getattr(llm, "metadata", None)
-    if isinstance(meta, dict):
-        arch = str(meta.get("general.architecture", "")).lower()
-        name = str(meta.get("general.name", "")).lower()
-        if arch.startswith("qwen3") or "qwen3" in name or "qwen 3" in name:
-            return True
-    fname = model_path.name.lower()
-    return "qwen3" in fname or "qwen-3" in fname
+def _looks_german(text: str) -> bool:
+    """Einfache Heuristik zur Erkennung deutschsprachiger Titel (verhindert Übersetzung ins Englische)."""
+    if not text:
+        return False
+    low = text.lower()
+    if any(ch in low for ch in ("ä", "ö", "ü", "ß")):
+        return True
+    german_hits = len(
+        re.findall(r"\b(?:der|die|das|den|dem|des|ein|eine|einer|eines|und|für|über|von|zur|zum|mit|bei|im|am)\b", low)
+    )
+    return german_hits >= 2
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 class LocalTitleLLM:
-    """Thread-sicherer Singleton-Wrapper um Qwen3.5-2B (llama-cpp-python)."""
+    """Thread-sicherer Verwalter für den lokalen llama-server-Kindprozess (Qwen3.5-2B)."""
 
     _lock = threading.Lock()
-    _llm: Any = None
+    _proc: subprocess.Popen[bytes] | None = None
+    _port: int = 0
     _loaded_path: str = ""
 
     @classmethod
-    def _ensure_loaded(cls, model_path: Path) -> Any:
-        from llama_cpp import Llama
-
-        resolved = str(model_path.resolve())
-        if cls._llm is not None and cls._loaded_path == resolved:
-            return cls._llm
-
-        if cls._llm is not None:
-            cls._llm = None
-            cls._loaded_path = ""
-
-        cpu_count = os.cpu_count() or 4
-        n_threads = max(2, min(cpu_count, 8))
-
-        cls._llm = Llama(
-            model_path=resolved,
-            n_ctx=1024,
-            n_threads=n_threads,
-            n_batch=256,
-            n_gpu_layers=0,
-            verbose=False,
-        )
-        cls._loaded_path = resolved
-        return cls._llm
+    def _stop_server_unlocked(cls) -> None:
+        proc = cls._proc
+        cls._proc = None
+        cls._port = 0
+        cls._loaded_path = ""
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+        except Exception:
+            pass
 
     @classmethod
     def unload(cls) -> None:
-        """Gibt das geladene Modell aus dem Arbeitsspeicher frei."""
+        """Beendet den Hintergrundprozess sauber und gibt den Arbeitsspeicher frei."""
         with cls._lock:
-            cls._llm = None
-            cls._loaded_path = ""
+            cls._stop_server_unlocked()
 
     @classmethod
-    def _generate_once(
+    def _ensure_server_running(cls, model_path: Path) -> str | None:
+        server_exe = get_llama_server_path()
+        if server_exe is None:
+            return None
+
+        resolved = str(model_path.resolve())
+        if cls._proc is not None and cls._proc.poll() is None and cls._loaded_path == resolved:
+            return f"http://127.0.0.1:{cls._port}"
+
+        cls._stop_server_unlocked()
+
+        port = _find_free_port()
+        cpu_count = os.cpu_count() or 4
+        n_threads = max(2, min(cpu_count, 8))
+
+        cmd = [
+            str(server_exe),
+            "-m", resolved,
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "-c", "2048",
+            "-b", "256",
+            "-t", str(n_threads),
+            "-ngl", "0",
+            "--reasoning-budget", "0",
+            "--no-webui",
+        ]
+
+        popen_kwargs: dict[str, Any] = {
+            "cwd": str(server_exe.parent),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+        env = os.environ.copy()
+        if sys.platform != "win32":
+            existing_ld = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = f"{server_exe.parent}:{existing_ld}" if existing_ld else str(server_exe.parent)
+            popen_kwargs["env"] = env
+
+        try:
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+        except OSError:
+            return None
+
+        base_url = f"http://127.0.0.1:{port}"
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                return None
+            try:
+                r = requests.get(f"{base_url}/health", timeout=1.0)
+                if r.status_code == 200:
+                    cls._proc = proc
+                    cls._port = port
+                    cls._loaded_path = resolved
+                    return base_url
+            except Exception:
+                pass
+            time.sleep(0.15)
+
+        # Timeout -> aufräumen
+        try:
+            proc.terminate()
+            proc.wait(timeout=2.0)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        return None
+
+    @classmethod
+    def _chat_completion(
         cls,
-        llm: Any,
-        model_path: Path,
+        base_url: str,
         messages: list[dict[str, str]],
         max_tokens: int,
     ) -> str:
-        if _is_qwen3_family(llm, model_path):
-            prompt = _build_qwen3_non_thinking_prompt(messages)
-            resp = llm(
-                prompt,
-                temperature=0.1,
-                top_p=0.9,
-                repeat_penalty=1.05,
-                max_tokens=max_tokens,
-                stop=["<|im_end|>", "\n"],
-                echo=False,
-            )
-            return str(resp["choices"][0]["text"])
-
-        resp = llm.create_chat_completion(
-            messages=messages,
-            temperature=0.1,
-            top_p=0.9,
-            max_tokens=max_tokens,
-            stop=["\n"],
+        payload: dict[str, Any] = {
+            "messages": messages,
+            "temperature": 0.1,
+            "top_p": 0.9,
+            "repeat_penalty": 1.05,
+            "max_tokens": max_tokens,
+            "stop": ["\n", "<|im_end|>"],
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        resp = requests.post(
+            f"{base_url}/v1/chat/completions",
+            json=payload,
+            timeout=25.0,
         )
-        return str(resp["choices"][0]["message"]["content"])
+        resp.raise_for_status()
+        data = resp.json()
+        return str(data["choices"][0]["message"].get("content") or "")
 
     @classmethod
     def summarize_title(
@@ -289,21 +521,29 @@ class LocalTitleLLM:
     ) -> str | None:
         """Fasst einen langen wissenschaftlichen Titel (optional mit Abstract) auf <= max_length Zeichen zusammen."""
         model_path = resolve_model_path(custom_model_path)
-        if not is_llama_cpp_available() or not is_model_ready(str(model_path)):
+        if not is_runtime_ready() or not is_model_ready(str(model_path)):
             return None
 
         target_budget = max(24, int(max_length))
-        soft_budget = max(24, target_budget - 4)
+        max_words = max(5, min(11, target_budget // 8))
+        is_german = _looks_german(title)
+        lang_rule = (
+            "- LANGUAGE: The original title is GERMAN. Write the output STRICTLY in GERMAN. NEVER translate to English!"
+            if is_german
+            else "- Keep the exact original language of the title (NEVER translate)."
+        )
 
         system_prompt = (
-            "You create ultra-concise, informative short titles for scientific PDF filenames.\n"
+            "You write very short, faithful filename titles for scientific papers and books.\n"
             "Rules:\n"
-            f"- STRICT MAXIMUM LENGTH: {target_budget} characters (aim for {soft_budget} characters or fewer).\n"
-            "- Output ONLY the shortened title on a single line. No quotes, no prefix, no explanation, no trailing period.\n"
-            "- Capture the core topic, key variables/objects, and main effect or experimental context.\n"
-            "- Use standard scientific abbreviations when helpful (e.g., CO2, VOCs, MRI, AI, ML, DNA, MFL).\n"
-            "- Keep the same language as the original title (English or German).\n"
-            "- Never use characters forbidden in Windows filenames (: / \\ * ? \" < > |)."
+            f"- Keep it VERY SHORT: {max_words - 2} to {max_words} words, STRICTLY under {target_budget} characters.\n"
+            "- Output ONLY the short title on ONE line. No quotes, no labels, no trailing period.\n"
+            "- Stay STRICTLY faithful to the original title and abstract. NEVER invent details.\n"
+            "- Keep key terms/variables (use standard abbreviations like CO2, VOCs, MFL, MRI when natural).\n"
+            f"{lang_rule}\n"
+            "- Never use characters invalid in filenames (: / \\ * ? \" < > |).\n"
+            "Example EN: Do carbon dioxide, volatile organic compounds and atmospheric pressure affect cognitive performance in indoor environments? Results of a large-scale experiment with simulated flights -> CO2, VOCs and pressure effects on cognition in flights\n"
+            "Example DE: Über die von der molekularkinetischen Theorie der Wärme geforderte Bewegung von in ruhenden Flüssigkeiten suspendierten Teilchen -> Molekularkinetische Theorie suspendierter Teilchen in Flüssigkeiten"
         )
 
         user_parts = [f"Full title: {title}"]
@@ -312,23 +552,26 @@ class LocalTitleLLM:
             if kw_str:
                 user_parts.append(f"Keywords: {kw_str}")
         if use_abstract and abstract.strip():
-            user_parts.append(f"Abstract: {_truncate_abstract(abstract, 850)}")
+            user_parts.append(f"Abstract: {_truncate_abstract(abstract, 750)}")
+        lang_reminder = "in GERMAN, " if is_german else ""
         user_parts.append(
-            f"Write ONE concise filename-safe title summarizing this paper in AT MOST {target_budget} characters:"
+            f"Short filename title ({lang_reminder}{max_words - 2}-{max_words} words, max {target_budget} chars):"
         )
         user_prompt = "\n".join(user_parts)
 
         with cls._lock:
             try:
-                llm = cls._ensure_loaded(model_path)
+                base_url = cls._ensure_server_running(model_path)
+                if not base_url:
+                    return None
+
                 messages = [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ]
-                raw = cls._generate_once(llm, model_path, messages, max_tokens=42)
+                raw = cls._chat_completion(base_url, messages, max_tokens=44)
                 result = _clean_llm_output(raw)
 
-                # Einmaliger kompakter Korrekturlauf, falls das Modell das Zeichenlimit leicht überschritten hat
                 if result and len(result) > target_budget:
                     messages.append({"role": "assistant", "content": result})
                     messages.append(
@@ -341,7 +584,7 @@ class LocalTitleLLM:
                             ),
                         }
                     )
-                    raw2 = cls._generate_once(llm, model_path, messages, max_tokens=36)
+                    raw2 = cls._chat_completion(base_url, messages, max_tokens=36)
                     result2 = _clean_llm_output(raw2)
                     if result2 and len(result2) < len(result):
                         result = result2
@@ -352,3 +595,114 @@ class LocalTitleLLM:
                 return None
 
         return None
+
+    @classmethod
+    def extract_metadata_from_text(
+        cls,
+        front_text: str,
+        *,
+        page_count: int = 0,
+        hint_doc_type: str = "",
+        custom_model_path: str = "",
+    ) -> dict[str, str] | None:
+        """Extrahiert fehlende Metadaten (Paper oder Buch) lokal via Qwen3.5-2B als strukturiertes JSON."""
+        model_path = resolve_model_path(custom_model_path)
+        if not front_text or not front_text.strip():
+            return None
+        if not is_runtime_ready() or not is_model_ready(str(model_path)):
+            return None
+
+        excerpt = front_text.strip()[:2200]
+        system_prompt = (
+            "You extract bibliographic metadata from OCR/text of the first pages of a scientific PDF "
+            "(either a journal paper or a textbook/book).\n"
+            "Return ONLY a single valid JSON object with these exact string keys:\n"
+            '{"doc_type": "paper" or "book", "year": "", "author": "", "journal": "", '
+            '"volume": "", "pages": "", "edition": "", "title": ""}\n'
+            "Rules:\n"
+            "- Use empty string \"\" for any field not clearly present in the text. NEVER invent values.\n"
+            "- year: 4-digit PUBLICATION or COPYRIGHT year (NOT the Received date and NOT a scan date).\n"
+            "- author: For papers, ONLY the first author's surname (e.g. \"Gregory\", \"de Gennes\"). "
+            "For books with 1 or 3+ authors, first author's surname; for famous 2-author books, "
+            "\"Author1-Author2\" (e.g. \"Bergmann-Schaefer\", \"Happel-Brenner\", \"Stumm-Morgan\").\n"
+            "- journal: Full or abbreviated journal name (empty for books).\n"
+            "- volume: Volume number only, e.g. \"83\" (empty for books).\n"
+            "- pages: Page range or article ID, e.g. \"138-145\" or \"114809\" (empty for books).\n"
+            "- edition: Only for books with edition >= 2, as number only e.g. \"2\" or \"3\" (empty for 1st edition or papers).\n"
+            "- title: Clean full MAIN title of the paper or book (for books always include the main title, not only the subtitle; fix obvious OCR spacing if needed).\n"
+            "- Output ONLY raw JSON, no markdown code fences, no explanation."
+        )
+
+        hint_line = f"PDF page count: {page_count}."
+        if hint_doc_type:
+            hint_line += f" Suspected type: {hint_doc_type}."
+        user_prompt = f"{hint_line}\n\nExtracted PDF front-matter text:\n{excerpt}\n\nJSON:"
+
+        with cls._lock:
+            try:
+                base_url = cls._ensure_server_running(model_path)
+                if not base_url:
+                    return None
+                payload: dict[str, Any] = {
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": 0.0,
+                    "max_tokens": 220,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                }
+                resp = requests.post(
+                    f"{base_url}/v1/chat/completions",
+                    json=payload,
+                    timeout=30.0,
+                )
+                resp.raise_for_status()
+                raw = str(resp.json()["choices"][0]["message"].get("content") or "")
+                return _parse_llm_metadata_json(raw)
+            except Exception:
+                return None
+
+
+def _parse_llm_metadata_json(raw: str) -> dict[str, str] | None:
+    """Parst robust ein JSON-Objekt aus der LLM-Antwort."""
+    if not raw:
+        return None
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.I)
+    cleaned = re.sub(r"```(?:json)?", "", cleaned, flags=re.I).replace("```", "").strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        return None
+    try:
+        data = json.loads(cleaned[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    result: dict[str, str] = {}
+    for key in ("doc_type", "year", "author", "journal", "volume", "pages", "edition", "title"):
+        val = data.get(key)
+        if val is None:
+            result[key] = ""
+        else:
+            s = str(val).strip()
+            if s.lower() in ("null", "none", "n/a", "unknown", "unbekannt"):
+                s = ""
+            result[key] = s
+
+    # Jahr validieren (4-stellig 1800-2099)
+    if result["year"] and not re.fullmatch(r"(?:18|19|20)\d{2}", result["year"]):
+        ym = re.search(r"\b((?:18|19|20)\d{2})\b", result["year"])
+        result["year"] = ym.group(1) if ym else ""
+
+    if result["doc_type"].lower() not in ("paper", "book"):
+        result["doc_type"] = ""
+    else:
+        result["doc_type"] = result["doc_type"].lower()
+
+    return result
+
+
+atexit.register(LocalTitleLLM.unload)

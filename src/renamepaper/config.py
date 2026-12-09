@@ -6,18 +6,25 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+import sys
 from typing import Any
 
 from .models import AppSettings
 
 
 def get_config_dir() -> Path:
-    """Gibt das Konfigurationsverzeichnis für RenamePaper zurück."""
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        base = Path(appdata) / "RenamePaper"
+    """Gibt das plattformspezifische Konfigurations-/Datenverzeichnis für RenamePaper zurück."""
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        base = (Path(appdata) / "RenamePaper") if appdata else (Path.home() / ".renamepaper")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support" / "RenamePaper"
     else:
-        base = Path.home() / ".renamepaper"
+        xdg_data = os.environ.get("XDG_DATA_HOME")
+        if xdg_data and xdg_data.strip():
+            base = Path(xdg_data.strip()) / "renamepaper"
+        else:
+            base = Path.home() / ".local" / "share" / "renamepaper"
     base.mkdir(parents=True, exist_ok=True)
     return base
 

@@ -76,7 +76,6 @@ def plan_safe_updates() -> tuple[list[tuple[str, str, str]], list[tuple[str, str
             "--upgrade",
             "--upgrade-strategy",
             "eager",
-            "--only-binary=llama-cpp-python",
             "--report",
             "-",
             "-r",
@@ -164,7 +163,6 @@ def cmd_apply_updates() -> int:
             "--upgrade",
             "--upgrade-strategy",
             "eager",
-            "--only-binary=llama-cpp-python",
             "-r",
             str(REQUIREMENTS_FILE),
         ]
@@ -186,14 +184,27 @@ def cmd_apply_updates() -> int:
 
 def cmd_model_status() -> int:
     sys.path.insert(0, str(REPO_ROOT / "src"))
-    from renamepaper.local_llm import MODEL_DISPLAY_NAME, get_model_size_mb, is_model_ready, resolve_model_path
+    from renamepaper.local_llm import (
+        MODEL_DISPLAY_NAME,
+        get_llama_server_path,
+        get_model_size_mb,
+        is_model_ready,
+        is_runtime_ready,
+        resolve_model_path,
+    )
 
     path = resolve_model_path()
-    if is_model_ready():
+    rt_ok = is_runtime_ready()
+    mod_ok = is_model_ready()
+    if rt_ok and mod_ok:
         size_gb = get_model_size_mb() / 1024.0
-        print(f"[OK] KI-Modell installiert: {MODEL_DISPLAY_NAME} ({size_gb:.2f} GB)")
-        print(f"     Pfad: {path}")
+        print(f"[OK] KI-Engine & Modell bereit: {MODEL_DISPLAY_NAME} ({size_gb:.2f} GB)")
+        print(f"     Engine: {get_llama_server_path()}")
+        print(f"     Modell: {path}")
         return 0
+    if mod_ok and not rt_ok:
+        print(f"[INFO] Modell vorhanden, aber offizielle llama.cpp-Engine (~25 MB) fehlt noch.")
+        return 1
     print(f"[INFO] KI-Modell noch nicht heruntergeladen: {MODEL_DISPLAY_NAME}")
     print(f"       Zielpfad: {path}")
     return 1
@@ -201,32 +212,43 @@ def cmd_model_status() -> int:
 
 def cmd_download_model() -> int:
     sys.path.insert(0, str(REPO_ROOT / "src"))
-    from renamepaper.local_llm import MODEL_DISPLAY_NAME, download_model, resolve_model_path
+    from renamepaper.local_llm import (
+        MODEL_DISPLAY_NAME,
+        download_llama_runtime,
+        download_model,
+        is_runtime_ready,
+        resolve_model_path,
+    )
 
-    dest = resolve_model_path()
-    print(f"Lade {MODEL_DISPLAY_NAME} herunter...")
-    print(f"Ziel: {dest}")
-    print("")
+    def _make_progress(label: str):
+        last_pct = {"v": -1}
 
-    last_pct = {"v": -1}
+        def _progress(downloaded: int, total: int) -> None:
+            dl_mb = downloaded / (1024 * 1024)
+            if total > 0:
+                tot_mb = total / (1024 * 1024)
+                pct = min(100, int((downloaded * 100) / total))
+                if pct != last_pct["v"]:
+                    last_pct["v"] = pct
+                    filled = pct // 4
+                    bar = "#" * filled + "-" * (25 - filled)
+                    print(f"\r  {label} [{bar}] {pct:3d}%  ({dl_mb:6.0f} / {tot_mb:6.0f} MB)", end="", flush=True)
+            else:
+                print(f"\r  {label} {dl_mb:6.0f} MB", end="", flush=True)
 
-    def _progress(downloaded: int, total: int) -> None:
-        dl_mb = downloaded / (1024 * 1024)
-        if total > 0:
-            tot_mb = total / (1024 * 1024)
-            pct = min(100, int((downloaded * 100) / total))
-            if pct != last_pct["v"]:
-                last_pct["v"] = pct
-                filled = pct // 4
-                bar = "#" * filled + "-" * (25 - filled)
-                print(f"\r  [{bar}] {pct:3d}%  ({dl_mb:6.0f} / {tot_mb:6.0f} MB)", end="", flush=True)
-        else:
-            print(f"\r  Heruntergeladen: {dl_mb:6.0f} MB", end="", flush=True)
+        return _progress
 
     try:
-        download_model(target_path=dest, progress_callback=_progress)
+        if not is_runtime_ready():
+            print("1/2 Lade offizielle llama.cpp KI-Engine (~25 MB)...")
+            exe = download_llama_runtime(progress_callback=_make_progress("Engine"))
+            print(f"\n[OK] KI-Engine bereit: {exe}")
+
+        dest = resolve_model_path()
+        print(f"2/2 Pruefe/Lade {MODEL_DISPLAY_NAME} -> {dest}")
+        download_model(target_path=dest, progress_callback=_make_progress("Modell"))
         print("")
-        print("[OK] KI-Modell erfolgreich heruntergeladen.")
+        print("[OK] KI-Engine und Modell sind einsatzbereit.")
         return 0
     except KeyboardInterrupt:
         print("\n[INFO] Download abgebrochen (Fortschritt in .part gespeichert und spaeter fortsetzbar).")

@@ -1,4 +1,4 @@
-"""Dialog zum Bearbeiten einzelner Metadaten-Felder und des Zieldateinamens."""
+"""Dialog zum Bearbeiten einzelner Metadaten-Felder (Paper & Buch) und des Zieldateinamens."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFormLayout,
     QFrame,
@@ -20,8 +21,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..formatter import build_filename
-from ..local_llm import is_llama_cpp_available, is_model_ready
-from ..models import AppSettings, PaperItem, PaperMetadata
+from ..local_llm import is_model_ready, is_runtime_ready
+from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, normalize_edition
 from ..title_shortener import summarize_title_detailed
 
 _MISSING_STYLE = (
@@ -34,7 +35,7 @@ _NORMAL_STYLE = (
 
 
 class EditPaperDialog(QDialog):
-    """Ermöglicht das Nachpflegen fehlender Felder oder direktes Anpassen des Dateinamens."""
+    """Ermöglicht das Nachpflegen fehlender Felder (Paper oder Buch) oder direktes Anpassen des Dateinamens."""
 
     def __init__(
         self,
@@ -48,13 +49,14 @@ class EditPaperDialog(QDialog):
         self.edited_metadata: PaperMetadata = deepcopy(item.metadata)
         self.remember_journal_mapping: tuple[str, str] | None = None
 
-        self.setWindowTitle("Paper-Metadaten bearbeiten")
-        self.setMinimumWidth(620)
+        self.setWindowTitle("Metadaten bearbeiten")
+        self.setMinimumWidth(640)
         self.setModal(True)
 
         self._build_ui()
         self._load_values()
         self._connect_signals()
+        self._apply_doc_type_visibility()
         self._refresh_preview()
 
     def _build_ui(self) -> None:
@@ -77,8 +79,12 @@ class EditPaperDialog(QDialog):
         h_layout.addWidget(orig_lbl)
 
         source_parts = [f"Quelle: {self.edited_metadata.source or 'Unbekannt'}"]
+        if self.edited_metadata.page_count:
+            source_parts.append(f"{self.edited_metadata.page_count} Seiten")
         if self.edited_metadata.doi:
             source_parts.append(f"DOI: {self.edited_metadata.doi}")
+        if self.edited_metadata.isbn:
+            source_parts.append(f"ISBN: {self.edited_metadata.isbn}")
         if self.edited_metadata.title_summarized_by:
             source_parts.append(f"Titelkürzer: {self.edited_metadata.title_summarized_by}")
         if self.edited_metadata.abstract:
@@ -103,19 +109,30 @@ class EditPaperDialog(QDialog):
         form.setSpacing(8)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
+        # Dokumenttyp-Auswahl (Paper vs. Buch)
+        self.doc_type_combo = QComboBox()
+        self.doc_type_combo.addItem("📄 Paper (Jahr-Autor-Journal-Volume-Pages-Titel)", DocumentType.PAPER)
+        self.doc_type_combo.addItem("📚 Buch (Jahr-Autor-Titel-Auflage)", DocumentType.BOOK)
+        form.addRow("Dokumenttyp:", self.doc_type_combo)
+
         self.year_edit = QLineEdit()
         self.year_edit.setPlaceholderText("z. B. 2015")
         self.year_edit.setMaximumWidth(140)
         form.addRow("Jahr:", self.year_edit)
 
+        self.author_lbl = QLabel("Erstautor:")
         self.author_edit = QLineEdit()
-        self.author_edit.setPlaceholderText("Nachname des Erstautors, z. B. Ahrend")
-        form.addRow("Erstautor:", self.author_edit)
+        self.author_edit.setPlaceholderText("Nachname des Erstautors, z. B. Ahrend oder Bergmann-Schaefer")
+        form.addRow(self.author_lbl, self.author_edit)
 
-        journal_box = QVBoxLayout()
+        # Paper-spezifische Felder (Journal, Volume, Pages)
+        self.journal_lbl = QLabel("Journal (Abk.):")
+        self.journal_container = QWidget()
+        journal_box = QVBoxLayout(self.journal_container)
+        journal_box.setContentsMargins(0, 0, 0, 0)
         journal_box.setSpacing(4)
         self.journal_edit = QLineEdit()
-        self.journal_edit.setPlaceholderText("z. B. J. Magn. Magn. Mater. oder Appl. Phys. Lett.")
+        self.journal_edit.setPlaceholderText("z. B. J. Magn. Magn. Mater. oder J. Colloid Interface Sci.")
         journal_box.addWidget(self.journal_edit)
 
         self.journal_hint_row = QHBoxLayout()
@@ -126,9 +143,12 @@ class EditPaperDialog(QDialog):
         self.journal_hint_row.addWidget(self.journal_full_lbl, 1)
         self.journal_hint_row.addWidget(self.remember_journal_cb)
         journal_box.addLayout(self.journal_hint_row)
-        form.addRow("Journal (Abk.):", journal_box)
+        form.addRow(self.journal_lbl, self.journal_container)
 
-        vol_pages_row = QHBoxLayout()
+        self.volume_lbl = QLabel("Volume:")
+        self.vol_pages_container = QWidget()
+        vol_pages_row = QHBoxLayout(self.vol_pages_container)
+        vol_pages_row.setContentsMargins(0, 0, 0, 0)
         vol_pages_row.setSpacing(10)
         self.volume_edit = QLineEdit()
         self.volume_edit.setPlaceholderText("z. B. 381")
@@ -138,7 +158,14 @@ class EditPaperDialog(QDialog):
         vol_pages_row.addWidget(self.volume_edit)
         vol_pages_row.addWidget(QLabel("Seiten / Artikel-ID:"))
         vol_pages_row.addWidget(self.pages_edit, 1)
-        form.addRow("Volume:", vol_pages_row)
+        form.addRow(self.volume_lbl, self.vol_pages_container)
+
+        # Buch-spezifisches Feld (Auflage)
+        self.edition_lbl = QLabel("Auflage:")
+        self.edition_edit = QLineEdit()
+        self.edition_edit.setPlaceholderText("z. B. Auf.2 oder 2 (leer lassen bei 1. Auflage)")
+        self.edition_edit.setMaximumWidth(260)
+        form.addRow(self.edition_lbl, self.edition_edit)
 
         # Titel & Volltext-Hilfe
         title_box = QVBoxLayout()
@@ -154,7 +181,7 @@ class EditPaperDialog(QDialog):
         self.use_full_title_btn.setFixedHeight(24)
         llm_ready = (
             self.settings.local_llm_enabled
-            and is_llama_cpp_available()
+            and is_runtime_ready()
             and is_model_ready(self.settings.local_llm_model_path)
         )
         short_label = (
@@ -206,8 +233,7 @@ class EditPaperDialog(QDialog):
         btn_row.addWidget(self.ignore_warn_cb)
         btn_row.addStretch(1)
 
-        cancel_btn = QPushButton("Abbrechen")
-        self.cancel_btn = cancel_btn
+        self.cancel_btn = QPushButton("Abbrechen")
         self.save_btn = QPushButton("Übernehmen")
         self.save_btn.setDefault(True)
         self.save_btn.setStyleSheet(
@@ -215,17 +241,19 @@ class EditPaperDialog(QDialog):
             "padding: 7px 18px; font-weight: 600; }"
             "QPushButton:hover { background: #1d4ed8; }"
         )
-        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(self.cancel_btn)
         btn_row.addWidget(self.save_btn)
         root.addLayout(btn_row)
 
     def _connect_signals(self) -> None:
+        self.doc_type_combo.currentIndexChanged.connect(self._on_doc_type_changed)
         for edit in (
             self.year_edit,
             self.author_edit,
             self.journal_edit,
             self.volume_edit,
             self.pages_edit,
+            self.edition_edit,
             self.title_edit,
         ):
             edit.textChanged.connect(self._on_field_changed)
@@ -239,11 +267,16 @@ class EditPaperDialog(QDialog):
 
     def _load_values(self) -> None:
         m = self.edited_metadata
+        idx = self.doc_type_combo.findData(m.doc_type)
+        if idx >= 0:
+            self.doc_type_combo.setCurrentIndex(idx)
+
         self.year_edit.setText(m.year)
         self.author_edit.setText(m.first_author)
         self.journal_edit.setText(m.journal)
         self.volume_edit.setText(m.volume)
         self.pages_edit.setText(m.pages)
+        self.edition_edit.setText(m.edition)
         self.title_edit.setText(m.title)
         self.ignore_warn_cb.setChecked(m.warnings_ignored)
 
@@ -269,13 +302,30 @@ class EditPaperDialog(QDialog):
             self.direct_override_cb.setChecked(True)
             self.preview_edit.setText(m.custom_filename)
 
+    def _apply_doc_type_visibility(self) -> None:
+        is_book = self.doc_type_combo.currentData() == DocumentType.BOOK
+        self.author_lbl.setText("Autor(en):" if is_book else "Erstautor:")
+        self.journal_lbl.setVisible(not is_book)
+        self.journal_container.setVisible(not is_book)
+        self.volume_lbl.setVisible(not is_book)
+        self.vol_pages_container.setVisible(not is_book)
+        self.edition_lbl.setVisible(is_book)
+        self.edition_edit.setVisible(is_book)
+
+    def _on_doc_type_changed(self) -> None:
+        self._apply_doc_type_visibility()
+        self._refresh_preview()
+
     def _sync_fields_to_metadata(self) -> None:
         m = self.edited_metadata
+        m.doc_type = self.doc_type_combo.currentData() or DocumentType.PAPER
         m.year = self.year_edit.text().strip()
         m.first_author = self.author_edit.text().strip()
         m.journal = self.journal_edit.text().strip()
         m.volume = self.volume_edit.text().strip()
         m.pages = self.pages_edit.text().strip()
+        raw_ed = self.edition_edit.text().strip()
+        m.edition = normalize_edition(raw_ed, include_first=True) or raw_ed if raw_ed else ""
         m.title = self.title_edit.text().strip()
         m.title_was_shortened = bool(m.full_title and m.title and len(m.title) < len(m.full_title))
         if self.direct_override_cb.isChecked():
@@ -296,6 +346,7 @@ class EditPaperDialog(QDialog):
         missing = self.edited_metadata.missing_fields
         for key, widget in field_widgets.items():
             widget.setStyleSheet(_MISSING_STYLE if key in missing else _NORMAL_STYLE)
+        self.edition_edit.setStyleSheet(_NORMAL_STYLE)
 
         if self.edited_metadata.warnings:
             self.warning_banner.setText(
@@ -376,14 +427,15 @@ class EditPaperDialog(QDialog):
     def _on_accept(self) -> None:
         self._sync_fields_to_metadata()
         self.edited_metadata.warnings_ignored = self.ignore_warn_cb.isChecked()
-        if self.edited_metadata.source != "Manuell":
+        if self.edited_metadata.source != "Manuell" and "(bearbeitet)" not in self.edited_metadata.source:
             self.edited_metadata.source = (
                 f"{self.edited_metadata.source} (bearbeitet)"
                 if self.edited_metadata.source
                 else "Manuell"
             )
         if (
-            self.remember_journal_cb.isChecked()
+            self.edited_metadata.doc_type == DocumentType.PAPER
+            and self.remember_journal_cb.isChecked()
             and self.edited_metadata.journal_full
             and self.edited_metadata.journal
         ):
