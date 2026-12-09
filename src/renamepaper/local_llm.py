@@ -33,7 +33,7 @@ import requests
 from . import __version__
 from .config import get_config_dir
 
-_USER_AGENT = f"RenamePaper/{__version__}"
+_USER_AGENT = f"ReNamePaper/{__version__}"
 _TRUSTED_DOWNLOAD_HOSTS: tuple[str, ...] = (
     "github.com",
     "objects.githubusercontent.com",

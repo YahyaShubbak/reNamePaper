@@ -9,7 +9,7 @@ from .models import DocumentType, RenameStatus
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "de": {
-        "window_title": "RenamePaper – PDF Umbenennen",
+        "window_title": "ReNamePaper – PDF Umbenennen",
         "format_subtitle": "Paper: Jahr-Autor-Journal-Vol-Pages-Titel  |  Buch: Jahr-Autor-Titel-Auflage",
         "online_doi": "Online DOI",
         "online_doi_tip": (
@@ -107,7 +107,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "locked_dialog_body": (
             "Folgende PDF-Datei(en) sind derzeit geöffnet und können noch nicht umbenannt werden:\n\n"
             "{names}\n\n"
-            "Bitte schließe die PDF-Datei(en). RenamePaper überwacht sie automatisch im Hintergrund "
+            "Bitte schließe die PDF-Datei(en). ReNamePaper überwacht sie automatisch im Hintergrund "
             "und überträgt den neuen Namen sofort nach dem Schließen."
         ),
         "undo_partial_title": "Rückgängig teilweise fehlgeschlagen",
@@ -120,7 +120,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "close_locked_body": (
             "Es warten noch {n} geöffnete PDF-Datei(en) darauf, geschlossen zu werden.\n\n"
             "Die Warteschlange bleibt gespeichert und wird beim nächsten Start automatisch fortgesetzt.\n"
-            "Möchtest du RenamePaper trotzdem jetzt schließen?"
+            "Möchtest du ReNamePaper trotzdem jetzt schließen?"
         ),
         # Edit dialog
         "edit_title": "Metadaten bearbeiten",
@@ -166,7 +166,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_apply": "Übernehmen",
         "btn_save": "Speichern",
         # Settings dialog
-        "settings_title": "Einstellungen – RenamePaper",
+        "settings_title": "Einstellungen – ReNamePaper",
         "tab_general": "Allgemein",
         "tab_formatting": "Formatierung",
         "tab_journals": "Journal-Abkürzungen",
@@ -259,7 +259,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_journals_rem": "Markierte entfernen",
     },
     "en": {
-        "window_title": "RenamePaper – Rename PDF Papers",
+        "window_title": "ReNamePaper – Rename PDF Papers",
         "format_subtitle": "Paper: Year-Author-Journal-Vol-Pages-Title  |  Book: Year-Author-Title-Edition",
         "online_doi": "Online DOI",
         "online_doi_tip": (
@@ -357,7 +357,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "locked_dialog_body": (
             "The following PDF file(s) are currently open and cannot be renamed yet:\n\n"
             "{names}\n\n"
-            "Please close the PDF file(s). RenamePaper monitors them automatically in the background "
+            "Please close the PDF file(s). ReNamePaper monitors them automatically in the background "
             "and will apply the new filename as soon as they are closed."
         ),
         "undo_partial_title": "Undo Partially Failed",
@@ -370,7 +370,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "close_locked_body": (
             "{n} open PDF file(s) are still waiting to be closed.\n\n"
             "The queue will be saved and automatically resumed on next launch.\n"
-            "Close RenamePaper anyway?"
+            "Close ReNamePaper anyway?"
         ),
         # Edit dialog
         "edit_title": "Edit Metadata",
@@ -416,7 +416,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_apply": "Apply",
         "btn_save": "Save",
         # Settings dialog
-        "settings_title": "Settings – RenamePaper",
+        "settings_title": "Settings – ReNamePaper",
         "tab_general": "General",
         "tab_formatting": "Formatting",
         "tab_journals": "Journal Abbreviations",

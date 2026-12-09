@@ -1,4 +1,4 @@
-# RenamePaper
+# ReNamePaper
 
 Kleines, lokales Desktop-Tool (**Windows & Linux**) zum automatischen Umbenennen wissenschaftlicher PDF-Paper und Bücher in ein sauberes, frei anpassbares Format:
 
@@ -39,7 +39,7 @@ Buch:  Jahr-Autor-Titel-Auflage.pdf
 - **PDF-Dateien bleiben immer lokal:** Es werden niemals PDF-Inhalte oder Dateinamen ins Internet hochgeladen.
 - **Nur optionale DOI-Abfrage:** Wenn *Online DOI* aktiv ist, wird ausschließlich die erkannte DOI-Zeichenkette an `api.crossref.org` gesendet (abschaltbar für 100 % Offline-Betrieb).
 - **Gekapselte lokale KI:** Der optionale Download der offiziellen `llama.cpp`-Engine (~25 MB, GitHub) und von `Qwen3.5-2B` (~1,3 GB, Hugging Face) erfolgt ausschließlich über HTTPS mit Archiv-/Path-Traversal-Schutz, SHA-256-Prüfung (sofern von GitHub bereitgestellt) und GGUF-Header-Validierung. `llama-server` läuft ausschließlich auf `127.0.0.1` mit zufälligem Sitzungs-API-Key, ohne WebUI und ohne System-Proxy.
-- **Keine Veränderung am PDF-Inhalt:** RenamePaper liest PDFs nur lesend aus und ändert ausschließlich Dateinamen innerhalb desselben Ordners.
+- **Keine Veränderung am PDF-Inhalt:** ReNamePaper liest PDFs nur lesend aus und ändert ausschließlich Dateinamen innerhalb desselben Ordners.
 
 ---
 
@@ -63,7 +63,7 @@ chmod +x install.sh start.sh
 ./install.sh
 ```
 
-- **Neuinstallation:** Sucht automatisch die neueste kompatible Python-Version (`3.14` → `3.11`), prüft `venv`/`ensurepip` (mit passendem Distro-Hinweis falls `python3.X-venv` fehlt), erklärt alle Schritte mit **`Y` (oder Enter) / `n`**-Bestätigung, installiert alle Pakete, bietet den Download der offiziellen `llama.cpp`-Engine (~25 MB, `x86_64` / `aarch64`) + **Qwen3.5-2B (~1,3 GB)** an und erstellt auf Wunsch einen **Anwendungsmenü-Starter** (`~/.local/share/applications/renamepaper.desktop`, inkl. Rechtsklick-Integration *„Mit RenamePaper öffnen“* für PDFs).
+- **Neuinstallation:** Sucht automatisch die neueste kompatible Python-Version (`3.14` → `3.11`), prüft `venv`/`ensurepip` (mit passendem Distro-Hinweis falls `python3.X-venv` fehlt), erklärt alle Schritte auf Englisch mit **`Y` (oder Enter) / `n`**-Bestätigung, installiert alle Pakete, bietet den Download der offiziellen `llama.cpp`-Engine (~25 MB, `x86_64` / `aarch64`) + **Qwen3.5-2B (~1,3 GB)** an und erstellt auf Wunsch einen **Anwendungsmenü-Starter** (`~/.local/share/applications/renamepaper.desktop`, inkl. Rechtsklick-Integration *„Open with ReNamePaper“* für PDFs).
 - **Bereits installiert (`update` / `remove`):** Identischer konfliktfreier Update-Resolver (`pip --dry-run --report` + `pip check`) sowie sauberes Entfernen von `.venv`, `.desktop`-Starter und optional `~/.local/share/renamepaper`.
 - Starten über **`./start.sh`** oder über das Linux-Anwendungsmenü.
 - *Hinweis für Debian/Ubuntu (X11):* Falls Qt6 beim Start eine fehlende XCB-Bibliothek meldet, einmalig `sudo apt install libxcb-cursor0 libegl1` installieren.

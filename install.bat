@@ -12,14 +12,14 @@ set "HELPER=%~dp0scripts\installer_helper.py"
 set "APPDATA_RP=%APPDATA%\RenamePaper"
 
 echo ====================================================================
-echo   RenamePaper - Lokaler Installer / Updater / Deinstaller (venv)
+echo   ReNamePaper - Local Installer / Updater / Uninstaller (Windows)
 echo ====================================================================
 echo.
 
-REM --- Neueste kompatible Python-Version ermitteln (erlaubt: 3.11 bis 3.14) ---
+REM --- Detect newest compatible Python version (supported: 3.11 to 3.14) ---
 call :find_newest_python
 
-REM --- Pruefen, ob bereits eine Installation existiert ---
+REM --- Check if an existing installation is present ---
 if exist "%VENV_PYTHON%" (
     goto :existing_install_menu
 ) else (
@@ -27,109 +27,110 @@ if exist "%VENV_PYTHON%" (
 )
 
 REM ====================================================================
-REM  MODUS 1: NEUINSTALLATION
+REM  MODE 1: FRESH INSTALLATION
 REM ====================================================================
 :fresh_install
 if not defined BEST_PY_EXE (
-    echo [FEHLER] Keine kompatible Python-Version gefunden.
-    echo          Benoetigt wird Python 3.11 bis 3.14 ^(wegen PyMuPDF/PySide6^).
+    echo [ERROR] No compatible Python version found on this system.
+    echo         Required: Python 3.11 to 3.14 ^(for PyMuPDF / PySide6^).
     echo.
-    echo Bitte installiere z. B. Python 3.14 oder 3.13 von:
+    echo Please install e.g. Python 3.14 or 3.13 from:
     echo   https://www.python.org/downloads/
-    echo und aktiviere bei der Installation "Add Python to PATH".
+    echo and enable "Add Python to PATH" during setup.
     echo.
     if /i not "%CLI_MODE%"=="--no-prompt" pause
     exit /b 1
 )
 
-echo [OK] Neueste kompatible Python-Version auf diesem System:
+echo [OK] Newest compatible Python found on this system:
 echo      Python !BEST_PY_VER!  (!BEST_PY_EXE!)
-echo      (Kompatibler Bereich aller Pakete: Python 3.11 - 3.14)
+echo      (Compatible range for all packages: Python 3.11 - 3.14)
 echo.
-echo Was bei der Installation gemacht wird:
-echo   1. Erstellt eine saubere, isolierte virtuelle Umgebung (venv) in:
+echo What this installer will do:
+echo   1. Create an isolated virtual environment (.venv) using Python !BEST_PY_VER! in:
 echo      "%VENV_DIR%"
-echo   2. Installiert RenamePaper und alle benoetigten Pakete NUR in ".venv":
-echo      - PySide6-Essentials  (Desktop-Oberflaeche)
-echo      - PyMuPDF             (lokales Auslesen von PDF-Text ^& Abstract)
-echo      - requests            (Crossref DOI-Abfrage ^& lokaler KI-Connector)
-echo   3. Prueft alle Abhaengigkeiten (pip check) und fuehrt einen Selbsttest aus.
-echo   4. Optional: Laedt die offizielle llama.cpp-Engine (~25 MB) + Qwen3.5-2B (~1,3 GB)
-echo      fuer inhaltliche Titel-Zusammenfassungen herunter (ohne Ollama).
-echo   5. Optional: Erstellt eine Desktop-Verknuepfung fuer RenamePaper.
+echo      (venv links to your base Python interpreter and isolates all packages)
+echo   2. Install ReNamePaper and all required packages ONLY inside ".venv":
+echo      - PySide6-Essentials  (Desktop GUI)
+echo      - PyMuPDF             (Local PDF text ^& abstract extraction)
+echo      - requests            (Crossref DOI lookup ^& local AI connector)
+echo   3. Verify package dependencies (pip check) and run a self-test.
+echo   4. Optional: Download the official llama.cpp engine (~25 MB) + Qwen3.5-2B (~1.3 GB)
+echo      for semantic title summarization and metadata fallback (no Ollama needed).
+echo   5. Optional: Create a Desktop shortcut for ReNamePaper.
 echo.
-echo Hinweis: Systemweite Python-Pakete werden NICHT veraendert.
+echo Note: Your system-wide / Conda Python packages will NOT be modified.
 echo.
 
-call :ask_yes_no "Installation jetzt starten?"
+call :ask_yes_no "Start installation now?"
 if !ANSWER!==0 (
     echo.
-    echo Installation wurde abgebrochen.
+    echo Installation cancelled.
     exit /b 0
 )
 
 echo.
-echo [1/4] Erstelle virtuelle Umgebung (.venv) mit Python !BEST_PY_VER! ...
+echo [1/4] Creating virtual environment (.venv) with Python !BEST_PY_VER! ...
 "!BEST_PY_EXE!" -m venv "%VENV_DIR%"
 if !errorlevel! neq 0 (
-    echo [FEHLER] Konnte virtuelle Umgebung ".venv" nicht erstellen.
+    echo [ERROR] Failed to create virtual environment ".venv".
     if /i not "%CLI_MODE%"=="--no-prompt" pause
     exit /b 1
 )
-echo [OK] Virtuelle Umgebung erstellt.
+echo [OK] Virtual environment created.
 
 echo.
-echo [2/4] Aktualisiere pip in ".venv" ...
+echo [2/4] Updating pip inside ".venv" ...
 "%VENV_PYTHON%" -m pip install --upgrade pip --quiet
 if !errorlevel! neq 0 (
-    echo [WARNUNG] pip-Upgrade fehlgeschlagen, fahre trotzdem fort...
+    echo [WARNING] pip upgrade failed, continuing anyway...
 )
 
 echo.
-echo [3/4] Installiere Pakete aus requirements.txt ...
+echo [3/4] Installing packages from requirements.txt ...
 "%VENV_PYTHON%" -m pip install -r requirements.txt
 if !errorlevel! neq 0 (
-    echo [FEHLER] Installation der Pakete fehlgeschlagen.
+    echo [ERROR] Package installation failed.
     if /i not "%CLI_MODE%"=="--no-prompt" pause
     exit /b 1
 )
 
 "%VENV_PYTHON%" -m pip install --no-deps -e .
 if !errorlevel! neq 0 (
-    echo [FEHLER] Installation von RenamePaper fehlgeschlagen.
+    echo [ERROR] Failed to install ReNamePaper package.
     if /i not "%CLI_MODE%"=="--no-prompt" pause
     exit /b 1
 )
 
 echo.
-echo [4/4] Pruefe Abhaengigkeiten ^& fuehre Selbsttest aus ...
+echo [4/4] Checking dependencies ^& running self-test ...
 "%VENV_PYTHON%" -m pip check
 if !errorlevel! neq 0 (
-    echo [WARNUNG] pip check hat Hinweise gemeldet ^(siehe oben^).
+    echo [WARNING] pip check reported notices ^(see above^).
 )
 
 "%VENV_PYTHON%" -c "import PySide6, pymupdf, requests, renamepaper"
 if !errorlevel! neq 0 (
-    echo [FEHLER] Selbsttest fehlgeschlagen.
+    echo [ERROR] Self-test failed.
     if /i not "%CLI_MODE%"=="--no-prompt" pause
     exit /b 1
 )
-echo [OK] Alle Module geladen und einsatzbereit.
+echo [OK] All modules loaded and ready.
 
-REM --- Optional: Lokales KI-Modell Qwen3.5-2B herunterladen ---
+REM --- Optional: Download local AI model Qwen3.5-2B ---
 echo.
 "%VENV_PYTHON%" "%HELPER%" model-status
 if !errorlevel! neq 0 (
     echo.
-    echo Fuer besonders gute inhaltliche Zusammenfassungen langer Titel ^(inkl. Abstract^)
-    echo nutzt RenamePaper das lokale Modell Qwen3.5-2B ^(~1,3 GB, ohne Ollama^).
-    echo   Quelle Engine: https://github.com/ggml-org/llama.cpp/releases ^(MIT, ~25 MB^)
-    echo   Quelle Modell: https://huggingface.co/unsloth/Qwen3.5-2B-GGUF ^(Apache-2.0, ~1,3 GB^)
-    echo Wenn du ablehnst, nutzt das Tool zunaechst den schnellen Offline-Regelkuerzer
-    echo ^(du kannst das Modell spaeter jederzeit in den Einstellungen nachladen oder manuell waehlen^).
+    echo For high-quality semantic summaries of long titles ^(including abstract^)
+    echo and metadata fallback, ReNamePaper can use the local Qwen3.5-2B model ^(no Ollama^).
+    echo   Engine source: https://github.com/ggml-org/llama.cpp/releases ^(MIT, ~25 MB^)
+    echo   Model source:  https://huggingface.co/unsloth/Qwen3.5-2B-GGUF ^(Apache-2.0, ~1.3 GB^)
+    echo If you decline, ReNamePaper uses its fast offline rule-based shortener instead
+    echo ^(you can download or select a GGUF file later anytime in Settings^).
     echo.
     if /i not "%CLI_MODE%"=="--no-prompt" (
-        call :ask_yes_no "KI-Modell Qwen3.5-2B (~1,3 GB) jetzt herunterladen?"
+        call :ask_yes_no "Download local AI engine and Qwen3.5-2B (~1.3 GB) now?"
         if !ANSWER!==1 (
             "%VENV_PYTHON%" "%HELPER%" download-model
         )
@@ -138,23 +139,23 @@ if !errorlevel! neq 0 (
 
 echo.
 echo ====================================================================
-echo   Installation erfolgreich abgeschlossen
+echo   Installation complete
 echo ====================================================================
 echo.
-echo Du kannst das Tool jederzeit ueber "start.bat" starten.
+echo You can launch ReNamePaper anytime via "start.bat".
 echo.
 
 if /i "%CLI_MODE%"=="--no-prompt" (
     exit /b 0
 )
 
-call :ask_yes_no "Desktop-Verknuepfung fuer RenamePaper erstellen?"
+call :ask_yes_no "Create a Desktop shortcut for ReNamePaper?"
 if !ANSWER!==1 (
     call :create_desktop_shortcut
 )
 
 echo.
-call :ask_yes_no "RenamePaper jetzt starten?"
+call :ask_yes_no "Launch ReNamePaper now?"
 if !ANSWER!==1 (
     start "" "%VENV_PYTHONW%" -m renamepaper
 )
@@ -162,14 +163,14 @@ exit /b 0
 
 
 REM ====================================================================
-REM  MODUS 2: BESTEHENDE INSTALLATION ERKANNT -> UPDATE ODER REMOVE
+REM  MODE 2: EXISTING INSTALLATION DETECTED -> UPDATE OR REMOVE
 REM ====================================================================
 :existing_install_menu
 for /f "delims=" %%v in ('"%VENV_PYTHON%" --version 2^>^&1') do set "CUR_VENV_PY=%%v"
-echo Bestehende Installation gefunden in: "%VENV_DIR%"
-echo   Aktive Python-Version in .venv : !CUR_VENV_PY!
+echo Existing installation found in: "%VENV_DIR%"
+echo   Active Python in .venv       : !CUR_VENV_PY!
 if defined BEST_PY_VER (
-    echo   Neueste kompatible System-Py.  : Python !BEST_PY_VER! ^(erlaubt: 3.11 - 3.14^)
+    echo   Newest compatible system Py. : Python !BEST_PY_VER! ^(supported: 3.11 - 3.14^)
 )
 "%VENV_PYTHON%" "%HELPER%" model-status
 echo.
@@ -177,15 +178,15 @@ echo.
 if /i "%CLI_MODE%"=="--check-update" goto :do_update_check_only
 if /i "%CLI_MODE%"=="--no-prompt" goto :do_update
 
-echo Was moechtest du tun?
-echo   [U] Update  - Prueft, welche Pakete sich konfliktfrei (ohne Verletzung von
-echo                 Abhaengigkeiten) aktualisieren lassen, und aktualisiert RenamePaper.
-echo   [R] Remove  - Entfernt die virtuelle Umgebung ".venv" (und optional Verknuepfung,
-echo                 KI-Modell und Einstellungen) sauber vom System.
-echo   [N] Abbrechen
+echo What would you like to do?
+echo   [U] Update  - Checks which packages can be updated safely without breaking
+echo                 dependencies, and updates ReNamePaper.
+echo   [R] Remove  - Cleanly removes ".venv" (and optionally shortcut, AI model,
+echo                 and settings) from your system.
+echo   [N] Cancel
 echo.
 set "ACTION="
-set /p ACTION="Bitte waehlen (update / remove / n) [Enter = update]: "
+set /p ACTION="Choose an option (update / remove / n) [Enter = update]: "
 if not defined ACTION set "ACTION=update"
 
 if /i "!ACTION!"=="u" goto :do_update
@@ -193,14 +194,14 @@ if /i "!ACTION!"=="update" goto :do_update
 if /i "!ACTION!"=="r" goto :do_remove
 if /i "!ACTION!"=="remove" goto :do_remove
 if /i "!ACTION!"=="n" goto :cancelled
-if /i "!ACTION!"=="abbrechen" goto :cancelled
+if /i "!ACTION!"=="cancel" goto :cancelled
 
-echo Ungueltige Eingabe "!ACTION!". Abgebrochen.
+echo Invalid choice "!ACTION!". Cancelled.
 exit /b 1
 
 
 REM ====================================================================
-REM  UPDATE (konfliktfrei)
+REM  UPDATE (conflict-free)
 REM ====================================================================
 :do_update_check_only
 "%VENV_PYTHON%" "%HELPER%" check-updates
@@ -208,28 +209,28 @@ exit /b 0
 
 :do_update
 echo.
-echo --- Update-Modus ---
-echo Was beim Update gemacht wird:
-echo   1. Prueft mit dem pip-Abhaengigkeits-Resolver (Dry-Run), welche Pakete sich
-echo      sicher aktualisieren lassen, ohne Abhaengigkeiten zu verletzen.
-echo   2. Aktualisiert bei deiner Bestaetigung nur diese konfliktfreien Pakete
-echo      sowie das RenamePaper-Paket selbst und prueft die Konsistenz (pip check).
-echo   3. Prueft, ob das lokale KI-Modell Qwen3.5-2B vorhanden ist.
+echo --- Update Mode ---
+echo What this update will do:
+echo   1. Uses pip's dependency resolver (dry-run) to check which packages can be
+echo      upgraded safely without violating dependency constraints.
+echo   2. After your confirmation, upgrades only those conflict-free packages,
+echo      refreshes ReNamePaper itself, and verifies consistency (pip check).
+echo   3. Checks whether the local Qwen3.5-2B AI model is installed.
 echo.
 
-REM Hinweis, falls eine neuere kompatible Python-Version als in .venv vorhanden ist
+REM Notify if a newer compatible Python version is available on the system
 if defined BEST_PY_VER (
     "%VENV_PYTHON%" "%HELPER%" is-newer !BEST_PY_VER! >nul 2>&1
     if !errorlevel!==0 (
-        echo [INFO] Auf deinem System ist eine neuere kompatible Python-Version verfuegbar:
-        echo        Aktuell in .venv: !CUR_VENV_PY!   ^|   Neu verfuegbar: Python !BEST_PY_VER!
+        echo [INFO] A newer compatible Python version is available on your system:
+        echo        Current in .venv: !CUR_VENV_PY!   ^|   Available: Python !BEST_PY_VER!
         if /i not "%CLI_MODE%"=="--no-prompt" (
-            call :ask_yes_no "Soll .venv mit der neueren Python-Version !BEST_PY_VER! sauber neu erstellt werden?"
+            call :ask_yes_no "Recreate .venv cleanly using Python !BEST_PY_VER!?"
             if !ANSWER!==1 (
-                echo Entferne alte .venv ...
+                echo Removing old .venv ...
                 rmdir /s /q "%VENV_DIR%"
                 if exist "%VENV_DIR%" (
-                    echo [FEHLER] Konnte alte .venv nicht loeschen. Bitte RenamePaper zuerst schliessen.
+                    echo [ERROR] Could not delete old .venv. Please close ReNamePaper first.
                     pause
                     exit /b 1
                 )
@@ -245,7 +246,7 @@ set "UPD_CODE=!errorlevel!"
 echo.
 
 if !UPD_CODE!==10 (
-    call :ask_yes_no "Die oben genannten konfliktfreien Paket-Updates jetzt installieren?"
+    call :ask_yes_no "Install the conflict-free package updates listed above now?"
     if !ANSWER!==1 (
         "%VENV_PYTHON%" "%HELPER%" apply-updates
         if !errorlevel! neq 0 (
@@ -253,36 +254,36 @@ if !UPD_CODE!==10 (
             exit /b 1
         )
     ) else (
-        echo Paket-Updates uebersprungen.
+        echo Package updates skipped.
     )
 ) else if !UPD_CODE!==0 (
-    echo Keine Paket-Updates noetig.
+    echo No package updates needed.
 ) else (
-    echo [WARNUNG] Konnte Updates nicht pruefen ^(evtl. offline^).
+    echo [WARNING] Could not check for updates ^(possibly offline^).
 )
 
 echo.
-echo Aktualisiere RenamePaper-Paketverknuepfung ...
+echo Refreshing ReNamePaper package installation ...
 "%VENV_PYTHON%" -m pip install --no-deps -e . --quiet
 "%VENV_PYTHON%" -c "import PySide6, pymupdf, requests, renamepaper"
 if !errorlevel! neq 0 (
-    echo [FEHLER] Selbsttest nach Update fehlgeschlagen.
+    echo [ERROR] Post-update self-test failed.
     if /i not "%CLI_MODE%"=="--no-prompt" pause
     exit /b 1
 )
-echo [OK] RenamePaper ist aktuell und einsatzbereit.
+echo [OK] ReNamePaper is up to date and ready.
 
 if /i not "%CLI_MODE%"=="--no-prompt" (
     echo.
     "%VENV_PYTHON%" "%HELPER%" model-status >nul 2>&1
     if !errorlevel! neq 0 (
-        call :ask_yes_no "Das lokale KI-Modell Qwen3.5-2B (~1,3 GB) fehlt noch. Jetzt herunterladen?"
+        call :ask_yes_no "The local Qwen3.5-2B model (~1.3 GB) is not installed yet. Download now?"
         if !ANSWER!==1 (
             "%VENV_PYTHON%" "%HELPER%" download-model
         )
     )
     echo.
-    call :ask_yes_no "RenamePaper jetzt starten?"
+    call :ask_yes_no "Launch ReNamePaper now?"
     if !ANSWER!==1 (
         start "" "%VENV_PYTHONW%" -m renamepaper
     )
@@ -291,62 +292,62 @@ exit /b 0
 
 
 REM ====================================================================
-REM  REMOVE (Deinstallation)
+REM  REMOVE (Uninstallation)
 REM ====================================================================
 :do_remove
 echo.
-echo --- Deinstallation (Remove) ---
-echo Was beim Entfernen gemacht wird:
-echo   1. Loescht die virtuelle Umgebung ".venv" vollstaendig aus diesem Ordner.
-echo   2. Entfernt die Desktop-Verknuepfung "RenamePaper.lnk" (falls vorhanden).
-echo   3. Fragt danach separat, ob auch Einstellungen ^& KI-Modell in
-echo      "%APPDATA_RP%" geloescht werden sollen.
-echo   Hinweis: Deine PDF-Dateien und der Quellcode bleiben unberuehrt.
+echo --- Uninstall (Remove) ---
+echo What this will do:
+echo   1. Completely remove the virtual environment ".venv" from this folder.
+echo   2. Remove the Desktop shortcut "ReNamePaper.lnk" (if present).
+echo   3. Ask separately whether to delete saved settings ^& local AI model in:
+echo      "%APPDATA_RP%"
+echo   Note: Your PDF files and source code will NOT be touched.
 echo.
 
-call :ask_yes_no "Virtuelle Umgebung (.venv) jetzt wirklich entfernen?"
+call :ask_yes_no "Really remove the virtual environment (.venv) now?"
 if !ANSWER!==0 (
     echo.
-    echo Deinstallation abgebrochen.
+    echo Uninstallation cancelled.
     exit /b 0
 )
 
 echo.
-echo Entferne ".venv" ...
+echo Removing ".venv" ...
 rmdir /s /q "%VENV_DIR%"
 if exist "%VENV_DIR%" (
-    echo [FEHLER] ".venv" konnte nicht vollstaendig geloescht werden.
-    echo          Bitte schliesse zuerst alle laufenden RenamePaper-Fenster und versuche es erneut.
+    echo [ERROR] Could not completely delete ".venv".
+    echo         Please close all running ReNamePaper windows and try again.
     pause
     exit /b 1
 )
-echo [OK] Virtuelle Umgebung ".venv" entfernt.
+echo [OK] Virtual environment ".venv" removed.
 
-REM Desktop-Verknuepfung entfernen falls vorhanden
+REM Remove Desktop shortcut if present
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-    "$p = Join-Path ([Environment]::GetFolderPath('Desktop')) 'RenamePaper.lnk'; if (Test-Path $p) { Remove-Item -Force $p; Write-Output '[OK] Desktop-Verknuepfung entfernt.' }"
+    "$p = Join-Path ([Environment]::GetFolderPath('Desktop')) 'ReNamePaper.lnk'; if (Test-Path $p) { Remove-Item -Force $p; Write-Output '[OK] Desktop shortcut removed.' }"
 
-REM Optional: Einstellungen & KI-Modell loeschen (Standard: Nein zum Schutz des Downloads)
+REM Optional: Delete settings & local AI model (default: No to protect download)
 if exist "%APPDATA_RP%" (
     echo.
-    echo Im Ordner "%APPDATA_RP%" liegen gespeicherte Einstellungen,
-    echo eigene Journal-Kuerzel und ggf. das heruntergeladene KI-Modell ^(~1,3 GB^).
+    echo The folder "%APPDATA_RP%" contains saved settings,
+    echo custom journal abbreviations, and any downloaded AI model ^(~1.3 GB^).
     set "DEL_DATA="
-    set /p DEL_DATA="Diesen Ordner ebenfalls loeschen? [y/N] (Enter = Nein): "
+    set /p DEL_DATA="Delete this folder as well? [y/N] (Enter = No): "
     if /i "!DEL_DATA!"=="y" (
         rmdir /s /q "%APPDATA_RP%"
-        echo [OK] "%APPDATA_RP%" geloescht.
-    ) else if /i "!DEL_DATA!"=="j" (
+        echo [OK] "%APPDATA_RP%" deleted.
+    ) else if /i "!DEL_DATA!"=="yes" (
         rmdir /s /q "%APPDATA_RP%"
-        echo [OK] "%APPDATA_RP%" geloescht.
+        echo [OK] "%APPDATA_RP%" deleted.
     ) else (
-        echo [INFO] Einstellungen und KI-Modell wurden behalten.
+        echo [INFO] Settings and AI model were kept.
     )
 )
 
 echo.
 echo ====================================================================
-echo   Deinstallation abgeschlossen
+echo   Uninstallation complete
 echo ====================================================================
 echo.
 if /i not "%CLI_MODE%"=="--no-prompt" pause
@@ -355,35 +356,32 @@ exit /b 0
 
 :cancelled
 echo.
-echo Vorgang abgebrochen.
+echo Operation cancelled.
 exit /b 0
 
 
 REM ====================================================================
-REM  HILFSFUNKTIONEN
+REM  HELPER FUNCTIONS
 REM ====================================================================
 
 :ask_yes_no
-REM Verwendung: call :ask_yes_no "Fragetext?" -> setzt ANSWER=1 (Ja) oder ANSWER=0 (Nein)
+REM Usage: call :ask_yes_no "Question?" -> sets ANSWER=1 (Yes) or ANSWER=0 (No)
 if /i "%CLI_MODE%"=="--no-prompt" (
     set "ANSWER=1"
     exit /b 0
 )
 set "_PROMPT=%~1"
 set "_RESP="
-set /p _RESP="!_PROMPT! [Y/n] (Enter = Ja): "
+set /p _RESP="!_PROMPT! [Y/n] (Enter = Yes): "
 if not defined _RESP (
     set "ANSWER=1"
     exit /b 0
 )
 if /i "!_RESP!"=="y" set "ANSWER=1" & exit /b 0
 if /i "!_RESP!"=="yes" set "ANSWER=1" & exit /b 0
-if /i "!_RESP!"=="j" set "ANSWER=1" & exit /b 0
-if /i "!_RESP!"=="ja" set "ANSWER=1" & exit /b 0
 if /i "!_RESP!"=="n" set "ANSWER=0" & exit /b 0
 if /i "!_RESP!"=="no" set "ANSWER=0" & exit /b 0
-if /i "!_RESP!"=="nein" set "ANSWER=0" & exit /b 0
-echo Bitte Y (oder Enter) fuer Ja oder n fuer Nein eingeben.
+echo Please enter Y (or press Enter) for Yes, or n for No.
 goto :ask_yes_no
 
 
@@ -394,23 +392,23 @@ set "RP_SC_ICON=%~dp0src\renamepaper\gui\app_icon.ico"
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$WshShell = New-Object -ComObject WScript.Shell; " ^
     "$Desktop = [Environment]::GetFolderPath('Desktop'); " ^
-    "$Shortcut = $WshShell.CreateShortcut((Join-Path $Desktop 'RenamePaper.lnk')); " ^
+    "$Shortcut = $WshShell.CreateShortcut((Join-Path $Desktop 'ReNamePaper.lnk')); " ^
     "$Shortcut.TargetPath = $env:RP_SC_TARGET; " ^
     "$Shortcut.Arguments = '-m renamepaper'; " ^
     "$Shortcut.WorkingDirectory = $env:RP_SC_WORKDIR; " ^
     "if (Test-Path $env:RP_SC_ICON) { $Shortcut.IconLocation = ($env:RP_SC_ICON + ',0') }; " ^
-    "$Shortcut.Description = 'RenamePaper - PDF Paper Umbenennen'; " ^
+    "$Shortcut.Description = 'ReNamePaper - Rename PDF Papers and Books'; " ^
     "$Shortcut.Save()"
 if !errorlevel!==0 (
-    echo [OK] Desktop-Verknuepfung "RenamePaper" erstellt.
+    echo [OK] Desktop shortcut "ReNamePaper" created.
 ) else (
-    echo [WARNUNG] Desktop-Verknuepfung konnte nicht erstellt werden.
+    echo [WARNING] Could not create Desktop shortcut.
 )
 exit /b 0
 
 
 :find_newest_python
-REM Sucht die neueste installierte Python-Version im kompatiblen Bereich 3.11 - 3.14
+REM Find the newest installed Python version in the supported range 3.11 - 3.14
 set "BEST_PY_VER="
 set "BEST_PY_EXE="
 set "BEST_PY_SCORE=0"
@@ -423,12 +421,12 @@ if !errorlevel!==0 (
     )
 )
 
-REM 2) Alle python.exe im PATH
+REM 2) All python.exe on PATH
 for /f "delims=" %%P in ('where python 2^>nul') do (
     call :probe_py_exe "%%P"
 )
 
-REM 3) Typische Windows-Installationsorte
+REM 3) Common Windows install locations
 for %%D in (
     "%LOCALAPPDATA%\Programs\Python\Python314\python.exe"
     "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"

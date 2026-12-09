@@ -17,7 +17,7 @@ BEST_PY_EXE=""
 BEST_PY_SCORE=0
 
 echo "===================================================================="
-echo "  RenamePaper - Lokaler Installer / Updater / Deinstaller (Linux)"
+echo "  ReNamePaper - Local Installer / Updater / Uninstaller (Linux)"
 echo "===================================================================="
 echo ""
 
@@ -28,14 +28,14 @@ ask_yes_no() {
     fi
     local resp=""
     while true; do
-        read -r -p "$prompt [Y/n] (Enter = Ja): " resp || resp="n"
+        read -r -p "$prompt [Y/n] (Enter = Yes): " resp || resp="n"
         resp="${resp,,}"
-        if [[ -z "$resp" || "$resp" == "y" || "$resp" == "yes" || "$resp" == "j" || "$resp" == "ja" ]]; then
+        if [[ -z "$resp" || "$resp" == "y" || "$resp" == "yes" ]]; then
             return 0
-        elif [[ "$resp" == "n" || "$resp" == "no" || "$resp" == "nein" ]]; then
+        elif [[ "$resp" == "n" || "$resp" == "no" ]]; then
             return 1
         fi
-        echo "Bitte Y (oder Enter) fuer Ja oder n fuer Nein eingeben."
+        echo "Please enter Y (or press Enter) for Yes, or n for No."
     done
 }
 
@@ -45,9 +45,9 @@ ask_no_default() {
         return 1
     fi
     local resp=""
-    read -r -p "$prompt [y/N] (Enter = Nein): " resp || resp="n"
+    read -r -p "$prompt [y/N] (Enter = No): " resp || resp="n"
     resp="${resp,,}"
-    [[ "$resp" == "y" || "$resp" == "yes" || "$resp" == "j" || "$resp" == "ja" ]]
+    [[ "$resp" == "y" || "$resp" == "yes" ]]
 }
 
 probe_python_exe() {
@@ -111,26 +111,26 @@ check_venv_support() {
     local py_ver="$2"
     local minor="${py_ver%.*}"
     if ! "$py_exe" -c "import venv, ensurepip" >/dev/null 2>&1; then
-        echo "[FEHLER] Dem gefundenen Python ($py_ver) fehlt das venv/ensurepip-Modul."
-        echo "         Unter Debian/Ubuntu installiere es einfach mit:"
-        echo "           sudo apt update && sudo apt install python${minor}-venv"
-        echo "         Unter Fedora: sudo dnf install python3"
-        echo "         Unter Arch:   sudo pacman -S python"
+        echo "[ERROR] The detected Python ($py_ver) is missing the venv/ensurepip module."
+        echo "        On Debian/Ubuntu, install it with:"
+        echo "          sudo apt update && sudo apt install python${minor}-venv"
+        echo "        On Fedora: sudo dnf install python3"
+        echo "        On Arch:   sudo pacman -S python"
         return 1
     fi
     return 0
 }
 
 check_qt_linux_hint() {
-    # Prueft unverbindlich typische Qt6-X11-Bibliotheken (z.B. libxcb-cursor0 auf Debian/Ubuntu)
+    # Non-blocking hint for typical Qt6 X11 runtime libraries (e.g. libxcb-cursor0 on Debian/Ubuntu)
     if command -v ldconfig >/dev/null 2>&1; then
         if ! ldconfig -p 2>/dev/null | grep -q "libxcb-cursor\.so\.0"; then
             echo ""
-            echo "[HINWEIS] Auf X11-Systemen benoetigt Qt6 (PySide6) ggf. libxcb-cursor0."
-            echo "          Falls das Fenster beim Start nicht erscheint, installiere:"
-            echo "            Debian/Ubuntu: sudo apt install libxcb-cursor0 libegl1"
-            echo "            Fedora:        sudo dnf install xcb-util-cursor mesa-libEGL"
-            echo "            Arch:          sudo pacman -S xcb-util-cursor"
+            echo "[NOTE] On X11 systems, Qt6 (PySide6) may require libxcb-cursor0."
+            echo "       If the window fails to open, install:"
+            echo "         Debian/Ubuntu: sudo apt install libxcb-cursor0 libegl1"
+            echo "         Fedora:        sudo dnf install xcb-util-cursor mesa-libEGL"
+            echo "         Arch:          sudo pacman -S xcb-util-cursor"
         fi
     fi
 }
@@ -142,8 +142,8 @@ create_desktop_entry() {
     cat > "$DESKTOP_APP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
-Name=RenamePaper
-Comment=Wissenschaftliche PDF-Paper automatisch umbenennen
+Name=ReNamePaper
+Comment=Automatically rename scientific PDF papers and books
 Exec="$SCRIPT_DIR/start.sh" %F
 Path=$SCRIPT_DIR
 Terminal=false
@@ -156,76 +156,77 @@ EOF
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "$(dirname "$DESKTOP_APP_FILE")" >/dev/null 2>&1 || true
     fi
-    echo "[OK] Anwendungsmenue-Starter erstellt: $DESKTOP_APP_FILE"
-    echo "     (Du kannst jetzt auch per Rechtsklick auf PDFs 'Mit RenamePaper oeffnen' waehlen.)"
+    echo "[OK] Application menu entry created: $DESKTOP_APP_FILE"
+    echo "     (You can now right-click PDFs and choose 'Open with ReNamePaper'.)"
 
     if [[ -d "$HOME/Desktop" ]] && [[ "$CLI_MODE" != "--no-prompt" ]]; then
-        if ask_yes_no "Zusaetzlich eine Verknuepfung auf dem Desktop ($HOME/Desktop) anlegen?"; then
+        if ask_yes_no "Also create a shortcut on your Desktop ($HOME/Desktop)?"; then
             cp "$DESKTOP_APP_FILE" "$DESKTOP_SHORTCUT_FILE"
             chmod +x "$DESKTOP_SHORTCUT_FILE"
-            echo "[OK] Desktop-Verknuepfung erstellt: $DESKTOP_SHORTCUT_FILE"
+            echo "[OK] Desktop shortcut created: $DESKTOP_SHORTCUT_FILE"
         fi
     fi
 }
 
 do_fresh_install() {
     if [[ -z "$BEST_PY_EXE" ]]; then
-        echo "[FEHLER] Keine kompatible Python-Version gefunden."
-        echo "         Benoetigt wird Python 3.11 bis 3.14 (wegen PyMuPDF/PySide6)."
+        echo "[ERROR] No compatible Python version found on this system."
+        echo "        Required: Python 3.11 to 3.14 (for PyMuPDF / PySide6)."
         echo ""
-        echo "Installiere z. B. Python 3.13 oder 3.12 ueber deinen Paketmanager:"
+        echo "Please install e.g. Python 3.13 or 3.12 via your package manager:"
         echo "  Ubuntu/Debian: sudo apt install python3 python3-venv"
         echo "  Fedora:        sudo dnf install python3"
         echo "  Arch:          sudo pacman -S python"
         exit 1
     fi
 
-    echo "[OK] Neueste kompatible Python-Version auf diesem System:"
+    echo "[OK] Newest compatible Python found on this system:"
     echo "     Python $BEST_PY_VER  ($BEST_PY_EXE)"
-    echo "     (Kompatibler Bereich aller Pakete: Python 3.11 - 3.14)"
+    echo "     (Compatible range for all packages: Python 3.11 - 3.14)"
     echo ""
-    echo "Was bei der Installation gemacht wird:"
-    echo "  1. Erstellt eine saubere, isolierte virtuelle Umgebung (venv) in:"
+    echo "What this installer will do:"
+    echo "  1. Create an isolated virtual environment (.venv) using Python $BEST_PY_VER in:"
     echo "     \"$VENV_DIR\""
-    echo "  2. Installiert RenamePaper und alle benoetigten Pakete NUR in \".venv\":"
-    echo "     - PySide6-Essentials  (Desktop-Oberflaeche)"
-    echo "     - PyMuPDF             (lokales Auslesen von PDF-Text & Abstract)"
-    echo "     - requests            (Crossref DOI-Abfrage & lokaler KI-Connector)"
-    echo "  3. Prueft alle Abhaengigkeiten (pip check) und fuehrt einen Selbsttest aus."
-    echo "  4. Optional: Laedt die offizielle llama.cpp-Engine (~25 MB) + Qwen3.5-2B (~1,3 GB)"
-    echo "     fuer inhaltliche Titel-Zusammenfassungen herunter (ohne Ollama)."
-    echo "  5. Optional: Erstellt einen Menue-/Desktop-Starter (.desktop) fuer RenamePaper."
+    echo "     (venv links to your base Python interpreter and isolates all packages)"
+    echo "  2. Install ReNamePaper and all required packages ONLY inside \".venv\":"
+    echo "     - PySide6-Essentials  (Desktop GUI)"
+    echo "     - PyMuPDF             (Local PDF text & abstract extraction)"
+    echo "     - requests            (Crossref DOI lookup & local AI connector)"
+    echo "  3. Verify package dependencies (pip check) and run a self-test."
+    echo "  4. Optional: Download the official llama.cpp engine (~25 MB) + Qwen3.5-2B (~1.3 GB)"
+    echo "     for semantic title summarization and metadata fallback (no Ollama needed)."
+    echo "  5. Optional: Create an application menu / Desktop launcher (.desktop)."
     echo ""
-    echo "Hinweis: Systemweite Python-Pakete werden NICHT veraendert."
+    echo "Note: Your system-wide Python packages will NOT be modified."
     echo ""
 
-    if ! ask_yes_no "Installation jetzt starten?"; then
+    if ! ask_yes_no "Start installation now?"; then
         echo ""
-        echo "Installation wurde abgebrochen."
+        echo "Installation cancelled."
         exit 0
     fi
 
     check_venv_support "$BEST_PY_EXE" "$BEST_PY_VER"
 
     echo ""
-    echo "[1/4] Erstelle virtuelle Umgebung (.venv) mit Python $BEST_PY_VER ..."
+    echo "[1/4] Creating virtual environment (.venv) with Python $BEST_PY_VER ..."
     "$BEST_PY_EXE" -m venv "$VENV_DIR"
-    echo "[OK] Virtuelle Umgebung erstellt."
+    echo "[OK] Virtual environment created."
 
     echo ""
-    echo "[2/4] Aktualisiere pip in \".venv\" ..."
-    "$VENV_PYTHON" -m pip install --upgrade pip --quiet || echo "[WARNUNG] pip-Upgrade fehlgeschlagen, fahre trotzdem fort..."
+    echo "[2/4] Updating pip inside \".venv\" ..."
+    "$VENV_PYTHON" -m pip install --upgrade pip --quiet || echo "[WARNING] pip upgrade failed, continuing anyway..."
 
     echo ""
-    echo "[3/4] Installiere Pakete aus requirements.txt ..."
+    echo "[3/4] Installing packages from requirements.txt ..."
     "$VENV_PYTHON" -m pip install -r requirements.txt
     "$VENV_PYTHON" -m pip install --no-deps -e .
 
     echo ""
-    echo "[4/4] Pruefe Abhaengigkeiten & fuehre Selbsttest aus ..."
-    "$VENV_PYTHON" -m pip check || echo "[WARNUNG] pip check hat Hinweise gemeldet (siehe oben)."
+    echo "[4/4] Checking dependencies & running self-test ..."
+    "$VENV_PYTHON" -m pip check || echo "[WARNING] pip check reported notices (see above)."
     "$VENV_PYTHON" -c "import PySide6, pymupdf, requests, renamepaper"
-    echo "[OK] Alle Module geladen und einsatzbereit."
+    echo "[OK] All modules loaded and ready."
 
     chmod +x "$SCRIPT_DIR/start.sh" "$SCRIPT_DIR/install.sh" 2>/dev/null || true
     check_qt_linux_hint
@@ -233,36 +234,36 @@ do_fresh_install() {
     echo ""
     if ! "$VENV_PYTHON" "$HELPER" model-status; then
         echo ""
-        echo "Fuer besonders gute inhaltliche Zusammenfassungen langer Titel (inkl. Abstract)"
-        echo "nutzt RenamePaper das lokale Modell Qwen3.5-2B (~1,3 GB, ohne Ollama)."
-        echo "  Quelle Engine: https://github.com/ggml-org/llama.cpp/releases (MIT, ~25 MB)"
-        echo "  Quelle Modell: https://huggingface.co/unsloth/Qwen3.5-2B-GGUF (Apache-2.0, ~1,3 GB)"
-        echo "Wenn du ablehnst, nutzt das Tool zunaechst den schnellen Offline-Regelkuerzer"
-        echo "(du kannst das Modell spaeter jederzeit in den Einstellungen nachladen oder manuell waehlen)."
+        echo "For high-quality semantic summaries of long titles (including abstract)"
+        echo "and metadata fallback, ReNamePaper can use the local Qwen3.5-2B model (no Ollama)."
+        echo "  Engine source: https://github.com/ggml-org/llama.cpp/releases (MIT, ~25 MB)"
+        echo "  Model source:  https://huggingface.co/unsloth/Qwen3.5-2B-GGUF (Apache-2.0, ~1.3 GB)"
+        echo "If you decline, ReNamePaper uses its fast offline rule-based shortener instead"
+        echo "(you can download or select a GGUF file later anytime in Settings)."
         echo ""
-        if [[ "$CLI_MODE" != "--no-prompt" ]] && ask_yes_no "KI-Modell Qwen3.5-2B (~1,3 GB) jetzt herunterladen?"; then
+        if [[ "$CLI_MODE" != "--no-prompt" ]] && ask_yes_no "Download local AI engine and Qwen3.5-2B (~1.3 GB) now?"; then
             "$VENV_PYTHON" "$HELPER" download-model || true
         fi
     fi
 
     echo ""
     echo "===================================================================="
-    echo "  Installation erfolgreich abgeschlossen"
+    echo "  Installation complete"
     echo "===================================================================="
     echo ""
-    echo "Du kannst das Tool jederzeit ueber \"./start.sh\" starten."
+    echo "You can launch ReNamePaper anytime via \"./start.sh\"."
     echo ""
 
     if [[ "$CLI_MODE" == "--no-prompt" ]]; then
         exit 0
     fi
 
-    if ask_yes_no "Anwendungsmenue-Starter (.desktop) fuer RenamePaper erstellen?"; then
+    if ask_yes_no "Create an application menu entry (.desktop) for ReNamePaper?"; then
         create_desktop_entry
     fi
 
     echo ""
-    if ask_yes_no "RenamePaper jetzt starten?"; then
+    if ask_yes_no "Launch ReNamePaper now?"; then
         nohup "$SCRIPT_DIR/start.sh" >/dev/null 2>&1 &
     fi
 }
@@ -270,21 +271,21 @@ do_fresh_install() {
 do_update() {
     local cur_venv_py="$1"
     echo ""
-    echo "--- Update-Modus ---"
-    echo "Was beim Update gemacht wird:"
-    echo "  1. Prueft mit dem pip-Abhaengigkeits-Resolver (Dry-Run), welche Pakete sich"
-    echo "     sicher aktualisieren lassen, ohne Abhaengigkeiten zu verletzen."
-    echo "  2. Aktualisiert bei deiner Bestaetigung nur diese konfliktfreien Pakete"
-    echo "     sowie das RenamePaper-Paket selbst und prueft die Konsistenz (pip check)."
-    echo "  3. Prueft, ob das lokale KI-Modell Qwen3.5-2B vorhanden ist."
+    echo "--- Update Mode ---"
+    echo "What this update will do:"
+    echo "  1. Uses pip's dependency resolver (dry-run) to check which packages can be"
+    echo "     upgraded safely without violating dependency constraints."
+    echo "  2. After your confirmation, upgrades only those conflict-free packages,"
+    echo "     refreshes ReNamePaper itself, and verifies consistency (pip check)."
+    echo "  3. Checks whether the local Qwen3.5-2B AI model is installed."
     echo ""
 
     if [[ -n "$BEST_PY_VER" ]]; then
         if "$VENV_PYTHON" "$HELPER" is-newer "$BEST_PY_VER" >/dev/null 2>&1; then
-            echo "[INFO] Auf deinem System ist eine neuere kompatible Python-Version verfuegbar:"
-            echo "       Aktuell in .venv: $cur_venv_py   |   Neu verfuegbar: Python $BEST_PY_VER"
-            if [[ "$CLI_MODE" != "--no-prompt" ]] && ask_yes_no "Soll .venv mit der neueren Python-Version $BEST_PY_VER sauber neu erstellt werden?"; then
-                echo "Entferne alte .venv ..."
+            echo "[INFO] A newer compatible Python version is available on your system:"
+            echo "       Current in .venv: $cur_venv_py   |   Available: Python $BEST_PY_VER"
+            if [[ "$CLI_MODE" != "--no-prompt" ]] && ask_yes_no "Recreate .venv cleanly using Python $BEST_PY_VER?"; then
+                echo "Removing old .venv ..."
                 rm -rf "$VENV_DIR"
                 do_fresh_install
                 return
@@ -298,33 +299,33 @@ do_update() {
     echo ""
 
     if [[ "$upd_code" -eq 10 ]]; then
-        if ask_yes_no "Die oben genannten konfliktfreien Paket-Updates jetzt installieren?"; then
+        if ask_yes_no "Install the conflict-free package updates listed above now?"; then
             "$VENV_PYTHON" "$HELPER" apply-updates
         else
-            echo "Paket-Updates uebersprungen."
+            echo "Package updates skipped."
         fi
     elif [[ "$upd_code" -eq 0 ]]; then
-        echo "Keine Paket-Updates noetig."
+        echo "No package updates needed."
     else
-        echo "[WARNUNG] Konnte Updates nicht pruefen (evtl. offline)."
+        echo "[WARNING] Could not check for updates (possibly offline)."
     fi
 
     echo ""
-    echo "Aktualisiere RenamePaper-Paketverknuepfung ..."
+    echo "Refreshing ReNamePaper package installation ..."
     "$VENV_PYTHON" -m pip install --no-deps -e . --quiet
     "$VENV_PYTHON" -c "import PySide6, pymupdf, requests, renamepaper"
     chmod +x "$SCRIPT_DIR/start.sh" "$SCRIPT_DIR/install.sh" 2>/dev/null || true
-    echo "[OK] RenamePaper ist aktuell und einsatzbereit."
+    echo "[OK] ReNamePaper is up to date and ready."
 
     if [[ "$CLI_MODE" != "--no-prompt" ]]; then
         echo ""
         if ! "$VENV_PYTHON" "$HELPER" model-status >/dev/null 2>&1; then
-            if ask_yes_no "Das lokale KI-Modell Qwen3.5-2B (~1,3 GB) fehlt noch. Jetzt herunterladen?"; then
+            if ask_yes_no "The local Qwen3.5-2B model (~1.3 GB) is not installed yet. Download now?"; then
                 "$VENV_PYTHON" "$HELPER" download-model || true
             fi
         fi
         echo ""
-        if ask_yes_no "RenamePaper jetzt starten?"; then
+        if ask_yes_no "Launch ReNamePaper now?"; then
             nohup "$SCRIPT_DIR/start.sh" >/dev/null 2>&1 &
         fi
     fi
@@ -332,66 +333,66 @@ do_update() {
 
 do_remove() {
     echo ""
-    echo "--- Deinstallation (Remove) ---"
-    echo "Was beim Entfernen gemacht wird:"
-    echo "  1. Loescht die virtuelle Umgebung \".venv\" vollstaendig aus diesem Ordner."
-    echo "  2. Entfernt den Menue-/Desktop-Starter (.desktop), falls vorhanden."
-    echo "  3. Fragt danach separat, ob auch Einstellungen & KI-Modell in"
-    echo "     \"$DATA_DIR\" geloescht werden sollen."
-    echo "  Hinweis: Deine PDF-Dateien und der Quellcode bleiben unberuehrt."
+    echo "--- Uninstall (Remove) ---"
+    echo "What this will do:"
+    echo "  1. Completely remove the virtual environment \".venv\" from this folder."
+    echo "  2. Remove the menu/Desktop launcher (.desktop), if present."
+    echo "  3. Ask separately whether to delete saved settings & local AI model in:"
+    echo "     \"$DATA_DIR\""
+    echo "  Note: Your PDF files and source code will NOT be touched."
     echo ""
 
-    if ! ask_yes_no "Virtuelle Umgebung (.venv) jetzt wirklich entfernen?"; then
+    if ! ask_yes_no "Really remove the virtual environment (.venv) now?"; then
         echo ""
-        echo "Deinstallation abgebrochen."
+        echo "Uninstallation cancelled."
         exit 0
     fi
 
     echo ""
-    echo "Entferne \".venv\" ..."
+    echo "Removing \".venv\" ..."
     rm -rf "$VENV_DIR"
-    echo "[OK] Virtuelle Umgebung \".venv\" entfernt."
+    echo "[OK] Virtual environment \".venv\" removed."
 
     if [[ -f "$DESKTOP_APP_FILE" ]]; then
         rm -f "$DESKTOP_APP_FILE"
         if command -v update-desktop-database >/dev/null 2>&1; then
             update-desktop-database "$(dirname "$DESKTOP_APP_FILE")" >/dev/null 2>&1 || true
         fi
-        echo "[OK] Anwendungsmenue-Starter entfernt."
+        echo "[OK] Application menu entry removed."
     fi
 
     if [[ -f "$DESKTOP_SHORTCUT_FILE" ]]; then
         rm -f "$DESKTOP_SHORTCUT_FILE"
-        echo "[OK] Desktop-Verknuepfung entfernt."
+        echo "[OK] Desktop shortcut removed."
     fi
 
     if [[ -d "$DATA_DIR" ]]; then
         echo ""
-        echo "Im Ordner \"$DATA_DIR\" liegen gespeicherte Einstellungen,"
-        echo "eigene Journal-Kuerzel und ggf. das heruntergeladene KI-Modell (~1,3 GB)."
-        if ask_no_default "Diesen Ordner ebenfalls loeschen?"; then
+        echo "The folder \"$DATA_DIR\" contains saved settings,"
+        echo "custom journal abbreviations, and any downloaded AI model (~1.3 GB)."
+        if ask_no_default "Delete this folder as well?"; then
             rm -rf "$DATA_DIR"
-            echo "[OK] \"$DATA_DIR\" geloescht."
+            echo "[OK] \"$DATA_DIR\" deleted."
         else
-            echo "[INFO] Einstellungen und KI-Modell wurden behalten."
+            echo "[INFO] Settings and AI model were kept."
         fi
     fi
 
     echo ""
     echo "===================================================================="
-    echo "  Deinstallation abgeschlossen"
+    echo "  Uninstallation complete"
     echo "===================================================================="
 }
 
-# --- Hauptablauf ---
+# --- Main flow ---
 find_newest_python
 
 if [[ -x "$VENV_PYTHON" ]]; then
     CUR_VENV_PY="$("$VENV_PYTHON" --version 2>&1)"
-    echo "Bestehende Installation gefunden in: \"$VENV_DIR\""
-    echo "  Aktive Python-Version in .venv : $CUR_VENV_PY"
+    echo "Existing installation found in: \"$VENV_DIR\""
+    echo "  Active Python in .venv       : $CUR_VENV_PY"
     if [[ -n "$BEST_PY_VER" ]]; then
-        echo "  Neueste kompatible System-Py.  : Python $BEST_PY_VER (erlaubt: 3.11 - 3.14)"
+        echo "  Newest compatible system Py. : Python $BEST_PY_VER (supported: 3.11 - 3.14)"
     fi
     "$VENV_PYTHON" "$HELPER" model-status || true
     echo ""
@@ -405,15 +406,15 @@ if [[ -x "$VENV_PYTHON" ]]; then
         exit 0
     fi
 
-    echo "Was moechtest du tun?"
-    echo "  [U] Update  - Prueft, welche Pakete sich konfliktfrei (ohne Verletzung von"
-    echo "                Abhaengigkeiten) aktualisieren lassen, und aktualisiert RenamePaper."
-    echo "  [R] Remove  - Entfernt die virtuelle Umgebung \".venv\" (und optional Starter,"
-    echo "                KI-Modell und Einstellungen) sauber vom System."
-    echo "  [N] Abbrechen"
+    echo "What would you like to do?"
+    echo "  [U] Update  - Checks which packages can be updated safely without breaking"
+    echo "                dependencies, and updates ReNamePaper."
+    echo "  [R] Remove  - Cleanly removes \".venv\" (and optionally launcher, AI model,"
+    echo "                and settings) from your system."
+    echo "  [N] Cancel"
     echo ""
     ACTION=""
-    read -r -p "Bitte waehlen (update / remove / n) [Enter = update]: " ACTION || ACTION="n"
+    read -r -p "Choose an option (update / remove / n) [Enter = update]: " ACTION || ACTION="n"
     ACTION="${ACTION,,}"
     if [[ -z "$ACTION" ]]; then
         ACTION="update"
@@ -426,12 +427,12 @@ if [[ -x "$VENV_PYTHON" ]]; then
         r|remove)
             do_remove
             ;;
-        n|abbrechen)
+        n|cancel)
             echo ""
-            echo "Vorgang abgebrochen."
+            echo "Operation cancelled."
             ;;
         *)
-            echo "Ungueltige Eingabe \"$ACTION\". Abgebrochen."
+            echo "Invalid choice \"$ACTION\". Cancelled."
             exit 1
             ;;
     esac

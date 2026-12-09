@@ -239,7 +239,7 @@ class MainWindow(QMainWindow):
 
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
-        app_lbl = QLabel("RenamePaper")
+        app_lbl = QLabel("ReNamePaper")
         app_lbl.setStyleSheet("font-size: 17px; font-weight: 700; color: #0f172a;")
         self.fmt_lbl = QLabel()
         self.fmt_lbl.setStyleSheet("font-size: 11px; color: #64748b;")

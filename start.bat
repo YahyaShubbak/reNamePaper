@@ -3,8 +3,8 @@ setlocal
 cd /d "%~dp0"
 
 if not exist ".venv\Scripts\pythonw.exe" (
-    echo Virtuelle Umgebung ".venv" wurde noch nicht erstellt.
-    echo Bitte zuerst "install.bat" ausfuehren!
+    echo Virtual environment ".venv" has not been created yet.
+    echo Please run "install.bat" first.
     echo.
     pause
     exit /b 1

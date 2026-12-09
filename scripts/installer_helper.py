@@ -1,4 +1,4 @@
-"""Hilfsskript fuer install.bat / install.sh: konfliktfreie Paket-Updates pruefen & Qwen3.5-2B-Modell laden."""
+"""Helper script for install.bat / install.sh: conflict-free package updates & Qwen3.5-2B model download."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def _run_pip(args: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def get_installed_packages() -> dict[str, tuple[str, str]]:
-    """Gibt {normalized_name: (display_name, version)} fuer alle Pakete in .venv zurueck."""
+    """Return {normalized_name: (display_name, version)} for all packages in .venv."""
     res = _run_pip(["list", "--format=json"])
     if res.returncode != 0:
         return {}
@@ -40,7 +40,7 @@ def get_installed_packages() -> dict[str, tuple[str, str]]:
 
 
 def get_outdated_packages() -> dict[str, tuple[str, str, str]]:
-    """Gibt {norm_name: (display_name, current_ver, latest_ver)} laut pip list --outdated zurueck."""
+    """Return {norm_name: (display_name, current_ver, latest_ver)} according to pip list --outdated."""
     res = _run_pip(["list", "--outdated", "--format=json"])
     if res.returncode != 0:
         return {}
@@ -59,15 +59,14 @@ def get_outdated_packages() -> dict[str, tuple[str, str, str]]:
 
 
 def plan_safe_updates() -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]], str]:
-    """Berechnet mit pips Abhaengigkeits-Resolver, welche Pakete konfliktfrei updatebar sind.
+    """Use pip's dependency resolver (dry-run) to compute conflict-free package upgrades.
 
-    Rueckgabe: (safe_updates, held_back, error_msg)
-    Jeder Eintrag ist (paketname, alte_version, neue_version).
+    Returns: (safe_updates, held_back, error_msg)
+    Each item is (package_name, old_version, new_version).
     """
     installed = get_installed_packages()
     outdated = get_outdated_packages()
 
-    # Dry-Run mit pip-Resolver gegen requirements.txt (respektiert ALLE Abhaengigkeits-Constraints)
     res = _run_pip(
         [
             "install",
@@ -83,19 +82,18 @@ def plan_safe_updates() -> tuple[list[tuple[str, str, str]], list[tuple[str, str
         ]
     )
     if res.returncode != 0:
-        err = (res.stderr or res.stdout or "Unbekannter pip-Fehler").strip()
+        err = (res.stderr or res.stdout or "Unknown pip error").strip()
         return [], [], err
 
-    # JSON-Report aus stdout extrahieren (falls Hinweise davor stehen)
     stdout = res.stdout.strip()
     json_start = stdout.find("{")
     if json_start == -1:
-        return [], [], "Konnte pip-Report nicht lesen."
+        return [], [], "Could not read pip report."
 
     try:
         report = json.loads(stdout[json_start:])
     except json.JSONDecodeError as exc:
-        return [], [], f"Ungueltiger pip-Report: {exc}"
+        return [], [], f"Invalid pip report: {exc}"
 
     safe_updates: list[tuple[str, str, str]] = []
     planned_keys: set[str] = set()
@@ -113,9 +111,8 @@ def plan_safe_updates() -> tuple[list[tuple[str, str, str]], list[tuple[str, str
             if cur_ver != new_ver:
                 safe_updates.append((disp_name, cur_ver, new_ver))
         else:
-            safe_updates.append((name, "(neu)", new_ver))
+            safe_updates.append((name, "(new)", new_ver))
 
-    # Pakete, die laut PyPI neuer waeren, aber vom Resolver wegen Abhaengigkeiten zurueckgehalten wurden
     held_back: list[tuple[str, str, str]] = []
     for key, (disp_name, cur_ver, latest_ver) in sorted(outdated.items()):
         if key == "renamepaper":
@@ -128,32 +125,32 @@ def plan_safe_updates() -> tuple[list[tuple[str, str, str]], list[tuple[str, str
 
 
 def cmd_check_updates() -> int:
-    print("Pruefe installierte Pakete und Abhaengigkeiten (pip Resolver Dry-Run)...")
+    print("Checking installed packages and dependencies (pip resolver dry-run)...")
     safe_updates, held_back, err = plan_safe_updates()
     if err:
-        print(f"[WARNUNG] Update-Pruefung fehlgeschlagen: {err}")
+        print(f"[WARNING] Update check failed: {err}")
         return 2
 
     if safe_updates:
         print("")
-        print("Folgende Pakete lassen sich problemlos ohne Abhaengigkeitskonflikte aktualisieren:")
+        print("The following packages can be updated safely without dependency conflicts:")
         for name, old_v, new_v in safe_updates:
             print(f"  - {name}: {old_v}  ->  {new_v}")
     else:
-        print("[OK] Alle Pakete sind bereits auf dem neuesten konfliktfreien Stand.")
+        print("[OK] All packages are already at the latest conflict-free versions.")
 
     if held_back:
         print("")
-        print("Zurueckgehalten (wuerden Abhaengigkeiten verletzen oder sind nicht direkt benoetigt):")
+        print("Held back (would break dependencies or not directly required):")
         for name, cur_v, lat_v in held_back:
-            print(f"  - {name}: bleibt bei {cur_v} (verfuegbar: {lat_v})")
+            print(f"  - {name}: staying at {cur_v} (available: {lat_v})")
 
-    # Exit-Code 10 = Updates verfuegbar, 0 = alles aktuell
+    # Exit code 10 = updates available, 0 = up to date
     return 10 if safe_updates else 0
 
 
 def cmd_apply_updates() -> int:
-    print("Installiere konfliktfreie Paket-Updates...")
+    print("Installing conflict-free package updates...")
     res = subprocess.run(
         [
             sys.executable,
@@ -168,17 +165,17 @@ def cmd_apply_updates() -> int:
         ]
     )
     if res.returncode != 0:
-        print("[FEHLER] Update fehlgeschlagen.")
+        print("[ERROR] Update failed.")
         return res.returncode
 
-    print("Pruefe Paket-Integritaet (pip check)...")
+    print("Verifying package consistency (pip check)...")
     chk = _run_pip(["check"])
     if chk.returncode != 0:
-        print("[WARNUNG] pip check meldet Hinweise:")
+        print("[WARNING] pip check reported notices:")
         print(chk.stdout)
         print(chk.stderr)
         return 1
-    print("[OK] Alle Abhaengigkeiten sind konsistent (keine Konflikte).")
+    print("[OK] All dependencies are consistent (no conflicts).")
     return 0
 
 
@@ -198,15 +195,15 @@ def cmd_model_status() -> int:
     mod_ok = is_model_ready()
     if rt_ok and mod_ok:
         size_gb = get_model_size_mb() / 1024.0
-        print(f"[OK] KI-Engine & Modell bereit: {MODEL_DISPLAY_NAME} ({size_gb:.2f} GB)")
+        print(f"[OK] AI engine & model ready: {MODEL_DISPLAY_NAME} ({size_gb:.2f} GB)")
         print(f"     Engine: {get_llama_server_path()}")
-        print(f"     Modell: {path}")
+        print(f"     Model : {path}")
         return 0
     if mod_ok and not rt_ok:
-        print(f"[INFO] Modell vorhanden, aber offizielle llama.cpp-Engine (~25 MB) fehlt noch.")
+        print("[INFO] Model is present, but the official llama.cpp engine (~25 MB) is missing.")
         return 1
-    print(f"[INFO] KI-Modell noch nicht heruntergeladen: {MODEL_DISPLAY_NAME}")
-    print(f"       Zielpfad: {path}")
+    print(f"[INFO] Local AI model not downloaded yet: {MODEL_DISPLAY_NAME}")
+    print(f"       Target path: {path}")
     return 1
 
 
@@ -240,21 +237,21 @@ def cmd_download_model() -> int:
 
     try:
         if not is_runtime_ready():
-            print("1/2 Lade offizielle llama.cpp KI-Engine (~25 MB)...")
+            print("1/2 Downloading official llama.cpp AI engine (~25 MB)...")
             exe = download_llama_runtime(progress_callback=_make_progress("Engine"))
-            print(f"\n[OK] KI-Engine bereit: {exe}")
+            print(f"\n[OK] AI engine ready: {exe}")
 
         dest = resolve_model_path()
-        print(f"2/2 Pruefe/Lade {MODEL_DISPLAY_NAME} -> {dest}")
-        download_model(target_path=dest, progress_callback=_make_progress("Modell"))
+        print(f"2/2 Checking/downloading {MODEL_DISPLAY_NAME} -> {dest}")
+        download_model(target_path=dest, progress_callback=_make_progress("Model "))
         print("")
-        print("[OK] KI-Engine und Modell sind einsatzbereit.")
+        print("[OK] AI engine and model are ready to use.")
         return 0
     except KeyboardInterrupt:
-        print("\n[INFO] Download abgebrochen (Fortschritt in .part gespeichert und spaeter fortsetzbar).")
+        print("\n[INFO] Download cancelled (progress saved in .part and can be resumed later).")
         return 1
     except Exception as exc:
-        print(f"\n[FEHLER] Download fehlgeschlagen: {exc}")
+        print(f"\n[ERROR] Download failed: {exc}")
         return 1
 
 
@@ -278,7 +275,7 @@ def cmd_is_newer(target_ver: str) -> int:
 
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
-        print("Verwendung: installer_helper.py [probe-python|is-newer|check-updates|apply-updates|model-status|download-model]")
+        print("Usage: installer_helper.py [probe-python|is-newer|check-updates|apply-updates|model-status|download-model]")
         return 1
     cmd = argv[1].lower()
     if cmd == "probe-python":
@@ -293,7 +290,7 @@ def main(argv: list[str]) -> int:
         return cmd_model_status()
     if cmd == "download-model":
         return cmd_download_model()
-    print(f"Unbekannter Befehl: {cmd}")
+    print(f"Unknown command: {cmd}")
     return 1
 
 

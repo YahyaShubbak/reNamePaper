@@ -22,7 +22,7 @@ from .local_llm import LocalTitleLLM, is_model_ready, is_runtime_ready
 from .models import AppSettings, DocumentType, PaperMetadata, normalize_edition
 from .title_shortener import clean_raw_title, summarize_title_detailed
 
-USER_AGENT = f"RenamePaper/{__version__} (https://github.com/YahyaShubbak/reNamePaper)"
+USER_AGENT = f"ReNamePaper/{__version__} (https://github.com/YahyaShubbak/reNamePaper)"
 _MAX_XMP_BYTES = 512 * 1024
 
 # DOI-Muster (inkl. Schutz vor OCR-Tippfehler "DOl:" und umbrochenen DOIs)

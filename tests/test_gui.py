@@ -163,7 +163,7 @@ def test_language_flag_toggle_switches_gui_between_de_and_en(tmp_path: Path):
 
     # Auch Dialoge laufen auf Englisch
     s_dlg = SettingsDialog(win.settings, {})
-    assert s_dlg.windowTitle() == "Settings – RenamePaper"
+    assert s_dlg.windowTitle() == "Settings – ReNamePaper"
     s_dlg.close()
 
     pdf = tmp_path / "demo.pdf"
