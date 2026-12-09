@@ -1,4 +1,4 @@
-"""Hilfsskript fuer install.bat: konfliktfreie Paket-Updates pruefen & Qwen2.5-3B-Modell laden."""
+"""Hilfsskript fuer install.bat / install.sh: konfliktfreie Paket-Updates pruefen & Qwen3.5-2B-Modell laden."""
 
 from __future__ import annotations
 

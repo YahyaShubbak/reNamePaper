@@ -1,6 +1,6 @@
 # RenamePaper
 
-Kleines lokales Desktop-Tool (**Windows & Linux**) zum automatischen Umbenennen wissenschaftlicher PDF-Paper in ein sauberes, einheitliches Format:
+Kleines, lokales Desktop-Tool (**Windows & Linux**) zum automatischen Umbenennen wissenschaftlicher PDF-Paper und Bücher in ein sauberes, frei anpassbares Format:
 
 ```text
 Paper: Jahr-Erstautor-Journal (ISO-4)-Volume-Pages-Titel.pdf
@@ -13,16 +13,33 @@ Buch:  Jahr-Autor-Titel-Auflage.pdf
 - `2003-Bergmann-Schaefer-Lehrbuch der Experimentalphysik 4-Auf.2.pdf`
 - `1983-Happel-Brenner-Low Reynolds number hydrodynamics-Auf.2.pdf`
 
+---
+
 ## Funktionen
 
-- **Hybrid-Extraktion (Paper & Bücher):** Liest PDFs lokal mit `PyMuPDF` aus (inkl. Abstract, Keywords, Buch-Impressum und Konvertierung alter Elsevier-PIIs wie `PII: 0021-9797(81)90018-7` → DOI `10.1016/...`), erkennt Bücher automatisch (über Seitenzahl, ISBN, Verlag, Crossref-Buchtyp) und nutzt bei fehlender DOI oder fehlenden Feldern automatisch **`Qwen3.5-2B` lokal als KI-Metadaten-Fallback**.
-- **Integrierte lokale KI-Titelzusammenfassung (`Qwen3.5-2B`, non-thinking):** Kurze Titel (≤ 70 Zeichen) bleiben unverändert (0 ms). Lange Titel werden lokal über die offizielle `llama.cpp`-Engine (ohne Ollama, mit automatischer CPU-Erkennung für SSE4.2/AVX2/AVX-512/ARM64) **unter Einbezug von Abstract und Keywords** inhaltlich zusammengefasst. Ist das Modell noch nicht geladen, greift ein 9-stufiger Offline-Regelkürzer.
-- **ISO-4 Journal-Abkürzungen:** Eingebautes Wörterbuch, ISO-4-Regelwerk und eigene dauerhafte Overrides in den Einstellungen.
-- **Drag & Drop + Vorschau:** Ein oder mehrere PDFs (oder Ordner) ablegen, Vorschau prüfen, per **Rechtsklick / Doppelklick** nachbearbeiten oder **Alle akzeptieren & umbenennen**.
-- **Warnungen & geöffnete PDFs (Windows & Linux):**
-  - Fehlende Felder werden gelb markiert (nachtragbar oder ignorierbar).
-  - Noch geöffnete PDFs werden erkannt (unter Windows via Restart Manager API, unter Linux über `/proc/<pid>/fd`, z. B. Evince, Okular, Firefox), lösen eine Warnung inkl. Programmnamen aus und werden automatisch umbenannt, sobald die PDF geschlossen wird (Warteschlange bleibt auch über Neustarts erhalten).
-- **Sicherheitsnetz:** Kollisionsschutz, UTF-8-/Pfadlängen-Begrenzung und **Rückgängig**-Button.
+- **Hybrid-Extraktion (Paper & Bücher):** Liest PDFs lokal mit `PyMuPDF` aus (inkl. Abstract, Keywords, Buch-Impressum und automatischer Konvertierung alter Elsevier-PIIs wie `PII: 0021-9797(81)90018-7` → DOI `10.1016/...`), erkennt Bücher automatisch und nutzt bei fehlender DOI oder fehlenden Feldern optional **`Qwen3.5-2B` lokal als KI-Metadaten-Fallback**.
+- **Integrierte lokale KI-Titelzusammenfassung (`Qwen3.5-2B`, non-thinking):** Kurze Titel bleiben unverändert. Lange Titel werden lokal über die offizielle `llama.cpp`-Engine (ohne Ollama, mit automatischer CPU-Erkennung für SSE4.2/AVX2/AVX-512/ARM64) **unter Einbezug von Abstract und Keywords** in der Originalsprache zusammengefasst. Ohne Modell greift ein 9-stufiger Offline-Regelkürzer.
+- **Personalisierbare Formatierung (mit Live-Vorschau):**
+  - Seitenzahlen vollständig (`16525-16528`) oder nur Startseite (`16525`)
+  - Enthaltene Felder einzeln wählbar (Jahr, Autor, Journal, Volume, Seiten, Titel)
+  - Feldreihenfolge (`Jahr–Autor–…`, `Autor–Jahr–…`, `Jahr–Autor–Titel–Journal–…`)
+  - Trennzeichen (`-`, `_`, Leerzeichen, ` - `), Unterstriche statt Leerzeichen, Journal-Punkte entfernen, Buch-Auflagenstil (`Auf.2`, `Aufl.2`, `Ed.2`, weglassen)
+- **Automatisch wachsende Journal-Liste (ISO-4):** Eingebautes Wörterbuch + LTWA-Regelwerk. Journals geladener Paper werden automatisch in den Einstellungen ergänzt (mit Filter) und können jederzeit individuell überschrieben werden.
+- **Zweisprachige Oberfläche (DE / EN):** Direkter Sprachumschalter (Flagge) in der Kopfzeile.
+- **Drag & Drop, Warnungen & geöffnete PDFs (Windows & Linux):**
+  - Ein oder mehrere PDFs (oder Ordner) ablegen, Vorschau prüfen, per **Rechtsklick / Doppelklick** bearbeiten.
+  - Fehlende Felder werden hervorgehoben (nachtragbar oder ignorierbar).
+  - Noch geöffnete PDFs werden erkannt (Windows: Restart Manager API; Linux: `/proc/<pid>/fd`, z. B. Evince, Okular, Firefox), lösen eine Warnung inkl. Programmnamen aus und werden automatisch umbenannt, sobald die Datei geschlossen wird (Warteschlange bleibt auch über Neustarts erhalten).
+- **Sicherheitsnetz & Datenintegrität:** Kein Überschreiben bestehender Dateien (atomares Umbenennen ohne Overwrite auf Linux/macOS & Windows), Schutz vor Path-Traversal/Symlink-Überschreibungen, Windows-/Linux-Pfad- und UTF-8-Byte-Limits sowie **Rückgängig**-Funktion.
+
+---
+
+## Datenschutz & Sicherheit
+
+- **PDF-Dateien bleiben immer lokal:** Es werden niemals PDF-Inhalte oder Dateinamen ins Internet hochgeladen.
+- **Nur optionale DOI-Abfrage:** Wenn *Online DOI* aktiv ist, wird ausschließlich die erkannte DOI-Zeichenkette an `api.crossref.org` gesendet (abschaltbar für 100 % Offline-Betrieb).
+- **Gekapselte lokale KI:** Der optionale Download der offiziellen `llama.cpp`-Engine (~25 MB, GitHub) und von `Qwen3.5-2B` (~1,3 GB, Hugging Face) erfolgt ausschließlich über HTTPS mit Archiv-/Path-Traversal-Schutz, SHA-256-Prüfung (sofern von GitHub bereitgestellt) und GGUF-Header-Validierung. `llama-server` läuft ausschließlich auf `127.0.0.1` mit zufälligem Sitzungs-API-Key, ohne WebUI und ohne System-Proxy.
+- **Keine Veränderung am PDF-Inhalt:** RenamePaper liest PDFs nur lesend aus und ändert ausschließlich Dateinamen innerhalb desselben Ordners.
 
 ---
 
@@ -57,3 +74,13 @@ chmod +x install.sh start.sh
 
 - **Windows:** `%APPDATA%\RenamePaper\` (Modell: `models\Qwen3.5-2B-Q4_K_M.gguf`)
 - **Linux (XDG):** `${XDG_DATA_HOME:-~/.local/share}/renamepaper/` (Modell: `models/Qwen3.5-2B-Q4_K_M.gguf`)
+
+---
+
+## Drittanbieter-Komponenten & Lizenzen
+
+- [PyMuPDF](https://github.com/pymupdf/PyMuPDF) – **AGPL-3.0**
+- [PySide6-Essentials](https://doc.qt.io/qtforpython-6/) – **LGPL-3.0**
+- [requests](https://github.com/psf/requests) – **Apache-2.0**
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) (optional) – **MIT**
+- [Qwen3.5-2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) (optional) – **Apache-2.0**

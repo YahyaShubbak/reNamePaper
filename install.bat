@@ -32,7 +32,7 @@ REM ====================================================================
 :fresh_install
 if not defined BEST_PY_EXE (
     echo [FEHLER] Keine kompatible Python-Version gefunden.
-    echo          Benoetigt wird Python 3.11 bis 3.14 ^(wegen PyMuPDF/onnxruntime/PySide6^).
+    echo          Benoetigt wird Python 3.11 bis 3.14 ^(wegen PyMuPDF/PySide6^).
     echo.
     echo Bitte installiere z. B. Python 3.14 oder 3.13 von:
     echo   https://www.python.org/downloads/
@@ -116,7 +116,7 @@ if !errorlevel! neq 0 (
 )
 echo [OK] Alle Module geladen und einsatzbereit.
 
-REM --- Optional: Lokales KI-Modell Qwen2.5-3B-Instruct herunterladen ---
+REM --- Optional: Lokales KI-Modell Qwen3.5-2B herunterladen ---
 echo.
 "%VENV_PYTHON%" "%HELPER%" model-status
 if !errorlevel! neq 0 (
@@ -324,7 +324,7 @@ REM Desktop-Verknuepfung entfernen falls vorhanden
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$p = Join-Path ([Environment]::GetFolderPath('Desktop')) 'RenamePaper.lnk'; if (Test-Path $p) { Remove-Item -Force $p; Write-Output '[OK] Desktop-Verknuepfung entfernt.' }"
 
-REM Optional: Einstellungen & 2-GB-KI-Modell loeschen (Standard: Nein zum Schutz des Downloads)
+REM Optional: Einstellungen & KI-Modell loeschen (Standard: Nein zum Schutz des Downloads)
 if exist "%APPDATA_RP%" (
     echo.
     echo Im Ordner "%APPDATA_RP%" liegen gespeicherte Einstellungen,
@@ -386,13 +386,15 @@ goto :ask_yes_no
 
 
 :create_desktop_shortcut
+set "RP_SC_TARGET=%VENV_PYTHONW%"
+set "RP_SC_WORKDIR=%~dp0"
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$WshShell = New-Object -ComObject WScript.Shell; " ^
     "$Desktop = [Environment]::GetFolderPath('Desktop'); " ^
     "$Shortcut = $WshShell.CreateShortcut((Join-Path $Desktop 'RenamePaper.lnk')); " ^
-    "$Shortcut.TargetPath = '%VENV_PYTHONW%'; " ^
+    "$Shortcut.TargetPath = $env:RP_SC_TARGET; " ^
     "$Shortcut.Arguments = '-m renamepaper'; " ^
-    "$Shortcut.WorkingDirectory = '%~dp0'; " ^
+    "$Shortcut.WorkingDirectory = $env:RP_SC_WORKDIR; " ^
     "$Shortcut.Description = 'RenamePaper - PDF Paper Umbenennen'; " ^
     "$Shortcut.Save()"
 if !errorlevel!==0 (

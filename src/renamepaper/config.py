@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 from typing import Any
+import uuid
 
 from .models import AppSettings
 
@@ -41,15 +43,23 @@ def _load_json(path: Path, default: Any) -> Any:
 
 def _save_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 class ConfigStore:
     """Verwaltet lokale JSON-Dateien für Einstellungen, Journal-Kürzel, Cache und Warteschlange."""
 
     def __init__(self, config_dir: Path | None = None) -> None:
+        self._io_lock = threading.Lock()
         self.config_dir = config_dir or get_config_dir()
         self.config_dir.mkdir(parents=True, exist_ok=True)
         self.settings_path = self.config_dir / "settings.json"
@@ -69,17 +79,20 @@ class ConfigStore:
             return AppSettings()
 
     def save_settings(self, settings: AppSettings) -> None:
-        _save_json(self.settings_path, asdict(settings))
+        with self._io_lock:
+            _save_json(self.settings_path, asdict(settings))
 
     def load_custom_journals(self) -> dict[str, str]:
-        raw = _load_json(self.journals_path, {})
+        with self._io_lock:
+            raw = _load_json(self.journals_path, {})
         if not isinstance(raw, dict):
             return {}
         return {str(k): str(v) for k, v in raw.items() if str(k).strip() and str(v).strip()}
 
     def save_custom_journals(self, mapping: dict[str, str]) -> None:
         cleaned = {k.strip(): v.strip() for k, v in mapping.items() if k.strip() and v.strip()}
-        _save_json(self.journals_path, cleaned)
+        with self._io_lock:
+            _save_json(self.journals_path, cleaned)
 
     def set_custom_journal(self, full_name: str, abbreviation: str) -> dict[str, str]:
         mapping = self.load_custom_journals()
@@ -134,19 +147,24 @@ class ConfigStore:
         return result
 
     def save_pending_renames(self, entries: list[dict[str, str]]) -> None:
-        _save_json(self.pending_path, entries)
+        with self._io_lock:
+            _save_json(self.pending_path, entries)
 
     def load_doi_cache(self) -> dict[str, dict[str, Any]]:
-        raw = _load_json(self.doi_cache_path, {})
+        with self._io_lock:
+            raw = _load_json(self.doi_cache_path, {})
         if not isinstance(raw, dict):
             return {}
         return raw
 
     def save_doi_cache_entry(self, doi: str, payload: dict[str, Any]) -> None:
-        cache = self.load_doi_cache()
-        # Cache moderat halten (max. 1000 Einträge)
-        if len(cache) >= 1000:
-            oldest_key = next(iter(cache))
-            cache.pop(oldest_key, None)
-        cache[doi.lower().strip()] = payload
-        _save_json(self.doi_cache_path, cache)
+        with self._io_lock:
+            cache = _load_json(self.doi_cache_path, {})
+            if not isinstance(cache, dict):
+                cache = {}
+            # Cache moderat halten (max. 1000 Einträge)
+            if len(cache) >= 1000:
+                oldest_key = next(iter(cache))
+                cache.pop(oldest_key, None)
+            cache[doi.lower().strip()] = payload
+            _save_json(self.doi_cache_path, cache)

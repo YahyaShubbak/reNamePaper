@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..config import ConfigStore
 from ..file_lock import suggest_unique_target, try_rename_pdf
-from ..formatter import build_filename, format_pattern_summary
+from ..formatter import build_filename, format_pattern_summary, sanitize_filename
 from ..i18n import format_missing_warning, localize_source, make_flag_icon, norm_lang, status_label, tr
 from ..journals import abbreviate_journal
 from ..local_llm import MODEL_DISPLAY_NAME, MODEL_SHORT_NAME, LocalTitleLLM, is_llama_cpp_available, is_model_ready
@@ -789,7 +789,7 @@ class MainWindow(QMainWindow):
         self._update_summary_and_buttons()
 
     def _open_pdf(self, path: Path) -> None:
-        if not path.exists():
+        if not path.is_file() or path.suffix.lower() != ".pdf":
             QMessageBox.warning(self, self._t("file_missing_title"), self._t("file_missing_body", path=path))
             return
         if sys.platform == "win32":
@@ -806,21 +806,21 @@ class MainWindow(QMainWindow):
     def _reveal_in_explorer(self, path: Path) -> None:
         if sys.platform == "win32":
             if path.exists():
-                subprocess.Popen(["explorer", f"/select,{path}"])
+                subprocess.Popen(["explorer", f"/select,{path.resolve()}"])
             elif path.parent.exists():
-                subprocess.Popen(["explorer", str(path.parent)])
+                subprocess.Popen(["explorer", str(path.parent.resolve())])
             return
 
         if sys.platform == "darwin":
             if path.exists():
-                subprocess.Popen(["open", "-R", str(path)])
+                subprocess.Popen(["open", "-R", str(path.resolve())])
             elif path.parent.exists():
-                subprocess.Popen(["open", str(path.parent)])
+                subprocess.Popen(["open", str(path.parent.resolve())])
             return
 
         if path.exists() and shutil.which("gdbus"):
             try:
-                file_uri = path.resolve().as_uri()
+                file_uri = path.resolve().as_uri().replace("'", "%27")
                 res = subprocess.run(
                     [
                         "gdbus",
@@ -1033,10 +1033,18 @@ class MainWindow(QMainWindow):
         for entry in saved:
             src = Path(entry["source"])
             tgt = Path(entry["target"])
-            if not src.exists():
+            if not src.is_file() or src.suffix.lower() != ".pdf":
+                continue
+            try:
+                if src.parent.resolve() != tgt.parent.resolve():
+                    continue
+            except OSError:
+                continue
+            safe_target_name = sanitize_filename(tgt.name)
+            if not safe_target_name:
                 continue
             item = PaperItem(original_path=src)
-            item.target_filename = tgt.name
+            item.target_filename = safe_target_name
             item.status = RenameStatus.LOCKED_PENDING
             item.status_message = self._t("restored_pending_msg")
             item.metadata.source = "Queue" if self.lang == "en" else "Warteschlange"

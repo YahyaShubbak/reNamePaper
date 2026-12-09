@@ -10,7 +10,9 @@ from .models import AppSettings, DocumentType, PaperMetadata, normalize_edition
 from .title_shortener import _word_boundary_trim
 
 # Auf Windows (und für plattformübergreifende Portabilität auch auf Linux) bereinigte Zeichen
-_INVALID_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_INVALID_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+# Unsichtbare Unicode-Bidi-Steuerzeichen (Schutz vor Filename-Spoofing / RLO U+202E)
+_BIDI_AND_FORMAT_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 _WINDOWS_RESERVED_NAMES: set[str] = {
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -26,7 +28,7 @@ def sanitize_segment(text: str, *, use_underscores: bool = False, is_pages: bool
     """Bereinigt einen einzelnen Dateinamen-Baustein für Windows."""
     if not text:
         return ""
-    s = str(text).strip()
+    s = _BIDI_AND_FORMAT_RE.sub("", str(text)).strip()
     # Typografische Gedankenstriche vereinheitlichen
     s = s.replace("\u2013", "-").replace("\u2014", "-").replace("\u2212", "-")
     if is_pages:
@@ -56,6 +58,7 @@ def sanitize_filename(filename: str) -> str:
     else:
         stem = name
 
+    stem = _BIDI_AND_FORMAT_RE.sub("", stem)
     stem = stem.replace("\u2013", "-").replace("\u2014", "-")
     stem = stem.replace("/", "-").replace("\\", "-").replace(":", " ")
     stem = _INVALID_CHARS_RE.sub("", stem)
@@ -63,7 +66,8 @@ def sanitize_filename(filename: str) -> str:
 
     if not stem:
         return ""
-    if stem.upper() in _WINDOWS_RESERVED_NAMES:
+    base_device = stem.split(".", 1)[0].strip().upper()
+    if stem.upper() in _WINDOWS_RESERVED_NAMES or base_device in _WINDOWS_RESERVED_NAMES:
         stem = f"{stem}_paper"
 
     if len(stem) > MAX_FILENAME_LEN - 4:

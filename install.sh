@@ -171,7 +171,7 @@ EOF
 do_fresh_install() {
     if [[ -z "$BEST_PY_EXE" ]]; then
         echo "[FEHLER] Keine kompatible Python-Version gefunden."
-        echo "         Benoetigt wird Python 3.11 bis 3.14 (wegen PyMuPDF/onnxruntime/PySide6)."
+        echo "         Benoetigt wird Python 3.11 bis 3.14 (wegen PyMuPDF/PySide6)."
         echo ""
         echo "Installiere z. B. Python 3.13 oder 3.12 ueber deinen Paketmanager:"
         echo "  Ubuntu/Debian: sudo apt install python3 python3-venv"

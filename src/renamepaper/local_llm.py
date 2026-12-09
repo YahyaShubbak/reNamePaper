@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import atexit
 from collections.abc import Callable
+import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import secrets
 import shutil
 import socket
 import stat
@@ -23,11 +25,32 @@ import tarfile
 import threading
 import time
 from typing import Any
+from urllib.parse import urlparse
 import zipfile
 
 import requests
 
+from . import __version__
 from .config import get_config_dir
+
+_USER_AGENT = f"RenamePaper/{__version__}"
+_TRUSTED_DOWNLOAD_HOSTS: tuple[str, ...] = (
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "huggingface.co",
+    "hf.co",
+)
+_TRUSTED_DOWNLOAD_SUFFIXES: tuple[str, ...] = (
+    ".githubusercontent.com",
+    ".huggingface.co",
+    ".hf.co",
+)
+_GGUF_MAGIC = b"GGUF"
+
+# Eigene HTTP-Session ohne Proxy-Umgebungsvariablen fuer reine 127.0.0.1-Aufrufe
+_LOCAL_SESSION = requests.Session()
+_LOCAL_SESSION.trust_env = False
 
 MODEL_SHORT_NAME = "Qwen3.5-2B"
 MODEL_DISPLAY_NAME = "Qwen3.5-2B (Q4_K_M)"
@@ -98,11 +121,20 @@ def is_runtime_ready() -> bool:
 is_llama_cpp_available = is_runtime_ready
 
 
+def _has_gguf_magic(path: Path) -> bool:
+    """Prüft die GGUF-Dateisignatur (ersten 4 Bytes == b'GGUF')."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(4) == _GGUF_MAGIC
+    except OSError:
+        return False
+
+
 def is_model_ready(custom_path: str = "") -> bool:
-    """Prüft, ob die GGUF-Modelldatei vorhanden und vollständig ist."""
+    """Prüft, ob die GGUF-Modelldatei vorhanden, groß genug und eine gültige GGUF-Datei ist."""
     path = resolve_model_path(custom_path)
     try:
-        return path.is_file() and path.stat().st_size >= MODEL_MIN_VALID_BYTES
+        return path.is_file() and path.stat().st_size >= MODEL_MIN_VALID_BYTES and _has_gguf_magic(path)
     except OSError:
         return False
 
@@ -144,13 +176,85 @@ def _platform_runtime_asset_patterns() -> tuple[list[str], str]:
     )
 
 
-def _resolve_runtime_download_url() -> tuple[str, str]:
-    """Ermittelt die Download-URL für das neueste passende offizielle llama.cpp-Release."""
+def _validate_download_url(url: str) -> None:
+    """Erzwingt HTTPS und prüft, ob die Ziel-URL auf einer vertrauenswürdigen Quelle liegt."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not host:
+        raise ValueError(f"Unsichere Download-URL abgelehnt (nur HTTPS erlaubt): {url}")
+    if host in _TRUSTED_DOWNLOAD_HOSTS or any(host.endswith(suf) for suf in _TRUSTED_DOWNLOAD_SUFFIXES):
+        return
+    raise ValueError(f"Nicht vertrauenswürdige Download-Domain abgelehnt: {host}")
+
+
+def _verify_file_sha256(path: Path, expected_hex: str) -> None:
+    """Prüft die SHA-256-Prüfsumme einer heruntergeladenen Datei."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 512), b""):
+            h.update(chunk)
+    actual = h.hexdigest().lower()
+    if actual != expected_hex.lower():
+        raise RuntimeError(
+            f"SHA-256-Prüfsumme stimmt nicht überein (erwartet {expected_hex[:12]}…, erhalten {actual[:12]}…)."
+        )
+
+
+def _safe_extract_zip(zf: zipfile.ZipFile, dest_dir: Path) -> None:
+    """Entpackt ein ZIP-Archiv sicher mit Schutz vor Path-Traversal (Zip Slip)."""
+    root = dest_dir.resolve()
+    for info in zf.infolist():
+        member_name = info.filename
+        if not member_name or member_name.endswith("/"):
+            continue
+        # Symlinks in ZIP-Archiven (Unix-Mode 0o120000) nicht blind entpacken
+        if (info.external_attr >> 16) & 0o170000 == 0o120000:
+            raise RuntimeError(f"Unsicherer Symlink im ZIP-Archiv abgelehnt: {member_name}")
+        rel = Path(member_name)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise RuntimeError(f"Unsicherer Archivpfad abgelehnt (Zip Slip): {member_name}")
+        target = (root / rel).resolve()
+        if not target.is_relative_to(root):
+            raise RuntimeError(f"Archivpfad verlässt Zielordner: {member_name}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info, "r") as src, open(target, "wb") as dst:
+            shutil.copyfileobj(src, dst, length=1024 * 256)
+
+
+def _safe_extract_tar(tf: tarfile.TarFile, dest_dir: Path) -> None:
+    """Entpackt ein TAR.GZ-Archiv sicher mit Schutz vor Path-Traversal, Symlink-Ausbruch und Gerätedateien."""
+    root = dest_dir.resolve()
+    members = tf.getmembers()
+    for member in members:
+        if member.isdev() or member.isfifo():
+            raise RuntimeError(f"Unzulässiger Archiv-Eintrag abgelehnt: {member.name}")
+        rel = Path(member.name)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise RuntimeError(f"Unsicherer Archivpfad abgelehnt: {member.name}")
+        target = (root / rel).resolve()
+        if not target.is_relative_to(root):
+            raise RuntimeError(f"Archivpfad verlässt Zielordner: {member.name}")
+        if member.issym() or member.islnk():
+            link_path = Path(member.linkname)
+            if link_path.is_absolute():
+                raise RuntimeError(f"Absoluter Link im Archiv abgelehnt: {member.name} -> {member.linkname}")
+            resolved_link = (target.parent / link_path).resolve()
+            if not resolved_link.is_relative_to(root):
+                raise RuntimeError(f"Link verlässt Zielordner: {member.name} -> {member.linkname}")
+    try:
+        tf.extractall(root, members=members, filter="data")
+    except TypeError:
+        # Python 3.11 ohne filter-Parameter: alle Member wurden oben bereits strikt validiert
+        tf.extractall(root, members=members)
+
+
+def _resolve_runtime_download_url() -> tuple[str, str, str]:
+    """Ermittelt Download-URL, Dateiname und ggf. SHA-256-Digest für das offizielle llama.cpp-Release."""
     patterns, fallback_name = _platform_runtime_asset_patterns()
     try:
         resp = requests.get(
             _LLAMA_RELEASES_API,
-            headers={"User-Agent": "RenamePaper/1.2", "Accept": "application/vnd.github+json"},
+            headers={"User-Agent": _USER_AGENT, "Accept": "application/vnd.github+json"},
             timeout=10,
         )
         if resp.status_code == 200:
@@ -164,13 +268,20 @@ def _resolve_runtime_download_url() -> tuple[str, str]:
                         name = str(asset.get("name") or "")
                         if name.lower().endswith(pat):
                             url = str(asset.get("browser_download_url") or "")
+                            digest = str(asset.get("digest") or "")
+                            sha256 = ""
+                            if digest.lower().startswith("sha256:"):
+                                cand = digest.split(":", 1)[1].strip()
+                                if re.fullmatch(r"[0-9a-fA-F]{64}", cand):
+                                    sha256 = cand.lower()
                             if url:
-                                return url, name
+                                _validate_download_url(url)
+                                return url, name, sha256
     except Exception:
         pass
 
     fallback_url = f"https://github.com/ggml-org/llama.cpp/releases/download/{_FALLBACK_LLAMA_TAG}/{fallback_name}"
-    return fallback_url, fallback_name
+    return fallback_url, fallback_name, ""
 
 
 def _stream_download(
@@ -181,16 +292,19 @@ def _stream_download(
     cancel_check: Callable[[], bool] | None = None,
     resume: bool = True,
 ) -> Path:
-    """Lädt eine Datei per Streaming (optional mit Resume) sicher über eine .part-Datei."""
+    """Lädt eine Datei per HTTPS-Streaming (optional mit Resume) sicher über eine .part-Datei."""
+    _validate_download_url(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest.with_suffix(dest.suffix + ".part")
     existing_bytes = part_path.stat().st_size if (resume and part_path.is_file()) else 0
 
-    headers = {"User-Agent": "RenamePaper/1.2"}
+    headers = {"User-Agent": _USER_AGENT}
     if existing_bytes > 0:
         headers["Range"] = f"bytes={existing_bytes}-"
 
     with requests.get(url, headers=headers, stream=True, allow_redirects=True, timeout=30) as resp:
+        if urlparse(resp.url).scheme != "https":
+            raise ValueError(f"Unsichere Weiterleitung auf Nicht-HTTPS abgelehnt: {resp.url}")
         if resp.status_code == 416 and existing_bytes > 0:
             part_path.replace(dest)
             if progress_callback:
@@ -228,14 +342,14 @@ def download_llama_runtime(
     progress_callback: Callable[[int, int], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> Path:
-    """Lädt die offizielle llama.cpp-Runtime (~25 MB) herunter und entpackt sie lokal."""
+    """Lädt die offizielle llama.cpp-Runtime (~25 MB) herunter, prüft Integrität und entpackt sie sicher."""
     existing = get_llama_server_path()
     if existing is not None:
         return existing
 
     rt_dir = get_runtime_dir()
-    url, archive_name = _resolve_runtime_download_url()
-    archive_path = rt_dir / archive_name
+    url, archive_name, expected_sha256 = _resolve_runtime_download_url()
+    archive_path = rt_dir / Path(archive_name).name
 
     _stream_download(
         url,
@@ -246,15 +360,14 @@ def download_llama_runtime(
     )
 
     try:
+        if expected_sha256:
+            _verify_file_sha256(archive_path, expected_sha256)
         if archive_name.endswith(".zip"):
             with zipfile.ZipFile(archive_path, "r") as zf:
-                zf.extractall(rt_dir)
+                _safe_extract_zip(zf, rt_dir)
         elif archive_name.endswith(".tar.gz") or archive_name.endswith(".tgz"):
             with tarfile.open(archive_path, "r:gz") as tf:
-                try:
-                    tf.extractall(rt_dir, filter="data")
-                except TypeError:
-                    tf.extractall(rt_dir)
+                _safe_extract_tar(tf, rt_dir)
         else:
             raise RuntimeError(f"Unbekanntes Archivformat: {archive_name}")
     finally:
@@ -278,11 +391,11 @@ def download_model(
     cancel_check: Callable[[], bool] | None = None,
     url: str = MODEL_DOWNLOAD_URL,
 ) -> Path:
-    """Lädt das Qwen3.5-2B GGUF-Modell sicher (inkl. Resume) herunter."""
+    """Lädt das Qwen3.5-2B GGUF-Modell sicher (HTTPS + GGUF-Signaturprüfung + Resume) herunter."""
     dest = Path(target_path) if target_path else get_default_model_path()
     dest.parent.mkdir(parents=True, exist_ok=True)
 
-    if dest.is_file() and dest.stat().st_size >= MODEL_MIN_VALID_BYTES:
+    if dest.is_file() and dest.stat().st_size >= MODEL_MIN_VALID_BYTES and _has_gguf_magic(dest):
         size = dest.stat().st_size
         if progress_callback:
             progress_callback(size, size)
@@ -297,11 +410,11 @@ def download_model(
     )
 
     final_size = dest.stat().st_size
-    if final_size < MODEL_MIN_VALID_BYTES:
+    if final_size < MODEL_MIN_VALID_BYTES or not _has_gguf_magic(dest):
         dest.unlink(missing_ok=True)
         raise RuntimeError(
-            f"Heruntergeladene Datei ist zu klein ({final_size / (1024 * 1024):.1f} MB). "
-            "Download war vermutlich unvollständig."
+            f"Heruntergeladene Datei ist unvollständig oder keine gültige GGUF-Datei "
+            f"({final_size / (1024 * 1024):.1f} MB)."
         )
 
     return dest
@@ -381,6 +494,7 @@ class LocalTitleLLM:
     _proc: subprocess.Popen[bytes] | None = None
     _port: int = 0
     _loaded_path: str = ""
+    _api_key: str = ""
 
     @classmethod
     def _stop_server_unlocked(cls) -> None:
@@ -388,6 +502,7 @@ class LocalTitleLLM:
         cls._proc = None
         cls._port = 0
         cls._loaded_path = ""
+        cls._api_key = ""
         if proc is None:
             return
         try:
@@ -420,6 +535,7 @@ class LocalTitleLLM:
         cls._stop_server_unlocked()
 
         port = _find_free_port()
+        api_key = secrets.token_hex(24)
         cpu_count = os.cpu_count() or 4
         n_threads = max(2, min(cpu_count, 8))
 
@@ -428,6 +544,7 @@ class LocalTitleLLM:
             "-m", resolved,
             "--host", "127.0.0.1",
             "--port", str(port),
+            "--api-key", api_key,
             "-c", "2048",
             "-b", "256",
             "-t", str(n_threads),
@@ -457,16 +574,18 @@ class LocalTitleLLM:
             return None
 
         base_url = f"http://127.0.0.1:{port}"
+        auth_headers = {"Authorization": f"Bearer {api_key}"}
         deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 return None
             try:
-                r = requests.get(f"{base_url}/health", timeout=1.0)
+                r = _LOCAL_SESSION.get(f"{base_url}/health", headers=auth_headers, timeout=1.0)
                 if r.status_code == 200:
                     cls._proc = proc
                     cls._port = port
                     cls._loaded_path = resolved
+                    cls._api_key = api_key
                     return base_url
             except Exception:
                 pass
@@ -499,9 +618,11 @@ class LocalTitleLLM:
             "stop": ["\n", "<|im_end|>"],
             "chat_template_kwargs": {"enable_thinking": False},
         }
-        resp = requests.post(
+        headers = {"Authorization": f"Bearer {cls._api_key}"} if cls._api_key else {}
+        resp = _LOCAL_SESSION.post(
             f"{base_url}/v1/chat/completions",
             json=payload,
+            headers=headers,
             timeout=25.0,
         )
         resp.raise_for_status()
@@ -652,9 +773,11 @@ class LocalTitleLLM:
                     "max_tokens": 220,
                     "chat_template_kwargs": {"enable_thinking": False},
                 }
-                resp = requests.post(
+                headers = {"Authorization": f"Bearer {cls._api_key}"} if cls._api_key else {}
+                resp = _LOCAL_SESSION.post(
                     f"{base_url}/v1/chat/completions",
                     json=payload,
+                    headers=headers,
                     timeout=30.0,
                 )
                 resp.raise_for_status()

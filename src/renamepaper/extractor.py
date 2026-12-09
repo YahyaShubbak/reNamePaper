@@ -15,13 +15,15 @@ import xml.etree.ElementTree as ET
 import pymupdf
 import requests
 
+from . import __version__
 from .config import ConfigStore
 from .journals import abbreviate_journal
 from .local_llm import LocalTitleLLM, is_model_ready, is_runtime_ready
 from .models import AppSettings, DocumentType, PaperMetadata, normalize_edition
 from .title_shortener import clean_raw_title, summarize_title_detailed
 
-USER_AGENT = "RenamePaper/1.2 (https://github.com/renamepaper; mailto:renamepaper@local.invalid)"
+USER_AGENT = f"RenamePaper/{__version__} (https://github.com/YahyaShubbak/reNamePaper)"
+_MAX_XMP_BYTES = 512 * 1024
 
 # DOI-Muster (inkl. Schutz vor OCR-Tippfehler "DOl:" und umbrochenen DOIs)
 _DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\"'<>\]\)}{,;]+)", re.I)
@@ -264,8 +266,10 @@ def _extract_all_authors_from_line(author_line: str) -> list[str]:
 
 
 def _parse_xmp_xml(xml_str: str) -> dict[str, str]:
-    """Parst gängige PRISM / Dublin Core / PDFX Felder aus XMP-Metadaten."""
+    """Parst gängige PRISM / Dublin Core / PDFX Felder aus XMP-Metadaten (mit Größen- & DTD-Schutz)."""
     if not xml_str or not xml_str.strip():
+        return {}
+    if len(xml_str) > _MAX_XMP_BYTES or "<!DOCTYPE" in xml_str.upper() or "<!ENTITY" in xml_str.upper():
         return {}
     result: dict[str, str] = {}
     try:
@@ -478,7 +482,7 @@ def fetch_crossref_metadata(
 ) -> dict[str, Any] | None:
     """Fragt Metadaten für genau eine DOI bei der Crossref-API ab (mit lokalem Cache)."""
     norm_doi = clean_doi(doi)
-    if not norm_doi:
+    if not norm_doi or not norm_doi.startswith("10.") or any(ch.isspace() for ch in norm_doi):
         return None
 
     cache_key = norm_doi.lower()

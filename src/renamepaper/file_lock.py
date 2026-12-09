@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 from dataclasses import dataclass, field
+import errno
 import os
 from pathlib import Path
 import sys
@@ -212,17 +213,49 @@ def _is_same_path_case_insensitive(a: Path, b: Path) -> bool:
 
 def suggest_unique_target(target: Path) -> Path:
     """Erzeugt einen eindeutigen Zieldateinamen wie 'Name (2).pdf', falls die Datei schon existiert."""
-    if not target.exists():
+    if not os.path.lexists(target):
         return target
     stem = target.stem
     suffix = target.suffix
     parent = target.parent
-    counter = 2
-    while True:
+    for counter in range(2, 10_000):
         candidate = parent / f"{stem} ({counter}){suffix}"
-        if not candidate.exists():
+        if not os.path.lexists(candidate):
             return candidate
-        counter += 1
+    raise RuntimeError(f"Konnte keinen eindeutigen Zieldateinamen fuer {target.name} erzeugen.")
+
+
+def _atomic_rename_no_overwrite(source: Path, target: Path) -> None:
+    """Benennt source -> target um, ohne auf POSIX bestehende Dateien/Symlinks still zu ueberschreiben."""
+    if sys.platform == "win32":
+        # Windows os.rename schlaegt bei existierendem Ziel mit FileExistsError fehl (kein Ueberschreiben)
+        os.rename(source, target)
+        return
+
+    # Auf POSIX (Linux/macOS) ueberschreibt os.rename still bestehende Dateien;
+    # os.link schlaegt atomar mit FileExistsError fehl und verhindert TOCTOU-Datenverlust.
+    try:
+        os.link(source, target)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        if exc.errno in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK, errno.EACCES):
+            # Dateisystem ohne Hardlinks (z. B. FAT32/exFAT/CIFS): letzter lexists-Check vor Fallback
+            if os.path.lexists(target):
+                raise FileExistsError(errno.EEXIST, "Target already exists", str(target)) from exc
+            os.rename(source, target)
+            return
+        raise
+    else:
+        try:
+            os.unlink(source)
+        except Exception:
+            # Falls unlink fehlschlaegt, Link zurueckrollen damit kein Duplikat bleibt
+            try:
+                os.unlink(target)
+            except OSError:
+                pass
+            raise
 
 
 def is_file_locked(path: Path) -> tuple[bool, list[str]]:
@@ -244,7 +277,9 @@ def is_file_locked(path: Path) -> tuple[bool, list[str]]:
 
 
 def try_rename_pdf(source: Path, target: Path) -> RenameResult:
-    """Versucht eine PDF-Datei sicher umzubenennen, ohne bestehende Dateien zu überschreiben."""
+    """Versucht eine PDF-Datei sicher umzubenennen, ohne bestehende Dateien zu überschreiben
+    und ohne den Ursprungsordner zu verlassen.
+    """
     source = Path(source)
     target = Path(target)
 
@@ -254,6 +289,41 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
             source=source,
             target=target,
             message="Quelldatei wurde nicht gefunden (evtl. verschoben oder gelöscht).",
+        )
+
+    if not source.is_file():
+        return RenameResult(
+            outcome="error",
+            source=source,
+            target=target,
+            message="Quelle ist keine reguläre Datei.",
+        )
+
+    # Schutz vor Path-Traversal, Verzeichniswechsel oder fehlerhafter Dateiendung
+    if (
+        not target.name
+        or target.name in (".", "..")
+        or "/" in target.name
+        or "\\" in target.name
+        or target.suffix.lower() != ".pdf"
+    ):
+        return RenameResult(
+            outcome="error",
+            source=source,
+            target=target,
+            message=f"Ungültiger Ziel-PDF-Dateiname: {target.name}",
+        )
+
+    try:
+        same_parent = source.parent.resolve() == target.parent.resolve()
+    except OSError:
+        same_parent = False
+    if not same_parent:
+        return RenameResult(
+            outcome="error",
+            source=source,
+            target=target,
+            message="Sicherheitsabbruch: Zielpfad liegt außerhalb des Quellordners.",
         )
 
     # Exakt identischer Name
@@ -272,7 +342,7 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
         and _is_same_path_case_insensitive(source, target)
         and source.name != target.name
     )
-    if not case_only and target.exists():
+    if not case_only and os.path.lexists(target):
         return RenameResult(
             outcome="collision",
             source=source,
@@ -296,6 +366,8 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
     try:
         if case_only:
             tmp = source.with_name(f".__rp_tmp_{uuid.uuid4().hex[:8]}_{source.name}")
+            while os.path.lexists(tmp):
+                tmp = source.with_name(f".__rp_tmp_{uuid.uuid4().hex[:8]}_{source.name}")
             os.rename(source, tmp)
             try:
                 os.rename(tmp, target)
@@ -306,13 +378,20 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
                     pass
                 raise
         else:
-            os.rename(source, target)
+            _atomic_rename_no_overwrite(source, target)
 
         return RenameResult(
             outcome="renamed",
             source=source,
             target=target,
             message="Erfolgreich umbenannt.",
+        )
+    except FileExistsError:
+        return RenameResult(
+            outcome="collision",
+            source=source,
+            target=target,
+            message=f"Zieldatei existiert bereits: {target.name}",
         )
     except PermissionError:
         procs = get_locking_processes(source)
