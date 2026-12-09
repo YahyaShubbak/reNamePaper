@@ -6,6 +6,7 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
@@ -82,10 +83,40 @@ class ConfigStore:
 
     def set_custom_journal(self, full_name: str, abbreviation: str) -> dict[str, str]:
         mapping = self.load_custom_journals()
-        if full_name.strip() and abbreviation.strip():
-            mapping[full_name.strip()] = abbreviation.strip()
+        full_clean = re.sub(r"\s+", " ", (full_name or "").strip())
+        abbr_clean = re.sub(r"\s+", " ", (abbreviation or "").strip())
+        if full_clean and abbr_clean:
+            # Existierenden Key gleicher Schreibweise (case-insensitive) aktualisieren statt duplizieren
+            norm_target = full_clean.lower().replace("&amp;", "&")
+            existing_key = next(
+                (k for k in mapping if re.sub(r"\s+", " ", k.strip().lower()).replace("&amp;", "&") == norm_target),
+                None,
+            )
+            if existing_key is not None and existing_key != full_clean:
+                mapping.pop(existing_key, None)
+            mapping[full_clean] = abbr_clean
             self.save_custom_journals(mapping)
         return mapping
+
+    def add_journal_if_missing(
+        self,
+        full_name: str,
+        abbreviation: str,
+        existing: dict[str, str] | None = None,
+    ) -> tuple[dict[str, str], bool]:
+        """Nimmt ein neu erkanntes Journal automatisch in die Liste auf, ohne Nutzer-Einträge zu überschreiben."""
+        mapping = dict(existing) if existing is not None else self.load_custom_journals()
+        full_clean = re.sub(r"\s+", " ", (full_name or "").strip())
+        abbr_clean = re.sub(r"\s+", " ", (abbreviation or "").strip())
+        if len(full_clean) < 2 or not abbr_clean:
+            return mapping, False
+        norm_target = full_clean.lower().replace("&amp;", "&")
+        for k in mapping:
+            if re.sub(r"\s+", " ", k.strip().lower()).replace("&amp;", "&") == norm_target:
+                return mapping, False
+        mapping[full_clean] = abbr_clean
+        self.save_custom_journals(mapping)
+        return mapping, True
 
     def load_pending_renames(self) -> list[dict[str, str]]:
         raw = _load_json(self.pending_path, [])

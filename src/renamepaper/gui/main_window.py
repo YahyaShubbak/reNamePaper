@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..config import ConfigStore
 from ..file_lock import suggest_unique_target, try_rename_pdf
-from ..formatter import build_filename
+from ..formatter import build_filename, format_pattern_summary
 from ..i18n import format_missing_warning, localize_source, make_flag_icon, norm_lang, status_label, tr
 from ..journals import abbreviate_journal
 from ..local_llm import MODEL_DISPLAY_NAME, MODEL_SHORT_NAME, LocalTitleLLM, is_llama_cpp_available, is_model_ready
@@ -387,7 +387,7 @@ class MainWindow(QMainWindow):
     def _apply_language(self) -> None:
         lang = self.lang
         self.setWindowTitle(self._t("window_title"))
-        self.fmt_lbl.setText(self._t("format_subtitle"))
+        self.fmt_lbl.setText(format_pattern_summary(self.settings, lang))
 
         self.lang_btn.setIcon(make_flag_icon(lang))
         self.lang_btn.setToolTip(self._t("lang_btn_tip"))
@@ -516,6 +516,15 @@ class MainWindow(QMainWindow):
         row, item = self._find_item(item_id)
         if item is None or row is None:
             return
+        if metadata.doc_type == DocumentType.PAPER:
+            j_full = (metadata.journal_full or metadata.journal).strip()
+            j_abbr = metadata.journal.strip()
+            if j_full and j_abbr:
+                updated_map, added = self.config_store.add_journal_if_missing(
+                    j_full, j_abbr, existing=self.custom_journals
+                )
+                if added:
+                    self.custom_journals = updated_map
         item.metadata = metadata
         item.target_filename = target_filename or item.current_path.name
         self._recompute_item_status(item)
@@ -535,7 +544,7 @@ class MainWindow(QMainWindow):
     def _recompute_item_status(self, item: PaperItem) -> None:
         if item.status in (RenameStatus.RENAMED, RenameStatus.LOCKED_PENDING):
             return
-        item.metadata.rebuild_warnings()
+        item.metadata.rebuild_warnings(settings=self.settings)
         if not item.target_filename:
             item.status = RenameStatus.WARNING
             item.status_message = self._t("no_meta_msg")
@@ -1122,6 +1131,12 @@ class MainWindow(QMainWindow):
         self.show()
 
     def _open_settings(self) -> None:
+        old_title_cfg = (
+            self.settings.max_title_length,
+            self.settings.local_llm_enabled,
+            self.settings.local_llm_use_abstract,
+            self.settings.local_llm_model_path,
+        )
         dlg = SettingsDialog(self.settings, self.custom_journals, parent=self)
         if dlg.exec() == SettingsDialog.DialogCode.Accepted:
             self.settings, self.custom_journals = dlg.get_results()
@@ -1130,8 +1145,15 @@ class MainWindow(QMainWindow):
             self.online_cb.blockSignals(True)
             self.online_cb.setChecked(self.settings.online_doi_lookup)
             self.online_cb.blockSignals(False)
+            self.fmt_lbl.setText(format_pattern_summary(self.settings, self.lang))
             self._update_llm_badge()
-            self._reformat_pending_items()
+            new_title_cfg = (
+                self.settings.max_title_length,
+                self.settings.local_llm_enabled,
+                self.settings.local_llm_use_abstract,
+                self.settings.local_llm_model_path,
+            )
+            self._reformat_pending_items(resummarize_titles=(old_title_cfg != new_title_cfg))
 
     def _update_llm_badge(self) -> None:
         if not self.settings.local_llm_enabled:
@@ -1167,17 +1189,22 @@ class MainWindow(QMainWindow):
                 "QPushButton:hover { background: #f1f5f9; }"
             )
 
-    def _reformat_pending_items(self) -> None:
+    def _reformat_pending_items(self, *, resummarize_titles: bool = True) -> None:
         """Aktualisiert Vorschau-Dateinamen aller noch nicht umbenannten Einträge nach Einstellungsänderung."""
         for row, item in enumerate(self.items):
             if item.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.UNCHANGED):
-                if item.metadata.journal_full and not item.metadata.custom_filename:
+                if (
+                    item.metadata.doc_type == DocumentType.PAPER
+                    and (item.metadata.journal_full or item.metadata.journal)
+                    and not item.metadata.custom_filename
+                ):
+                    j_key = item.metadata.journal_full or item.metadata.journal
                     item.metadata.journal = abbreviate_journal(
-                        item.metadata.journal_full,
-                        short_hint=item.metadata.journal,
+                        j_key,
+                        short_hint="" if item.metadata.journal_full else item.metadata.journal,
                         custom_overrides=self.custom_journals,
                     )
-                if item.metadata.full_title and not item.metadata.custom_filename:
+                if resummarize_titles and item.metadata.full_title and not item.metadata.custom_filename:
                     short, was_short, method = summarize_title_detailed(
                         item.metadata.full_title,
                         max_length=self.settings.max_title_length,

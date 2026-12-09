@@ -1202,5 +1202,5 @@ def extract_paper_metadata(
         title_was_shortened=was_shortened,
         title_summarized_by=summarized_by,
     )
-    meta.rebuild_warnings()
+    meta.rebuild_warnings(settings=settings)
     return meta

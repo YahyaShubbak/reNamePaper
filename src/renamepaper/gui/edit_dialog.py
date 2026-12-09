@@ -327,7 +327,7 @@ class EditPaperDialog(QDialog):
             m.custom_filename = self.preview_edit.text().strip()
         else:
             m.custom_filename = ""
-        m.rebuild_warnings()
+        m.rebuild_warnings(settings=self.settings)
 
     def _highlight_missing(self) -> None:
         field_widgets = {

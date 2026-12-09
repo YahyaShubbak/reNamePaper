@@ -138,18 +138,20 @@ class PaperMetadata:
     warnings_ignored: bool = False
     custom_filename: str = ""
 
-    def compute_missing_fields(self) -> list[str]:
+    def compute_missing_fields(self, settings: AppSettings | None = None) -> list[str]:
         fields = BOOK_CORE_FIELDS if self.doc_type == DocumentType.BOOK else PAPER_CORE_FIELDS
         missing: list[str] = []
         for key in fields:
+            if settings is not None and not settings.is_field_enabled(key, self.doc_type):
+                continue
             val = getattr(self, key, "")
             if not str(val).strip():
                 missing.append(key)
         self.missing_fields = missing
         return missing
 
-    def rebuild_warnings(self) -> list[str]:
-        missing = self.compute_missing_fields()
+    def rebuild_warnings(self, settings: AppSettings | None = None) -> list[str]:
+        missing = self.compute_missing_fields(settings=settings)
         msgs: list[str] = []
         if missing:
             labels = [
@@ -194,6 +196,17 @@ class AppSettings:
     online_doi_lookup: bool = True
     max_title_length: int = 70
     use_underscores: bool = False
+    field_separator: str = "-"
+    field_order: str = "year_first"  # "year_first" | "author_first" | "title_before_journal"
+    pages_format: str = "full"  # "full" (16525-16528) | "first" (16525)
+    journal_strip_dots: bool = False
+    edition_format: str = "Auf."  # "Auf." | "Aufl." | "Ed." | "omit"
+    include_year: bool = True
+    include_author: bool = True
+    include_journal: bool = True
+    include_volume: bool = True
+    include_pages: bool = True
+    include_title: bool = True
     always_on_top: bool = False
     local_llm_enabled: bool = True
     local_llm_use_abstract: bool = True
@@ -202,3 +215,22 @@ class AppSettings:
     crossref_timeout: float = 8.0
     retry_interval_ms: int = 1500
     confirm_on_warnings: bool = True
+
+    def is_field_enabled(self, field_key: str, doc_type: DocumentType = DocumentType.PAPER) -> bool:
+        if field_key == "year":
+            return self.include_year
+        if field_key == "first_author":
+            return self.include_author
+        if field_key == "title":
+            return self.include_title
+        if doc_type == DocumentType.BOOK:
+            if field_key == "edition":
+                return self.edition_format != "omit"
+            return False
+        if field_key == "journal":
+            return self.include_journal
+        if field_key == "volume":
+            return self.include_volume
+        if field_key == "pages":
+            return self.include_pages
+        return True

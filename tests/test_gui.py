@@ -176,3 +176,105 @@ def test_language_flag_toggle_switches_gui_between_de_and_en(tmp_path: Path):
     assert win.lang == "de"
     assert win.clear_all_btn.text() == "Liste leeren"
     win.close()
+
+
+def test_auto_growing_journal_list_preserves_custom_overrides_and_skips_books(tmp_path: Path):
+    _ensure_qapp()
+    from renamepaper.models import DocumentType
+
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    store.save_custom_journals({"Journal of Magnetism and Magnetic Materials": "JMMM"})
+    win = MainWindow(config_store=store)
+
+    # 1. Paper mit neuem Journal -> wird automatisch in custom_journals aufgenommen
+    p1 = tmp_path / "new_journal.pdf"
+    p1.write_bytes(b"%PDF-1.4")
+    it1 = PaperItem(original_path=p1)
+    m1 = PaperMetadata(
+        doc_type=DocumentType.PAPER,
+        year="2021",
+        first_author="Ito",
+        journal="Langmuir",
+        journal_full="Langmuir",
+        volume="15",
+        pages="2788-2793",
+        title="Silver binding",
+        source="Crossref (DOI)",
+    )
+    win.items.append(it1)
+    win.table.insertRow(0)
+    win._on_analysis_finished(it1.id, m1, "2021-Ito-Langmuir-15-2788-2793-Silver binding.pdf")
+    assert "Langmuir" in win.custom_journals
+    assert store.load_custom_journals()["Langmuir"] == "Langmuir"
+
+    # 2. Paper mit bereits benutzerdefinierter Abkürzung -> Override bleibt unangetastet
+    p2 = tmp_path / "existing_journal.pdf"
+    p2.write_bytes(b"%PDF-1.4")
+    it2 = PaperItem(original_path=p2)
+    m2 = PaperMetadata(
+        doc_type=DocumentType.PAPER,
+        year="2015",
+        first_author="Ahrend",
+        journal="J. Magn. Magn. Mater.",
+        journal_full="Journal of Magnetism and Magnetic Materials",
+        volume="381",
+        pages="292-296",
+        title="Stray fields",
+        source="Crossref (DOI)",
+    )
+    win.items.append(it2)
+    win.table.insertRow(1)
+    win._on_analysis_finished(it2.id, m2, "2015-Ahrend-JMMM-381-292-296-Stray fields.pdf")
+    assert store.load_custom_journals()["Journal of Magnetism and Magnetic Materials"] == "JMMM"
+
+    # 3. Buch -> wird NICHT in die Journal-Liste eingetragen
+    p3 = tmp_path / "book.pdf"
+    p3.write_bytes(b"%PDF-1.4")
+    it3 = PaperItem(original_path=p3)
+    m3 = PaperMetadata(
+        doc_type=DocumentType.BOOK,
+        year="2003",
+        first_author="Bergmann-Schaefer",
+        journal="Ignored",
+        journal_full="Ignored Publisher",
+        title="Experimentalphysik 4",
+        source="Qwen3.5-2B (Lokal)",
+    )
+    win.items.append(it3)
+    win.table.insertRow(2)
+    win._on_analysis_finished(it3.id, m3, "2003-Bergmann-Schaefer-Experimentalphysik 4.pdf")
+    assert "Ignored Publisher" not in store.load_custom_journals()
+    win.close()
+
+
+def test_settings_dialog_formatting_personalizations_and_journal_filter():
+    _ensure_qapp()
+    settings = AppSettings()
+    journals = {
+        "Journal of Applied Physics": "J. Appl. Phys.",
+        "Langmuir": "Langmuir",
+        "Physical Review Letters": "Phys. Rev. Lett.",
+    }
+    dlg = SettingsDialog(settings, journals)
+
+    # Live-Vorschau reagiert sofort auf Startseite-only & Punkte entfernen
+    assert "16525-16528" in dlg.preview_paper_lbl.text()
+    idx_first = dlg.pages_format_combo.findData("first")
+    dlg.pages_format_combo.setCurrentIndex(idx_first)
+    assert "16525-16528" not in dlg.preview_paper_lbl.text()
+    assert "-16525-" in dlg.preview_paper_lbl.text()
+
+    dlg.strip_dots_cb.setChecked(True)
+    assert "J Appl Phys" in dlg.preview_paper_lbl.text()
+
+    # Filter blendet nicht passende Zeilen aus, aber _on_save behält ALLE Einträge!
+    dlg.journal_filter_edit.setText("Langmuir")
+    visible_rows = sum(not dlg.journal_table.isRowHidden(r) for r in range(dlg.journal_table.rowCount()))
+    assert visible_rows == 1
+
+    dlg._on_save()
+    new_settings, new_journals = dlg.get_results()
+    assert new_settings.pages_format == "first"
+    assert new_settings.journal_strip_dots is True
+    assert len(new_journals) == 3
+    dlg.close()

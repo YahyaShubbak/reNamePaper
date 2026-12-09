@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from renamepaper.formatter import build_filename, sanitize_filename
-from renamepaper.models import AppSettings, PaperMetadata
+from renamepaper.formatter import build_filename, format_pages, format_pattern_summary, sanitize_filename
+from renamepaper.models import AppSettings, DocumentType, PaperMetadata
 
 
 def test_format_standard_elsevier_paper():
@@ -84,3 +84,69 @@ def test_custom_filename_override():
     meta = PaperMetadata(custom_filename="2020-Custom-Name")
     assert build_filename(meta, AppSettings()) == "2020-Custom-Name.pdf"
     assert sanitize_filename("CON") == "CON_paper.pdf"
+
+
+def test_pages_format_full_vs_first_page():
+    assert format_pages("16525-16528", "full") == "16525-16528"
+    assert format_pages("16525-16528", "first") == "16525"
+    assert format_pages("292–296", "first") == "292"
+    assert format_pages("S12 - S18", "first") == "S12"
+    assert format_pages("153504", "first") == "153504"
+
+    meta = PaperMetadata(
+        year="2021",
+        first_author="Ahrend",
+        journal="J. Appl. Phys.",
+        volume="129",
+        pages="16525-16528",
+        title="Stray fields",
+    )
+    assert build_filename(meta, AppSettings(pages_format="full")) == "2021-Ahrend-J. Appl. Phys.-129-16525-16528-Stray fields.pdf"
+    assert build_filename(meta, AppSettings(pages_format="first")) == "2021-Ahrend-J. Appl. Phys.-129-16525-Stray fields.pdf"
+
+
+def test_personalization_separator_order_dots_and_field_toggles():
+    meta = PaperMetadata(
+        year="2021",
+        first_author="Ahrend",
+        journal="J. Appl. Phys.",
+        volume="129",
+        pages="16525-16528",
+        title="Stray fields",
+    )
+    settings = AppSettings(
+        field_order="author_first",
+        field_separator="_",
+        pages_format="first",
+        journal_strip_dots=True,
+        include_volume=False,
+    )
+    assert build_filename(meta, settings) == "Ahrend_2021_J Appl Phys_16525_Stray fields.pdf"
+    # Deaktiviertes Feld (volume) löst keine Warnung aus
+    meta.volume = ""
+    meta.rebuild_warnings(settings=settings)
+    assert "volume" not in meta.missing_fields
+    assert not meta.warnings
+
+    # Reihenfolge Titel vor Journal + Leerzeichen-Bindestrich (ohne doppelten Punkt vor .pdf)
+    s2 = AppSettings(field_order="title_before_journal", field_separator=" - ", include_pages=False)
+    assert build_filename(meta, s2) == "2021 - Ahrend - Stray fields - J. Appl. Phys.pdf"
+    assert "Seite" not in format_pattern_summary(s2, "de")
+
+
+def test_book_edition_format_personalizations():
+    book = PaperMetadata(
+        doc_type=DocumentType.BOOK,
+        year="2003",
+        first_author="Bergmann-Schaefer",
+        title="Lehrbuch der Experimentalphysik 4",
+        edition="Auf.2",
+    )
+    assert build_filename(book, AppSettings(edition_format="Auf.")) == "2003-Bergmann-Schaefer-Lehrbuch der Experimentalphysik 4-Auf.2.pdf"
+    assert build_filename(book, AppSettings(edition_format="Aufl.")) == "2003-Bergmann-Schaefer-Lehrbuch der Experimentalphysik 4-Aufl.2.pdf"
+    assert build_filename(book, AppSettings(edition_format="Ed.")) == "2003-Bergmann-Schaefer-Lehrbuch der Experimentalphysik 4-Ed.2.pdf"
+    assert build_filename(book, AppSettings(edition_format="omit")) == "2003-Bergmann-Schaefer-Lehrbuch der Experimentalphysik 4.pdf"
+    assert (
+        build_filename(book, AppSettings(field_order="author_first", edition_format="Ed."))
+        == "Bergmann-Schaefer-2003-Lehrbuch der Experimentalphysik 4-Ed.2.pdf"
+    )

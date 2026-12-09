@@ -1,20 +1,23 @@
-"""Einstellungsdialog (Hybrid-Modus, Titellänge, lokales Qwen3.5-2B-Modell, Journal-Abkürzungen, DE/EN)."""
+"""Einstellungsdialog (Allgemein & KI, Formatierung/Personalisierung mit Live-Vorschau, Journal-Abkürzungen)."""
 
 from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -26,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..formatter import build_filename
 from ..i18n import norm_lang, tr
 from ..local_llm import (
     MODEL_DISPLAY_NAME,
@@ -39,8 +43,25 @@ from ..local_llm import (
     is_runtime_ready,
     resolve_model_path,
 )
-from ..models import AppSettings
+from ..models import AppSettings, DocumentType, PaperMetadata
 from .styles import get_app_stylesheet
+
+_SAMPLE_PAPER = PaperMetadata(
+    doc_type=DocumentType.PAPER,
+    year="2021",
+    first_author="Ahrend",
+    journal="J. Appl. Phys.",
+    volume="129",
+    pages="16525-16528",
+    title="Stray fields above in-plane domains",
+)
+_SAMPLE_BOOK = PaperMetadata(
+    doc_type=DocumentType.BOOK,
+    year="2003",
+    first_author="Bergmann-Schaefer",
+    title="Lehrbuch der Experimentalphysik 4",
+    edition="Auf.2",
+)
 
 
 class _ModelDownloadThread(QThread):
@@ -112,12 +133,14 @@ class SettingsDialog(QDialog):
         self._download_thread: _ModelDownloadThread | None = None
 
         self.setWindowTitle(self._t("settings_title"))
-        self.setMinimumSize(620, 520)
+        self.setMinimumSize(650, 540)
         self.setModal(True)
         self.setStyleSheet(get_app_stylesheet())
 
         self._build_ui()
         self._load_values()
+        self._connect_format_preview_signals()
+        self._update_format_preview()
 
     def _t(self, key: str, **kwargs) -> str:
         return tr(self.lang, key, **kwargs)
@@ -127,7 +150,7 @@ class SettingsDialog(QDialog):
         root.setContentsMargins(16, 14, 16, 14)
         root.setSpacing(12)
 
-        tabs = QTabWidget()
+        self.tabs = QTabWidget()
 
         # --- Tab 1: Allgemein & Lokales KI-Modell ---
         general_tab = QWidget()
@@ -136,34 +159,21 @@ class SettingsDialog(QDialog):
 
         extraction_group = QGroupBox(self._t("grp_extraction"))
         ex_layout = QVBoxLayout(extraction_group)
+        ex_layout.setSpacing(6)
         self.online_cb = QCheckBox(self._t("set_online_cb"))
         online_hint = QLabel(self._t("set_online_hint"))
         online_hint.setWordWrap(True)
-        online_hint.setStyleSheet("color: #64748b; font-size: 11px; margin-left: 20px;")
+        online_hint.setStyleSheet("color: #64748b; font-size: 11px; margin-left: 22px;")
+        self.confirm_warn_cb = QCheckBox(self._t("set_confirm_warn"))
         ex_layout.addWidget(self.online_cb)
         ex_layout.addWidget(online_hint)
+        ex_layout.addSpacing(4)
+        ex_layout.addWidget(self.confirm_warn_cb)
         g_layout.addWidget(extraction_group)
-
-        format_group = QGroupBox(self._t("grp_formatting"))
-        f_form = QFormLayout(format_group)
-        f_form.setSpacing(8)
-
-        self.max_title_spin = QSpinBox()
-        self.max_title_spin.setRange(30, 160)
-        self.max_title_spin.setMaximumWidth(140)
-        self.max_title_spin.setSuffix(self._t("set_chars_suffix"))
-        f_form.addRow(self._t("set_max_title"), self.max_title_spin)
-
-        self.underscores_cb = QCheckBox(self._t("set_underscores"))
-        f_form.addRow("", self.underscores_cb)
-
-        self.confirm_warn_cb = QCheckBox(self._t("set_confirm_warn"))
-        f_form.addRow("", self.confirm_warn_cb)
-        g_layout.addWidget(format_group)
 
         llm_group = QGroupBox(self._t("grp_llm", model=MODEL_DISPLAY_NAME))
         llm_layout = QVBoxLayout(llm_group)
-        llm_layout.setSpacing(6)
+        llm_layout.setSpacing(7)
 
         self.llm_enabled_cb = QCheckBox(self._t("set_llm_enable", model=MODEL_SHORT_NAME))
         self.llm_abstract_cb = QCheckBox(self._t("set_llm_abstract"))
@@ -202,9 +212,130 @@ class SettingsDialog(QDialog):
 
         g_layout.addWidget(llm_group)
         g_layout.addStretch(1)
-        tabs.addTab(general_tab, self._t("tab_general"))
+        self.tabs.addTab(general_tab, self._t("tab_general"))
 
-        # --- Tab 2: Eigene Journal-Abkürzungen ---
+        # --- Tab 2: Formatierung / Personalisierung ---
+        fmt_tab = QWidget()
+        fmt_layout = QVBoxLayout(fmt_tab)
+        fmt_layout.setSpacing(10)
+
+        struct_group = QGroupBox(self._t("grp_structure"))
+        s_form = QFormLayout(struct_group)
+        s_form.setSpacing(8)
+        s_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.field_order_combo = QComboBox()
+        self.field_order_combo.addItem(self._t("ord_year_first"), "year_first")
+        self.field_order_combo.addItem(self._t("ord_author_first"), "author_first")
+        self.field_order_combo.addItem(self._t("ord_title_before_journal"), "title_before_journal")
+        s_form.addRow(self._t("set_field_order"), self.field_order_combo)
+
+        fields_row_widget = QWidget()
+        fields_row = QHBoxLayout(fields_row_widget)
+        fields_row.setContentsMargins(0, 2, 0, 2)
+        fields_row.setSpacing(12)
+        self.inc_year_cb = QCheckBox(self._t("fld_year"))
+        self.inc_author_cb = QCheckBox(self._t("fld_author"))
+        self.inc_journal_cb = QCheckBox(self._t("fld_journal"))
+        self.inc_volume_cb = QCheckBox(self._t("fld_volume"))
+        self.inc_pages_cb = QCheckBox(self._t("fld_pages"))
+        self.inc_title_cb = QCheckBox(self._t("fld_title"))
+        for cb in (
+            self.inc_year_cb,
+            self.inc_author_cb,
+            self.inc_journal_cb,
+            self.inc_volume_cb,
+            self.inc_pages_cb,
+            self.inc_title_cb,
+        ):
+            fields_row.addWidget(cb)
+        fields_row.addStretch(1)
+        s_form.addRow(self._t("set_paper_fields"), fields_row_widget)
+
+        self.separator_combo = QComboBox()
+        self.separator_combo.addItem(self._t("sep_dash"), "-")
+        self.separator_combo.addItem(self._t("sep_underscore"), "_")
+        self.separator_combo.addItem(self._t("sep_space"), " ")
+        self.separator_combo.addItem(self._t("sep_spaced_dash"), " - ")
+        self.separator_combo.setMaximumWidth(260)
+        s_form.addRow(self._t("set_separator"), self.separator_combo)
+        fmt_layout.addWidget(struct_group)
+
+        details_group = QGroupBox(self._t("grp_details"))
+        d_form = QFormLayout(details_group)
+        d_form.setSpacing(8)
+        d_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.pages_format_combo = QComboBox()
+        self.pages_format_combo.addItem(self._t("pages_full"), "full")
+        self.pages_format_combo.addItem(self._t("pages_first"), "first")
+        self.pages_format_combo.setMaximumWidth(280)
+        d_form.addRow(self._t("set_pages_format"), self.pages_format_combo)
+
+        self.max_title_spin = QSpinBox()
+        self.max_title_spin.setRange(30, 160)
+        self.max_title_spin.setMaximumWidth(140)
+        self.max_title_spin.setSuffix(self._t("set_chars_suffix"))
+        d_form.addRow(self._t("set_max_title"), self.max_title_spin)
+
+        self.edition_format_combo = QComboBox()
+        self.edition_format_combo.addItem(self._t("ed_auf"), "Auf.")
+        self.edition_format_combo.addItem(self._t("ed_aufl"), "Aufl.")
+        self.edition_format_combo.addItem(self._t("ed_ed"), "Ed.")
+        self.edition_format_combo.addItem(self._t("ed_omit"), "omit")
+        self.edition_format_combo.setMaximumWidth(200)
+        d_form.addRow(self._t("set_edition_format"), self.edition_format_combo)
+
+        self.underscores_cb = QCheckBox(self._t("set_underscores"))
+        d_form.addRow("", self.underscores_cb)
+
+        self.strip_dots_cb = QCheckBox(self._t("set_strip_dots"))
+        d_form.addRow("", self.strip_dots_cb)
+        fmt_layout.addWidget(details_group)
+
+        preview_group = QGroupBox(self._t("grp_preview"))
+        p_layout = QVBoxLayout(preview_group)
+        p_layout.setSpacing(6)
+
+        preview_box = QFrame()
+        preview_box.setObjectName("previewBox")
+        preview_box.setStyleSheet(
+            "QFrame#previewBox { background-color: #f8fafc; border: 1px solid #d5dbe3; border-radius: 4px; }"
+        )
+        pb_form = QFormLayout(preview_box)
+        pb_form.setContentsMargins(10, 8, 10, 8)
+        pb_form.setSpacing(4)
+
+        self.preview_paper_lbl = QLabel()
+        self.preview_paper_lbl.setWordWrap(True)
+        self.preview_paper_lbl.setStyleSheet("font-weight: 600; color: #0f172a; font-size: 12px;")
+        self.preview_paper_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+        self.preview_book_lbl = QLabel()
+        self.preview_book_lbl.setWordWrap(True)
+        self.preview_book_lbl.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
+        self.preview_book_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+        p_lbl = QLabel(self._t("prev_paper"))
+        p_lbl.setStyleSheet("color: #64748b; font-size: 12px;")
+        b_lbl = QLabel(self._t("prev_book"))
+        b_lbl.setStyleSheet("color: #64748b; font-size: 12px;")
+        pb_form.addRow(p_lbl, self.preview_paper_lbl)
+        pb_form.addRow(b_lbl, self.preview_book_lbl)
+        p_layout.addWidget(preview_box)
+
+        reset_row = QHBoxLayout()
+        reset_row.addStretch(1)
+        self.reset_format_btn = QPushButton(self._t("btn_reset_format"))
+        self.reset_format_btn.clicked.connect(self._on_reset_formatting)
+        reset_row.addWidget(self.reset_format_btn)
+        p_layout.addLayout(reset_row)
+
+        fmt_layout.addWidget(preview_group)
+        fmt_layout.addStretch(1)
+        self.tabs.addTab(fmt_tab, self._t("tab_formatting"))
+
+        # --- Tab 3: Journal-Abkürzungen (wächst automatisch mit geladenen Papern) ---
         journals_tab = QWidget()
         j_layout = QVBoxLayout(journals_tab)
         j_layout.setSpacing(8)
@@ -214,10 +345,21 @@ class SettingsDialog(QDialog):
         j_hint.setStyleSheet("color: #475569; font-size: 12px;")
         j_layout.addWidget(j_hint)
 
+        filter_row = QHBoxLayout()
+        self.journal_filter_edit = QLineEdit()
+        self.journal_filter_edit.setPlaceholderText(self._t("set_journals_filter_ph"))
+        self.journal_filter_edit.setClearButtonEnabled(True)
+        self.journal_count_lbl = QLabel()
+        self.journal_count_lbl.setStyleSheet("color: #64748b; font-size: 12px;")
+        filter_row.addWidget(self.journal_filter_edit, 1)
+        filter_row.addWidget(self.journal_count_lbl)
+        j_layout.addLayout(filter_row)
+
         self.journal_table = QTableWidget(0, 2)
         self.journal_table.setHorizontalHeaderLabels(
             [self._t("set_journals_col1"), self._t("set_journals_col2")]
         )
+        self.journal_table.setAlternatingRowColors(True)
         self.journal_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.journal_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.journal_table.verticalHeader().setVisible(False)
@@ -231,12 +373,14 @@ class SettingsDialog(QDialog):
         j_btns.addStretch(1)
         j_layout.addLayout(j_btns)
 
+        self.journal_filter_edit.textChanged.connect(self._on_filter_journals)
         add_j_btn.clicked.connect(self._on_add_journal_row)
         rem_j_btn.clicked.connect(self._on_remove_journal_rows)
 
-        tabs.addTab(journals_tab, self._t("tab_journals"))
-        root.addWidget(tabs, 1)
+        self.tabs.addTab(journals_tab, self._t("tab_journals"))
+        root.addWidget(self.tabs, 1)
 
+        # --- Dialog-Buttons unten ---
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         cancel_btn = QPushButton(self._t("btn_cancel"))
@@ -255,16 +399,35 @@ class SettingsDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
         self.save_btn.clicked.connect(self._on_save)
 
+    @staticmethod
+    def _set_combo_by_data(combo: QComboBox, value: str) -> None:
+        idx = combo.findData(value)
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+
     def _load_values(self) -> None:
-        self.online_cb.setChecked(self.settings.online_doi_lookup)
-        self.max_title_spin.setValue(self.settings.max_title_length)
-        self.underscores_cb.setChecked(self.settings.use_underscores)
-        self.confirm_warn_cb.setChecked(self.settings.confirm_on_warnings)
-        self.llm_enabled_cb.setChecked(self.settings.local_llm_enabled)
-        self.llm_abstract_cb.setChecked(self.settings.local_llm_use_abstract)
-        self.llm_extract_cb.setChecked(self.settings.local_llm_extract_metadata)
-        self._sync_llm_controls(self.settings.local_llm_enabled)
+        s = self.settings
+        self.online_cb.setChecked(s.online_doi_lookup)
+        self.confirm_warn_cb.setChecked(s.confirm_on_warnings)
+        self.llm_enabled_cb.setChecked(s.local_llm_enabled)
+        self.llm_abstract_cb.setChecked(s.local_llm_use_abstract)
+        self.llm_extract_cb.setChecked(s.local_llm_extract_metadata)
+        self._sync_llm_controls(s.local_llm_enabled)
         self._refresh_model_status()
+
+        self._set_combo_by_data(self.field_order_combo, s.field_order)
+        self._set_combo_by_data(self.separator_combo, s.field_separator)
+        self._set_combo_by_data(self.pages_format_combo, s.pages_format)
+        self._set_combo_by_data(self.edition_format_combo, s.edition_format)
+        self.max_title_spin.setValue(s.max_title_length)
+        self.underscores_cb.setChecked(s.use_underscores)
+        self.strip_dots_cb.setChecked(s.journal_strip_dots)
+        self.inc_year_cb.setChecked(s.include_year)
+        self.inc_author_cb.setChecked(s.include_author)
+        self.inc_journal_cb.setChecked(s.include_journal)
+        self.inc_volume_cb.setChecked(s.include_volume)
+        self.inc_pages_cb.setChecked(s.include_pages)
+        self.inc_title_cb.setChecked(s.include_title)
+        self._sync_format_controls()
 
         self.journal_table.setRowCount(0)
         for full_name, abbr in sorted(self.custom_journals.items(), key=lambda kv: kv[0].lower()):
@@ -272,6 +435,79 @@ class SettingsDialog(QDialog):
             self.journal_table.insertRow(row)
             self.journal_table.setItem(row, 0, QTableWidgetItem(full_name))
             self.journal_table.setItem(row, 1, QTableWidgetItem(abbr))
+        self._update_journal_count()
+
+    def _connect_format_preview_signals(self) -> None:
+        for combo in (
+            self.field_order_combo,
+            self.separator_combo,
+            self.pages_format_combo,
+            self.edition_format_combo,
+        ):
+            combo.currentIndexChanged.connect(self._update_format_preview)
+        self.max_title_spin.valueChanged.connect(self._update_format_preview)
+        for cb in (
+            self.inc_year_cb,
+            self.inc_author_cb,
+            self.inc_journal_cb,
+            self.inc_volume_cb,
+            self.inc_pages_cb,
+            self.inc_title_cb,
+            self.underscores_cb,
+            self.strip_dots_cb,
+        ):
+            cb.toggled.connect(self._on_format_checkbox_toggled)
+
+    def _on_format_checkbox_toggled(self) -> None:
+        self._sync_format_controls()
+        self._update_format_preview()
+
+    def _sync_format_controls(self) -> None:
+        self.pages_format_combo.setEnabled(self.inc_pages_cb.isChecked())
+        self.strip_dots_cb.setEnabled(self.inc_journal_cb.isChecked())
+        self.max_title_spin.setEnabled(self.inc_title_cb.isChecked())
+
+    def _build_draft_settings(self) -> AppSettings:
+        draft = deepcopy(self.settings)
+        draft.field_order = self.field_order_combo.currentData() or "year_first"
+        draft.field_separator = self.separator_combo.currentData() or "-"
+        draft.pages_format = self.pages_format_combo.currentData() or "full"
+        draft.edition_format = self.edition_format_combo.currentData() or "Auf."
+        draft.max_title_length = int(self.max_title_spin.value())
+        draft.use_underscores = self.underscores_cb.isChecked()
+        draft.journal_strip_dots = self.strip_dots_cb.isChecked()
+        draft.include_year = self.inc_year_cb.isChecked()
+        draft.include_author = self.inc_author_cb.isChecked()
+        draft.include_journal = self.inc_journal_cb.isChecked()
+        draft.include_volume = self.inc_volume_cb.isChecked()
+        draft.include_pages = self.inc_pages_cb.isChecked()
+        draft.include_title = self.inc_title_cb.isChecked()
+        return draft
+
+    def _update_format_preview(self) -> None:
+        draft = self._build_draft_settings()
+        paper_prev = build_filename(_SAMPLE_PAPER, draft) or "—"
+        book_prev = build_filename(_SAMPLE_BOOK, draft) or "—"
+        self.preview_paper_lbl.setText(paper_prev)
+        self.preview_book_lbl.setText(book_prev)
+
+    def _on_reset_formatting(self) -> None:
+        defaults = AppSettings()
+        self._set_combo_by_data(self.field_order_combo, defaults.field_order)
+        self._set_combo_by_data(self.separator_combo, defaults.field_separator)
+        self._set_combo_by_data(self.pages_format_combo, defaults.pages_format)
+        self._set_combo_by_data(self.edition_format_combo, defaults.edition_format)
+        self.max_title_spin.setValue(defaults.max_title_length)
+        self.underscores_cb.setChecked(defaults.use_underscores)
+        self.strip_dots_cb.setChecked(defaults.journal_strip_dots)
+        self.inc_year_cb.setChecked(defaults.include_year)
+        self.inc_author_cb.setChecked(defaults.include_author)
+        self.inc_journal_cb.setChecked(defaults.include_journal)
+        self.inc_volume_cb.setChecked(defaults.include_volume)
+        self.inc_pages_cb.setChecked(defaults.include_pages)
+        self.inc_title_cb.setChecked(defaults.include_title)
+        self._sync_format_controls()
+        self._update_format_preview()
 
     def _sync_llm_controls(self, enabled: bool) -> None:
         self.llm_abstract_cb.setEnabled(enabled)
@@ -386,26 +622,52 @@ class SettingsDialog(QDialog):
                 QMessageBox.warning(self, self._t("set_del_err_title"), str(exc))
             self._refresh_model_status()
 
+    def _on_filter_journals(self, text: str) -> None:
+        needle = text.strip().lower()
+        visible = 0
+        for row in range(self.journal_table.rowCount()):
+            k_item = self.journal_table.item(row, 0)
+            v_item = self.journal_table.item(row, 1)
+            k = (k_item.text() if k_item else "").lower()
+            v = (v_item.text() if v_item else "").lower()
+            hide = bool(needle) and (needle not in k and needle not in v)
+            self.journal_table.setRowHidden(row, hide)
+            if not hide:
+                visible += 1
+        self._update_journal_count(visible if needle else None)
+
+    def _update_journal_count(self, visible: int | None = None) -> None:
+        total = self.journal_table.rowCount()
+        if visible is not None and visible != total:
+            self.journal_count_lbl.setText(f"{visible} / {self._t('set_journals_count', n=total)}")
+        else:
+            self.journal_count_lbl.setText(self._t("set_journals_count", n=total))
+
     def _on_add_journal_row(self) -> None:
+        if self.journal_filter_edit.text():
+            self.journal_filter_edit.clear()
         row = self.journal_table.rowCount()
         self.journal_table.insertRow(row)
         self.journal_table.setItem(row, 0, QTableWidgetItem(""))
         self.journal_table.setItem(row, 1, QTableWidgetItem(""))
+        self.journal_table.scrollToBottom()
         self.journal_table.editItem(self.journal_table.item(row, 0))
+        self._update_journal_count()
 
     def _on_remove_journal_rows(self) -> None:
         rows = sorted({idx.row() for idx in self.journal_table.selectedIndexes()}, reverse=True)
         for r in rows:
             self.journal_table.removeRow(r)
+        self._update_journal_count()
 
     def _on_save(self) -> None:
-        self.settings.online_doi_lookup = self.online_cb.isChecked()
-        self.settings.max_title_length = int(self.max_title_spin.value())
-        self.settings.use_underscores = self.underscores_cb.isChecked()
-        self.settings.confirm_on_warnings = self.confirm_warn_cb.isChecked()
-        self.settings.local_llm_enabled = self.llm_enabled_cb.isChecked()
-        self.settings.local_llm_use_abstract = self.llm_abstract_cb.isChecked()
-        self.settings.local_llm_extract_metadata = self.llm_extract_cb.isChecked()
+        updated = self._build_draft_settings()
+        updated.online_doi_lookup = self.online_cb.isChecked()
+        updated.confirm_on_warnings = self.confirm_warn_cb.isChecked()
+        updated.local_llm_enabled = self.llm_enabled_cb.isChecked()
+        updated.local_llm_use_abstract = self.llm_abstract_cb.isChecked()
+        updated.local_llm_extract_metadata = self.llm_extract_cb.isChecked()
+        self.settings = updated
 
         if not self.settings.local_llm_enabled:
             LocalTitleLLM.unload()

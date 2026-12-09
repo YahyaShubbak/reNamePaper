@@ -76,19 +76,106 @@ def sanitize_filename(filename: str) -> str:
     return f"{stem}.pdf"
 
 
+_PAGE_RANGE_RE = re.compile(r"^([A-Za-z]?\d+[A-Za-z]?)\s*-\s*[A-Za-z]?\d+[A-Za-z]?$")
+
+
+def format_pages(raw_pages: str, pages_format: str = "full") -> str:
+    """Formatiert Seitenzahlen als vollen Bereich ('16525-16528') oder nur Startseite ('16525')."""
+    cleaned = sanitize_segment(raw_pages, use_underscores=False, is_pages=True)
+    if not cleaned:
+        return ""
+    if pages_format == "first":
+        m = _PAGE_RANGE_RE.match(cleaned)
+        if m:
+            return m.group(1)
+    return cleaned
+
+
+def format_journal(raw_journal: str, *, strip_dots: bool = False, use_underscores: bool = False) -> str:
+    """Bereinigt die Journal-Abkürzung und entfernt auf Wunsch Punkte (z. B. 'J. Appl. Phys.' → 'J Appl Phys')."""
+    if not raw_journal:
+        return ""
+    text = raw_journal
+    if strip_dots:
+        text = re.sub(r"\.(?=[A-Za-zÀ-ÿ]{2,})", " ", text)
+        text = text.replace(".", "")
+    return sanitize_segment(text, use_underscores=use_underscores)
+
+
+def format_edition(raw_edition: str, edition_format: str = "Auf.") -> str:
+    """Formatiert Buch-Auflagen gemäß Nutzerpräferenz ('Auf.2', 'Aufl.2', 'Ed.2' oder 'omit')."""
+    if edition_format == "omit" or not raw_edition or not raw_edition.strip():
+        return ""
+    raw = raw_edition.strip()
+    norm = normalize_edition(raw, include_first=True)
+    if norm:
+        m = re.match(r"^Auf\.(\d+)$", norm)
+        if m:
+            prefix = edition_format if edition_format in ("Auf.", "Aufl.", "Ed.") else "Auf."
+            return f"{prefix}{m.group(1)}"
+        return sanitize_segment(norm, use_underscores=False)
+    return sanitize_segment(raw, use_underscores=False)
+
+
+def _resolve_separator(raw_sep: str | None) -> str:
+    if raw_sep in ("-", "_", " ", " - "):
+        return raw_sep
+    if raw_sep:
+        cleaned = _INVALID_CHARS_RE.sub("", raw_sep)
+        if cleaned:
+            return cleaned
+    return "-"
+
+
+def format_pattern_summary(settings: AppSettings, lang: str = "de") -> str:
+    """Erzeugt eine kompakte Beschreibung des aktuell konfigurierten Dateinamen-Formats."""
+    is_en = (lang or "").lower().startswith("en")
+    sep = _resolve_separator(settings.field_separator)
+    labels = {
+        "year": "Year" if is_en else "Jahr",
+        "first_author": "Author" if is_en else "Autor",
+        "journal": "Journal",
+        "volume": "Vol",
+        "pages": ("Page" if settings.pages_format == "first" else "Pages")
+        if is_en
+        else ("Seite" if settings.pages_format == "first" else "Seiten"),
+        "title": "Title" if is_en else "Titel",
+        "edition": "Edition" if is_en else "Auflage",
+    }
+
+    if settings.field_order == "author_first":
+        paper_order = ("first_author", "year", "journal", "volume", "pages", "title")
+        book_order = ("first_author", "year", "title", "edition")
+    elif settings.field_order == "title_before_journal":
+        paper_order = ("year", "first_author", "title", "journal", "volume", "pages")
+        book_order = ("year", "first_author", "title", "edition")
+    else:
+        paper_order = ("year", "first_author", "journal", "volume", "pages", "title")
+        book_order = ("year", "first_author", "title", "edition")
+
+    paper_parts = [labels[k] for k in paper_order if settings.is_field_enabled(k, DocumentType.PAPER)]
+    book_parts = [labels[k] for k in book_order if settings.is_field_enabled(k, DocumentType.BOOK)]
+
+    p_str = sep.join(paper_parts) if paper_parts else labels["title"]
+    b_str = sep.join(book_parts) if book_parts else labels["title"]
+    b_prefix = "Book" if is_en else "Buch"
+    return f"Paper: {p_str}  |  {b_prefix}: {b_str}"
+
+
 def build_filename(
     metadata: PaperMetadata,
     settings: AppSettings,
     parent_dir: Path | None = None,
 ) -> str:
-    """Baut den Zieldateinamen:
-    - Paper: Jahr-Erstautorname-Abkürzung Journal-Volume-Pages-Titel.pdf
-    - Buch:  Jahr-Autor-Titel-Auflage.pdf
+    """Baut den Zieldateinamen gemäß den Nutzer-Personalisierungen:
+    - Standard Paper: Jahr-Erstautorname-Abkürzung Journal-Volume-Pages-Titel.pdf
+    - Standard Buch:  Jahr-Autor-Titel-Auflage.pdf
     """
     if metadata.custom_filename.strip():
         return sanitize_filename(metadata.custom_filename)
 
     use_us = settings.use_underscores
+    sep = _resolve_separator(settings.field_separator)
 
     # Maximale Länge unter Berücksichtigung des Windows-Pfadlimits berechnen
     max_name_len = MAX_FILENAME_LEN
@@ -97,54 +184,70 @@ def build_filename(
         available = MAX_WINDOWS_PATH - dir_len
         max_name_len = max(40, min(MAX_FILENAME_LEN, available))
 
-    year = sanitize_segment(metadata.year, use_underscores=False)
-    author = sanitize_segment(metadata.first_author, use_underscores=use_us)
-    title = sanitize_segment(metadata.title, use_underscores=use_us)
+    year = sanitize_segment(metadata.year, use_underscores=False) if settings.include_year else ""
+    author = sanitize_segment(metadata.first_author, use_underscores=use_us) if settings.include_author else ""
+    title = sanitize_segment(metadata.title, use_underscores=use_us) if settings.include_title else ""
 
     if metadata.doc_type == DocumentType.BOOK:
-        raw_ed = metadata.edition.strip()
-        norm_ed = normalize_edition(raw_ed, include_first=True) if raw_ed else ""
-        edition = sanitize_segment(norm_ed or raw_ed, use_underscores=False)
+        edition = format_edition(metadata.edition, settings.edition_format)
+        field_values = {
+            "year": year,
+            "first_author": author,
+            "title": title,
+            "edition": edition,
+        }
+        order = (
+            ("first_author", "year", "title", "edition")
+            if settings.field_order == "author_first"
+            else ("year", "first_author", "title", "edition")
+        )
+    else:
+        journal = (
+            format_journal(
+                metadata.journal,
+                strip_dots=settings.journal_strip_dots,
+                use_underscores=use_us,
+            )
+            if settings.include_journal
+            else ""
+        )
+        volume = sanitize_segment(metadata.volume, use_underscores=False) if settings.include_volume else ""
+        pages = format_pages(metadata.pages, settings.pages_format) if settings.include_pages else ""
 
-        prefix_parts = [p for p in (year, author) if p]
-        prefix_str = "-".join(prefix_parts)
-        suffix_str = f"-{edition}" if edition else ""
+        field_values = {
+            "year": year,
+            "first_author": author,
+            "journal": journal,
+            "volume": volume,
+            "pages": pages,
+            "title": title,
+        }
+        if settings.field_order == "author_first":
+            order = ("first_author", "year", "journal", "volume", "pages", "title")
+        elif settings.field_order == "title_before_journal":
+            order = ("year", "first_author", "title", "journal", "volume", "pages")
+        else:
+            order = ("year", "first_author", "journal", "volume", "pages", "title")
 
-        if not prefix_str and not title and not edition:
-            return ""
-
-        if title:
-            overhead = (len(prefix_str) + 1 if prefix_str else 0) + len(suffix_str) + 4
-            allowed_title_len = max(16, max_name_len - overhead)
-            if len(title) > allowed_title_len:
-                title = _word_boundary_trim(title, allowed_title_len)
-                if use_us:
-                    title = title.replace(" ", "_")
-
-        parts = [p for p in (prefix_str, title, edition) if p]
-        return sanitize_filename("-".join(parts))
-
-    journal = sanitize_segment(metadata.journal, use_underscores=use_us)
-    volume = sanitize_segment(metadata.volume, use_underscores=False)
-    pages = sanitize_segment(metadata.pages, use_underscores=False, is_pages=True)
-
-    prefix_parts = [p for p in (year, author, journal, volume, pages) if p]
-
-    if not prefix_parts and not title:
+    active_items = [(k, field_values[k]) for k in order if field_values.get(k)]
+    if not active_items:
         return ""
 
-    prefix_str = "-".join(prefix_parts)
-    if prefix_str and title:
-        overhead = len(prefix_str) + 1 + 4  # "-" + ".pdf"
+    # Titel ggf. so kürzen, dass Gesamtdateiname inkl. Pfadlimit passt
+    if any(k == "title" for k, _ in active_items):
+        non_title_parts = [v for k, v in active_items if k != "title"]
+        sep_count = len(active_items) - 1
+        overhead = sum(len(v) for v in non_title_parts) + sep_count * len(sep) + 4  # + ".pdf"
         allowed_title_len = max(16, max_name_len - overhead)
-        if len(title) > allowed_title_len:
-            title = _word_boundary_trim(title, allowed_title_len)
-            if use_us:
-                title = title.replace(" ", "_")
-        stem = f"{prefix_str}-{title}"
-    elif title:
-        stem = title[: max_name_len - 4].rstrip(" .-_")
+        trimmed_items: list[str] = []
+        for k, v in active_items:
+            if k == "title" and len(v) > allowed_title_len:
+                v = _word_boundary_trim(v, allowed_title_len)
+                if use_us:
+                    v = v.replace(" ", "_")
+            trimmed_items.append(v)
+        stem = sep.join(trimmed_items)
     else:
-        stem = prefix_str
+        stem = sep.join(v for _, v in active_items)
 
     return sanitize_filename(stem)
