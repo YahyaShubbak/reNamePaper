@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="redPage" x1="0" y1="0" x2="0.15" y2="1">
+      <stop offset="0%" stop-color="#ef4444"/>
+      <stop offset="55%" stop-color="#dc2626"/>
+      <stop offset="100%" stop-color="#b91c1c"/>
+    </linearGradient>
+    <linearGradient id="foldCorner" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fecaca"/>
+      <stop offset="100%" stop-color="#fca5a5"/>
+    </linearGradient>
+    <linearGradient id="editBadge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle drop shadow under freestanding red PDF sheet -->
+  <path d="M52 24 H150 L202 76 V222 C202 232 194 240 184 240 H52 C42 240 34 232 34 222 V42 C34 32 42 24 52 24 Z"
+        fill="#0f172a" fill-opacity="0.18" transform="translate(0, 6)"/>
+
+  <!-- Freestanding Acrobat-style red PDF document silhouette -->
+  <path d="M52 20 H150 L202 72 V220 C202 230 194 238 184 238 H52 C42 238 34 230 34 220 V38 C34 28 42 20 52 20 Z"
+        fill="url(#redPage)" stroke="#991b1b" stroke-width="3" stroke-linejoin="round"/>
+
+  <!-- Top subtle highlight inner edge -->
+  <path d="M53 23 H148" stroke="#fca5a5" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Folded top-right dog-ear corner -->
+  <path d="M150 20 V62 C150 67.5 154.5 72 160 72 H202 Z" fill="url(#foldCorner)"/>
+  <path d="M150 20 L202 72" stroke="#b91c1c" stroke-opacity="0.45" stroke-width="2.5" stroke-linejoin="round"/>
+
+  <!-- Top structured metadata pills (Year - Author - Journal feel) -->
+  <rect x="58" y="64" width="34" height="12" rx="6" fill="#ffffff"/>
+  <rect x="100" y="64" width="38" height="12" rx="6" fill="#fecaca"/>
+
+  <!-- Clean typographic paper lines -->
+  <rect x="58" y="96" width="116" height="12" rx="6" fill="#ffffff"/>
+  <rect x="58" y="120" width="96" height="10" rx="5" fill="#ffffff" fill-opacity="0.78"/>
+  <rect x="58" y="142" width="108" height="10" rx="5" fill="#ffffff" fill-opacity="0.58"/>
+  <rect x="58" y="164" width="74" height="10" rx="5" fill="#ffffff" fill-opacity="0.58"/>
+  <rect x="58" y="186" width="60" height="10" rx="5" fill="#ffffff" fill-opacity="0.42"/>
+
+  <!-- Crisp dark-slate circular edit/rename badge with white ring -->
+  <circle cx="182" cy="186" r="54" fill="#0f172a" fill-opacity="0.20" transform="translate(0, 4)"/>
+  <circle cx="182" cy="186" r="52" fill="url(#editBadge)" stroke="#ffffff" stroke-width="6.5"/>
+
+  <!-- Crisp geometric pencil glyph inside badge -->
+  <g transform="translate(182, 186) rotate(-45)">
+    <rect x="-24" y="-9" width="36" height="18" rx="3" fill="#ffffff"/>
+    <path d="M14 -9 H20 C23 -9 25 -7 25 -4 V4 C25 7 23 9 20 9 H14 Z" fill="#fca5a5"/>
+    <polygon points="-24,-9 -36,0 -24,9" fill="#ffffff"/>
+    <polygon points="-31,-3.8 -36,0 -31,3.8" fill="#0f172a"/>
+  </g>
+</svg>

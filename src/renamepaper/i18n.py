@@ -634,33 +634,35 @@ def make_flag_icon(lang: str, width: int = 18, height: int = 12) -> QIcon:
         painter.drawLine(QLineF(0.0, 0.0, pw, ph))
         painter.drawLine(QLineF(0.0, ph, pw, 0.0))
 
-        # 3. Red diagonal saltire (St. Patrick's Cross, counterchanged in quadrants)
+        # 3. Red diagonal saltire (St. Patrick's Cross, korrekt rechtsdrehend: breites Weiß oben am Liek)
         cx, cy = pw / 2.0, ph / 2.0
         diag_red = ph * 0.08
         offset = diag_red * 0.55
         painter.setPen(QPen(red, diag_red, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
 
-        # Top-left & bottom-right quadrants
-        painter.drawLine(QLineF(0.0, -offset, cx, cy - offset))
-        painter.drawLine(QLineF(cx, cy + offset, pw, ph + offset))
-        # Bottom-left & top-right quadrants
-        painter.drawLine(QLineF(0.0, ph - offset, cx, cy - offset))
-        painter.drawLine(QLineF(cx, cy + offset, pw, offset))
+        # Top-left (rot unter Diagonale) & bottom-right (rot über Diagonale)
+        painter.drawLine(QLineF(0.0, offset, cx, cy + offset))
+        painter.drawLine(QLineF(cx, cy - offset, pw, ph - offset))
+        # Bottom-left (rot unter Diagonale) & top-right (rot über Diagonale)
+        painter.drawLine(QLineF(0.0, ph + offset, cx, cy + offset))
+        painter.drawLine(QLineF(cx, cy - offset, pw, -offset))
 
-        # 4. White fimbriation (border) for St. George's Cross
-        cross_white = ph * 0.34
+        # 4. White fimbriation (gerade Pixelbreite für knackige Kanten ohne Subpixel-Saum)
+        cross_white = max(4.0, round(ph * 0.34 / 2.0) * 2.0)
         painter.fillRect(QRectF(cx - cross_white / 2.0, 0.0, cross_white, ph), white)
         painter.fillRect(QRectF(0.0, cy - cross_white / 2.0, pw, cross_white), white)
 
-        # 5. Red St. George's Cross
-        cross_red = ph * 0.20
+        # 5. Red St. George's Cross (pixelgenau zentriert)
+        cross_red = max(2.0, round(ph * 0.20 / 2.0) * 2.0)
         painter.fillRect(QRectF(cx - cross_red / 2.0, 0.0, cross_red, ph), red)
         painter.fillRect(QRectF(0.0, cy - cross_red / 2.0, pw, cross_red), red)
     else:
-        band_h = ph / 3.0
-        painter.fillRect(QRectF(0.0, 0.0, pw, band_h + 0.5), QColor("#111111"))
-        painter.fillRect(QRectF(0.0, band_h, pw, band_h + 0.5), QColor("#DD0000"))
-        painter.fillRect(QRectF(0.0, band_h * 2.0, pw, band_h + 1.0), QColor("#FFCE00"))
+        top = rect.top()
+        y1 = float(round(top + rect.height() / 3.0))
+        y2 = float(round(top + rect.height() * 2.0 / 3.0))
+        painter.fillRect(QRectF(rect.left(), top, rect.width(), y1 - top), QColor("#111111"))
+        painter.fillRect(QRectF(rect.left(), y1, rect.width(), y2 - y1), QColor("#DD0000"))
+        painter.fillRect(QRectF(rect.left(), y2, rect.width(), rect.bottom() - y2), QColor("#FFCE00"))
 
     painter.setClipping(False)
     pen = QPen(QColor("#cbd5e1"), 1.0)

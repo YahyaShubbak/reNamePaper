@@ -140,9 +140,9 @@ def test_language_flag_toggle_switches_gui_between_de_and_en(tmp_path: Path):
     store = ConfigStore(config_dir=tmp_path / "cfg")
     win = MainWindow(config_store=store)
 
-    # Standardmäßig Deutsch + Version 0.7 sichtbar + schlichte rahmenlose Flagge
+    # Standardmäßig Deutsch + Version 0.7.2 sichtbar + schlichte rahmenlose Flagge
     assert win.lang == "de"
-    assert win.version_lbl.text() == "v0.7"
+    assert win.version_lbl.text() == "v0.7.2"
     assert "Umbenennen" in win.windowTitle()
     assert win.clear_all_btn.text() == "Liste leeren"
     assert win.settings_btn.text() == "Einstellungen"
@@ -150,6 +150,7 @@ def test_language_flag_toggle_switches_gui_between_de_and_en(tmp_path: Path):
     assert win.lang_btn.isFlat() is True
     assert win.lang_btn.width() <= 24
     assert "check.svg" in win.styleSheet()
+    assert not win.windowIcon().isNull()
 
     # Klick auf Deutschlandflagge -> Englandflagge & englische GUI
     win.lang_btn.click()

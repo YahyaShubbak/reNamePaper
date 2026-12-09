@@ -390,6 +390,7 @@ goto :ask_yes_no
 :create_desktop_shortcut
 set "RP_SC_TARGET=%VENV_PYTHONW%"
 set "RP_SC_WORKDIR=%~dp0"
+set "RP_SC_ICON=%~dp0src\renamepaper\gui\app_icon.ico"
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$WshShell = New-Object -ComObject WScript.Shell; " ^
     "$Desktop = [Environment]::GetFolderPath('Desktop'); " ^
@@ -397,6 +398,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$Shortcut.TargetPath = $env:RP_SC_TARGET; " ^
     "$Shortcut.Arguments = '-m renamepaper'; " ^
     "$Shortcut.WorkingDirectory = $env:RP_SC_WORKDIR; " ^
+    "if (Test-Path $env:RP_SC_ICON) { $Shortcut.IconLocation = ($env:RP_SC_ICON + ',0') }; " ^
     "$Shortcut.Description = 'RenamePaper - PDF Paper Umbenennen'; " ^
     "$Shortcut.Save()"
 if !errorlevel!==0 (

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "renamepaper"
-version = "0.7"
+version = "0.7.2"
 description = "Lokales Tool zum automatischen Umbenennen wissenschaftlicher PDF-Paper inkl. lokalem KI-Titelkürzer"
 readme = "README.md"
 license = {text = "AGPL-3.0-or-later"}
@@ -27,7 +27,7 @@ renamepaper = "renamepaper.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-renamepaper = ["gui/*.svg"]
+renamepaper = ["gui/*.svg", "gui/*.ico"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

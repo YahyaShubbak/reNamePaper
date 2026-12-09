@@ -4,10 +4,44 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QIcon, QPainter, QPixmap
+
 _GUI_DIR = Path(__file__).resolve().parent
+_APP_ICON_SVG = _GUI_DIR / "app_icon.svg"
+_APP_ICON_ICO = _GUI_DIR / "app_icon.ico"
 _CHECK_SVG_URL = (_GUI_DIR / "check.svg").as_posix()
 _CHEVRON_DOWN_URL = (_GUI_DIR / "chevron-down.svg").as_posix()
 _CHEVRON_UP_URL = (_GUI_DIR / "chevron-up.svg").as_posix()
+
+
+def load_app_icon() -> QIcon:
+    """Lädt das RenamePaper-App-Icon verlustfrei in mehreren Größen (16–256 px) für Fenster & Taskleiste."""
+    icon = QIcon()
+    if _APP_ICON_SVG.is_file():
+        try:
+            from PySide6.QtSvg import QSvgRenderer
+
+            renderer = QSvgRenderer(str(_APP_ICON_SVG))
+            if renderer.isValid():
+                for size in (16, 24, 32, 48, 64, 128, 256):
+                    pix = QPixmap(size, size)
+                    pix.fill(Qt.GlobalColor.transparent)
+                    painter = QPainter(pix)
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                    renderer.render(painter, QRectF(0.0, 0.0, float(size), float(size)))
+                    painter.end()
+                    icon.addPixmap(pix)
+                if not icon.isNull():
+                    return icon
+        except Exception:
+            pass
+    if _APP_ICON_ICO.is_file():
+        return QIcon(str(_APP_ICON_ICO))
+    if _APP_ICON_SVG.is_file():
+        return QIcon(str(_APP_ICON_SVG))
+    return icon
 
 
 def get_app_stylesheet() -> str:

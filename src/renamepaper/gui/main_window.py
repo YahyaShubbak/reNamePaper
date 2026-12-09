@@ -39,7 +39,7 @@ from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, Rename
 from ..title_shortener import summarize_title_detailed
 from .edit_dialog import EditPaperDialog
 from .settings_dialog import SettingsDialog
-from .styles import get_app_stylesheet
+from .styles import get_app_stylesheet, load_app_icon
 from .workers import AnalyzePdfWorker
 
 
@@ -194,6 +194,7 @@ class MainWindow(QMainWindow):
         self.resize(980, 620)
         self.setMinimumSize(780, 460)
         self.setAcceptDrops(True)
+        self.setWindowIcon(load_app_icon())
 
         self._apply_global_style()
         self._build_ui()

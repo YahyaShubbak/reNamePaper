@@ -149,7 +149,7 @@ Path=$SCRIPT_DIR
 Terminal=false
 Categories=Utility;Office;Science;
 MimeType=application/pdf;
-Icon=application-pdf
+Icon=$SCRIPT_DIR/src/renamepaper/gui/app_icon.svg
 StartupNotify=true
 EOF
     chmod +x "$DESKTOP_APP_FILE"
