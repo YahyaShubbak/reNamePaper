@@ -4,10 +4,13 @@ Lokale PDF-Analyse (PyMuPDF) + PII/DOI-Erkennung + Crossref + Qwen3.5-2B KI-Fall
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 import html
 from pathlib import Path
 import re
+import threading
+import time
 from typing import Any
 from urllib.parse import quote
 import xml.etree.ElementTree as ET
@@ -24,6 +27,52 @@ from .title_shortener import clean_raw_title, summarize_title_detailed
 
 USER_AGENT = f"ReNamePaper/{__version__} (https://github.com/YahyaShubbak/reNamePaper)"
 _MAX_XMP_BYTES = 512 * 1024
+
+
+class _CrossrefRateLimiter:
+    """Höfliches Rate-Limiting für uncached Crossref-API-Aufrufe bei großen Ordner-Batches."""
+
+    def __init__(self, min_interval_sec: float = 0.12) -> None:
+        self._lock = threading.Lock()
+        self._min_interval = min_interval_sec
+        self._next_allowed = 0.0
+
+    def wait(self) -> None:
+        sleep_for = 0.0
+        with self._lock:
+            now = time.monotonic()
+            if now < self._next_allowed:
+                sleep_for = self._next_allowed - now
+                self._next_allowed += self._min_interval
+            else:
+                self._next_allowed = now + self._min_interval
+        if sleep_for > 0.0:
+            time.sleep(min(sleep_for, 5.0))
+
+    def backoff(self, seconds: float) -> None:
+        with self._lock:
+            target = time.monotonic() + min(max(0.5, seconds), 10.0)
+            if target > self._next_allowed:
+                self._next_allowed = target
+
+
+_CROSSREF_LIMITER = _CrossrefRateLimiter()
+
+
+@dataclass
+class FastExtractionResult:
+    """Zwischenergebnis aus Stufe 1 (schnelle PyMuPDF- & Crossref-Analyse ohne lokale KI)."""
+
+    metadata: PaperMetadata
+    needs_ai_metadata: bool = False
+    needs_ai_title: bool = False
+    front_matter_text: str = ""
+    has_local_journal_cite: bool = False
+    from_crossref: bool = False
+
+    @property
+    def needs_ai(self) -> bool:
+        return self.needs_ai_metadata or self.needs_ai_title
 
 # DOI-Muster (inkl. Schutz vor OCR-Tippfehler "DOl:" und umbrochenen DOIs)
 _DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\"'<>\]\)}{,;]+)", re.I)
@@ -493,11 +542,19 @@ def fetch_crossref_metadata(
 
     url = f"https://api.crossref.org/works/{quote(norm_doi, safe='')}"
     try:
+        _CROSSREF_LIMITER.wait()
         resp = requests.get(
             url,
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             timeout=timeout,
         )
+        if resp.status_code == 429:
+            retry_after = resp.headers.get("Retry-After", "2")
+            try:
+                _CROSSREF_LIMITER.backoff(float(retry_after))
+            except ValueError:
+                _CROSSREF_LIMITER.backoff(2.0)
+            return None
         if resp.status_code != 200:
             return None
         data = resp.json()
@@ -1051,13 +1108,17 @@ def _build_llm_front_matter_text(raw: _PdfRawInfo, is_book: bool) -> str:
     return "\n".join(chunks)
 
 
-def extract_paper_metadata(
+def extract_fast_stage(
     pdf_path: Path,
     settings: AppSettings,
     custom_journals: dict[str, str] | None = None,
     config_store: ConfigStore | None = None,
-) -> PaperMetadata:
-    """Vollständige Hybrid-Analyse einer PDF-Datei (Paper oder Buch) inkl. lokalem KI-Fallback."""
+) -> FastExtractionResult:
+    """Stufe 1 (Fast Lane): Lokales PyMuPDF-Parsing, Crossref-DOI-Abfrage und sofortiger Regel-Titel.
+
+    Blockiert nie auf der lokalen KI – Dateien ohne KI-Bedarf sind sofort fertig, und Dateien mit
+    KI-Bedarf liefern sofort eine nutzbare Vorschau + kompakten Front-Matter-Text (~2 KB) für Stufe 2.
+    """
     raw = _read_pdf_raw(pdf_path)
     doi = extract_doi(raw)
 
@@ -1115,75 +1176,13 @@ def extract_paper_metadata(
         else:
             source = "Heuristik (Offline)"
 
-    # Lokaler KI-Fallback (Qwen3.5-2B) für fehlende Metadaten, wenn keine DOI gefunden oder Felder fehlen
-    needs_ai_extract = (
-        (not year or not first_author or not full_title)
-        or (not is_book and (not journal or not volume or not pages))
-        or (is_book and not edition and not crossref_data)
-    )
-    if (
-        needs_ai_extract
-        and settings.local_llm_enabled
-        and settings.local_llm_extract_metadata
-        and is_runtime_ready()
-        and is_model_ready(settings.local_llm_model_path)
-    ):
-        front_text = _build_llm_front_matter_text(raw, is_book=is_book)
-        ai_meta = LocalTitleLLM.extract_metadata_from_text(
-            front_text,
-            page_count=raw.page_count,
-            hint_doc_type="book" if is_book else "paper",
-            custom_model_path=settings.local_llm_model_path,
-        )
-        if ai_meta:
-            filled_by_ai = False
-            if ai_meta.get("doc_type") == "book" and not crossref_data and not has_local_journal_cite:
-                is_book = True
-            if not year and ai_meta.get("year"):
-                year = ai_meta["year"]
-                filled_by_ai = True
-            if not first_author and ai_meta.get("author"):
-                raw_a = ai_meta["author"]
-                first_author = (
-                    _format_book_authors(re.split(r"\s*[-,&/]\s*|\s+and\s+", raw_a))
-                    if is_book
-                    else normalize_surname(raw_a)
-                )
-                filled_by_ai = True
-            if not full_title and ai_meta.get("title"):
-                full_title = clean_raw_title(ai_meta["title"])
-                filled_by_ai = True
-            if is_book:
-                if not edition and ai_meta.get("edition"):
-                    edition = normalize_edition(ai_meta["edition"], include_first=False)
-                    if edition:
-                        filled_by_ai = True
-                journal = ""
-                journal_full = ""
-                volume = ""
-                pages = ""
-            else:
-                if not journal and ai_meta.get("journal"):
-                    journal_full = ai_meta["journal"]
-                    journal = abbreviate_journal(journal_full, custom_overrides=custom_journals)
-                    filled_by_ai = True
-                if not volume and ai_meta.get("volume"):
-                    volume = re.sub(r"[^0-9A-Za-z\-]", "", ai_meta["volume"])
-                    filled_by_ai = True
-                if not pages and ai_meta.get("pages"):
-                    pages = _fix_ocr_pages(ai_meta["pages"])
-                    filled_by_ai = True
-            if filled_by_ai:
-                source = f"{source} + Qwen3.5-2B" if crossref_data else "Qwen3.5-2B (Lokal)"
-
-    short_title, was_shortened, summarized_by = summarize_title_detailed(
+    # Schneller regelbasierter Titel für sofortige Vorschau (0 ms, 0 MB RAM)
+    rule_title, was_shortened, summarized_by = summarize_title_detailed(
         full_title,
         max_length=settings.max_title_length,
         abstract=abstract,
         keywords=pdf_keywords,
-        local_llm_enabled=settings.local_llm_enabled,
-        local_llm_use_abstract=settings.local_llm_use_abstract,
-        local_llm_model_path=settings.local_llm_model_path,
+        local_llm_enabled=False,
     )
 
     meta = PaperMetadata(
@@ -1197,7 +1196,7 @@ def extract_paper_metadata(
         edition=edition,
         isbn=local_data["isbn"],
         page_count=raw.page_count,
-        title=short_title,
+        title=rule_title,
         full_title=full_title,
         abstract=abstract,
         keywords=pdf_keywords,
@@ -1207,4 +1206,137 @@ def extract_paper_metadata(
         title_summarized_by=summarized_by,
     )
     meta.rebuild_warnings(settings=settings)
+
+    ai_available = (
+        settings.local_llm_enabled
+        and is_runtime_ready()
+        and is_model_ready(settings.local_llm_model_path)
+    )
+    needs_ai_extract = (
+        ai_available
+        and settings.local_llm_extract_metadata
+        and (
+            (not year or not first_author or not full_title)
+            or (not is_book and (not journal or not volume or not pages))
+            or (is_book and not edition and not crossref_data)
+        )
+    )
+    needs_ai_title = ai_available and bool(full_title) and len(full_title) > settings.max_title_length
+    front_text = _build_llm_front_matter_text(raw, is_book=is_book) if needs_ai_extract else ""
+
+    return FastExtractionResult(
+        metadata=meta,
+        needs_ai_metadata=needs_ai_extract,
+        needs_ai_title=needs_ai_title,
+        front_matter_text=front_text,
+        has_local_journal_cite=has_local_journal_cite,
+        from_crossref=bool(crossref_data),
+    )
+
+
+def enrich_with_ai_stage(
+    fast_result: FastExtractionResult,
+    settings: AppSettings,
+    custom_journals: dict[str, str] | None = None,
+    *,
+    allow_ai: bool = True,
+) -> PaperMetadata:
+    """Stufe 2 (AI Lane): Ergänzt fehlende Metadaten und/oder fasst lange Titel per Qwen3.5-2B zusammen."""
+    meta = deepcopy(fast_result.metadata)
+    if not allow_ai or not settings.local_llm_enabled:
+        meta.rebuild_warnings(settings=settings)
+        return meta
+
+    is_book = meta.doc_type == DocumentType.BOOK
+
+    if fast_result.needs_ai_metadata and fast_result.front_matter_text:
+        ai_meta = LocalTitleLLM.extract_metadata_from_text(
+            fast_result.front_matter_text,
+            page_count=meta.page_count,
+            hint_doc_type="book" if is_book else "paper",
+            custom_model_path=settings.local_llm_model_path,
+        )
+        if ai_meta:
+            filled_by_ai = False
+            if (
+                ai_meta.get("doc_type") == "book"
+                and not fast_result.from_crossref
+                and not fast_result.has_local_journal_cite
+            ):
+                is_book = True
+                meta.doc_type = DocumentType.BOOK
+            if not meta.year and ai_meta.get("year"):
+                meta.year = ai_meta["year"]
+                filled_by_ai = True
+            if not meta.first_author and ai_meta.get("author"):
+                raw_a = ai_meta["author"]
+                meta.first_author = (
+                    _format_book_authors(re.split(r"\s*[-,&/]\s*|\s+and\s+", raw_a))
+                    if is_book
+                    else normalize_surname(raw_a)
+                )
+                filled_by_ai = True
+            if not meta.full_title and ai_meta.get("title"):
+                meta.full_title = clean_raw_title(ai_meta["title"])
+                meta.title = meta.full_title
+                filled_by_ai = True
+            if is_book:
+                if not meta.edition and ai_meta.get("edition"):
+                    ed = normalize_edition(ai_meta["edition"], include_first=False)
+                    if ed:
+                        meta.edition = ed
+                        filled_by_ai = True
+                meta.journal = ""
+                meta.journal_full = ""
+                meta.volume = ""
+                meta.pages = ""
+            else:
+                if not meta.journal and ai_meta.get("journal"):
+                    meta.journal_full = ai_meta["journal"]
+                    meta.journal = abbreviate_journal(meta.journal_full, custom_overrides=custom_journals)
+                    filled_by_ai = True
+                if not meta.volume and ai_meta.get("volume"):
+                    meta.volume = re.sub(r"[^0-9A-Za-z\-]", "", ai_meta["volume"])
+                    filled_by_ai = True
+                if not meta.pages and ai_meta.get("pages"):
+                    meta.pages = _fix_ocr_pages(ai_meta["pages"])
+                    filled_by_ai = True
+            if filled_by_ai:
+                meta.source = (
+                    f"{meta.source} + Qwen3.5-2B" if fast_result.from_crossref else "Qwen3.5-2B (Lokal)"
+                )
+
+    if meta.full_title and (fast_result.needs_ai_title or len(meta.full_title) > settings.max_title_length):
+        short_title, was_shortened, summarized_by = summarize_title_detailed(
+            meta.full_title,
+            max_length=settings.max_title_length,
+            abstract=meta.abstract,
+            keywords=meta.keywords,
+            local_llm_enabled=True,
+            local_llm_use_abstract=settings.local_llm_use_abstract,
+            local_llm_model_path=settings.local_llm_model_path,
+        )
+        meta.title = short_title
+        meta.title_was_shortened = was_shortened
+        meta.title_summarized_by = summarized_by
+
+    meta.rebuild_warnings(settings=settings)
     return meta
+
+
+def extract_paper_metadata(
+    pdf_path: Path,
+    settings: AppSettings,
+    custom_journals: dict[str, str] | None = None,
+    config_store: ConfigStore | None = None,
+) -> PaperMetadata:
+    """Vollständige Hybrid-Analyse einer PDF-Datei (Paper oder Buch) inkl. lokalem KI-Fallback."""
+    fast = extract_fast_stage(
+        pdf_path,
+        settings=settings,
+        custom_journals=custom_journals,
+        config_store=config_store,
+    )
+    if not fast.needs_ai:
+        return fast.metadata
+    return enrich_with_ai_stage(fast, settings=settings, custom_journals=custom_journals, allow_ai=True)

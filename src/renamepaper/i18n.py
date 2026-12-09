@@ -55,6 +55,31 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "select_pdfs_title": "PDF-Dateien auswählen",
         "pdf_filter": "PDF-Dateien (*.pdf)",
         "analyzing_msg": "Analysiere PDF…",
+        "ai_queued_msg": "In KI-Warteschlange (Vorschau bereit)…",
+        "low_ram_fallback_tag": "Regel-Fallback · wenig RAM",
+        "sched_progress": "Analysiere {done} / {total}",
+        "sched_ai_queue": "KI-Warteschlange: {n}",
+        "sched_paused": "Pausiert ({done} / {total})",
+        "sched_mode_fast": "CPU {cpu:.0f}% · {ram:.1f} GB RAM frei (Schnell)",
+        "sched_mode_balanced": "CPU {cpu:.0f}% · {ram:.1f} GB RAM frei (Ausgewogen)",
+        "sched_mode_throttled": "CPU {cpu:.0f}% – gedrosselt ({ram:.1f} GB RAM frei)",
+        "sched_mode_low_ram": "Wenig RAM ({ram:.1f} GB frei) – Regel-Fallback aktiv",
+        "btn_pause": "Pause",
+        "btn_resume": "Fortsetzen",
+        "btn_cancel_analysis": "Abbrechen",
+        "subfolder_title": "Unterordner gefunden",
+        "subfolder_body_both": (
+            "Im abgelegten Ordner wurden {top} PDF-Datei(en) direkt und "
+            "{sub} weitere PDF-Datei(en) in {dirs} Unterordner(n) gefunden.\n\n"
+            "Sollen die Unterordner mit geladen werden?"
+        ),
+        "subfolder_body_only": (
+            "Im abgelegten Ordner wurden {sub} PDF-Datei(en) in {dirs} Unterordner(n) gefunden.\n\n"
+            "Sollen alle {sub} PDF-Dateien geladen werden?"
+        ),
+        "subfolder_btn_all": "Mit Unterordnern ({n})",
+        "subfolder_btn_top": "Nur oberste Ebene ({n})",
+        "subfolder_btn_load_sub": "Alle {n} PDFs laden",
         "no_meta_msg": "Keine Metadaten erkannt – bitte manuell bearbeiten",
         "already_matching": "{source} · Name bereits passend",
         "book_badge": "Buch",
@@ -305,6 +330,31 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "select_pdfs_title": "Select PDF Files",
         "pdf_filter": "PDF Files (*.pdf)",
         "analyzing_msg": "Analyzing PDF…",
+        "ai_queued_msg": "Queued for AI (preview ready)…",
+        "low_ram_fallback_tag": "Rule fallback · low RAM",
+        "sched_progress": "Analyzing {done} / {total}",
+        "sched_ai_queue": "AI queue: {n}",
+        "sched_paused": "Paused ({done} / {total})",
+        "sched_mode_fast": "CPU {cpu:.0f}% · {ram:.1f} GB RAM free (Fast)",
+        "sched_mode_balanced": "CPU {cpu:.0f}% · {ram:.1f} GB RAM free (Balanced)",
+        "sched_mode_throttled": "CPU {cpu:.0f}% – throttled ({ram:.1f} GB RAM free)",
+        "sched_mode_low_ram": "Low RAM ({ram:.1f} GB free) – rule fallback active",
+        "btn_pause": "Pause",
+        "btn_resume": "Resume",
+        "btn_cancel_analysis": "Cancel",
+        "subfolder_title": "Subfolders Detected",
+        "subfolder_body_both": (
+            "Found {top} PDF file(s) directly in the dropped folder and "
+            "{sub} more PDF file(s) across {dirs} subfolder(s).\n\n"
+            "Include subfolders as well?"
+        ),
+        "subfolder_body_only": (
+            "Found {sub} PDF file(s) inside {dirs} subfolder(s).\n\n"
+            "Load all {sub} PDF files?"
+        ),
+        "subfolder_btn_all": "Include Subfolders ({n})",
+        "subfolder_btn_top": "Top Level Only ({n})",
+        "subfolder_btn_load_sub": "Load All {n} PDFs",
         "no_meta_msg": "No metadata detected – please edit manually",
         "already_matching": "{source} · Filename already matches",
         "book_badge": "Book",

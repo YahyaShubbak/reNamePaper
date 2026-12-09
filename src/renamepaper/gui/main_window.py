@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-from PySide6.QtCore import QPoint, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -36,11 +37,12 @@ from ..i18n import format_missing_warning, localize_source, make_flag_icon, norm
 from ..journals import abbreviate_journal
 from ..local_llm import MODEL_DISPLAY_NAME, MODEL_SHORT_NAME, LocalTitleLLM, is_llama_cpp_available, is_model_ready
 from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, RenameStatus
+from ..resources import SystemResources
 from ..title_shortener import summarize_title_detailed
 from .edit_dialog import EditPaperDialog
+from .scheduler import AnalysisScheduler
 from .settings_dialog import SettingsDialog
 from .styles import get_app_stylesheet, load_app_icon
-from .workers import AnalyzePdfWorker
 
 
 COL_CHECK = 0
@@ -60,27 +62,92 @@ _STATUS_COLORS: dict[RenameStatus, tuple[str, str]] = {
 }
 
 
-def _collect_pdf_paths(raw_paths: list[str]) -> list[Path]:
-    """Extrahiert alle PDF-Pfade aus abgelegten Dateien und Ordnern."""
-    pdfs: list[Path] = []
-    seen: set[str] = set()
+_SKIP_SCAN_DIRS: set[str] = {
+    ".git",
+    ".hg",
+    ".svn",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "node_modules",
+    ".pytest_cache",
+}
+
+
+def _has_any_pdf(raw_paths: list[str]) -> bool:
+    """Schnelle Vorprüfung für dragEnterEvent: bricht sofort beim ersten gefundenen PDF ab."""
     for rp in raw_paths:
         p = Path(rp)
-        if not p.exists():
+        try:
+            if not p.exists():
+                continue
+            if p.is_file() and p.suffix.lower() == ".pdf":
+                return True
+            if p.is_dir():
+                for _root, dirs, files in os.walk(p, followlinks=False):
+                    dirs[:] = [d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")]
+                    if any(f.lower().endswith(".pdf") for f in files):
+                        return True
+        except OSError:
+            continue
+    return False
+
+
+def _scan_dropped_paths(raw_paths: list[str]) -> tuple[list[Path], list[Path], int]:
+    """Trennt abgelegte PDFs in oberste Ebene und Unterordner (ohne Symlink-Schleifen).
+
+    Rückgabe: (top_level_pdfs, subfolder_pdfs, subfolder_dir_count)
+    """
+    top_pdfs: list[Path] = []
+    sub_pdfs: list[Path] = []
+    sub_dirs_with_pdfs: set[str] = set()
+    seen: set[str] = set()
+
+    for rp in raw_paths:
+        p = Path(rp)
+        try:
+            if not p.exists():
+                continue
+        except OSError:
             continue
         if p.is_file() and p.suffix.lower() == ".pdf":
-            key = os.path.normcase(str(p.resolve()))
+            try:
+                key = os.path.normcase(str(p.resolve()))
+            except OSError:
+                continue
             if key not in seen:
                 seen.add(key)
-                pdfs.append(p)
+                top_pdfs.append(p)
         elif p.is_dir():
-            for child in sorted(p.iterdir()):
-                if child.is_file() and child.suffix.lower() == ".pdf":
-                    key = os.path.normcase(str(child.resolve()))
-                    if key not in seen:
-                        seen.add(key)
-                        pdfs.append(child)
-    return pdfs
+            base_resolved = os.path.normcase(str(p.resolve()))
+            for root, dirs, files in os.walk(p, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith("."))
+                root_path = Path(root)
+                is_top = os.path.normcase(str(root_path.resolve())) == base_resolved
+                for fname in sorted(files):
+                    if not fname.lower().endswith(".pdf"):
+                        continue
+                    fpath = root_path / fname
+                    try:
+                        key = os.path.normcase(str(fpath.resolve()))
+                    except OSError:
+                        continue
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    if is_top:
+                        top_pdfs.append(fpath)
+                    else:
+                        sub_pdfs.append(fpath)
+                        sub_dirs_with_pdfs.add(os.path.normcase(str(root_path.resolve())))
+
+    return top_pdfs, sub_pdfs, len(sub_dirs_with_pdfs)
+
+
+def _collect_pdf_paths(raw_paths: list[str], *, recursive: bool = False) -> list[Path]:
+    """Extrahiert PDF-Pfade aus abgelegten Dateien und Ordnern (optional rekursiv)."""
+    top_pdfs, sub_pdfs, _ = _scan_dropped_paths(raw_paths)
+    return top_pdfs + sub_pdfs if recursive else top_pdfs
 
 
 class DropZoneWidget(QFrame):
@@ -143,7 +210,7 @@ class DropZoneWidget(QFrame):
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
             urls = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-            if _collect_pdf_paths(urls):
+            if _has_any_pdf(urls):
                 self.setStyleSheet(self._ACTIVE_STYLE)
                 event.acceptProposedAction()
                 return
@@ -157,9 +224,8 @@ class DropZoneWidget(QFrame):
         self.setStyleSheet(self._IDLE_STYLE)
         if event.mimeData().hasUrls():
             urls = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-            pdfs = _collect_pdf_paths(urls)
-            if pdfs:
-                self.files_dropped.emit(pdfs)
+            if _has_any_pdf(urls):
+                self.files_dropped.emit(urls)
                 event.acceptProposedAction()
                 return
         event.ignore()
@@ -187,9 +253,14 @@ class MainWindow(QMainWindow):
         self.items: list[PaperItem] = []
         self.undo_stack: list[list[tuple[Path, Path]]] = []
         self._table_updating = False
+        self._last_sched_state: tuple[int, int, int, str, SystemResources | None, bool] = (0, 0, 0, "fast", None, False)
 
-        self.thread_pool = QThreadPool.globalInstance()
-        self.thread_pool.setMaxThreadCount(4)
+        # Adaptiver zweistufiger Analyse-Scheduler (Fast Lane + AI Lane + RAM/CPU-Steuerung + Idle-Unload)
+        self.scheduler = AnalysisScheduler(self.config_store, parent=self)
+        self.scheduler.item_fast_preview.connect(self._on_fast_preview)
+        self.scheduler.item_finished.connect(self._on_analysis_finished)
+        self.scheduler.item_failed.connect(self._on_analysis_failed)
+        self.scheduler.progress_changed.connect(self._on_scheduler_progress)
 
         self.resize(980, 620)
         self.setMinimumSize(780, 460)
@@ -212,9 +283,8 @@ class MainWindow(QMainWindow):
         self._restore_pending_renames()
 
         if initial_files:
-            pdfs = _collect_pdf_paths(initial_files)
-            if pdfs:
-                self.add_pdf_files(pdfs)
+            paths_copy = list(initial_files)
+            QTimer.singleShot(0, lambda: self.handle_dropped_paths(paths_copy))
 
     @property
     def lang(self) -> str:
@@ -279,9 +349,42 @@ class MainWindow(QMainWindow):
 
         # --- Drag & Drop Zone ---
         self.drop_zone = DropZoneWidget(lang=self.lang)
-        self.drop_zone.files_dropped.connect(self.add_pdf_files)
+        self.drop_zone.files_dropped.connect(self.handle_dropped_paths)
         self.drop_zone.clicked.connect(self._open_file_dialog)
         root.addWidget(self.drop_zone)
+
+        # --- Adaptiver Analyse-Fortschritt & Steuerung (nur bei aktiver Analyse sichtbar) ---
+        self.sched_bar = QFrame()
+        self.sched_bar.setObjectName("schedBar")
+        self.sched_bar.setStyleSheet(
+            "QFrame#schedBar { background-color: #f8fafc; border: 1px solid #d5dbe3; border-radius: 4px; }"
+        )
+        sb_root = QVBoxLayout(self.sched_bar)
+        sb_root.setContentsMargins(10, 7, 10, 8)
+        sb_root.setSpacing(6)
+
+        sb_top = QHBoxLayout()
+        sb_top.setSpacing(8)
+        self.sched_status_lbl = QLabel()
+        self.sched_status_lbl.setStyleSheet("color: #334155; font-size: 12px; font-weight: 500;")
+        self.sched_pause_btn = QPushButton()
+        self.sched_pause_btn.setFixedHeight(24)
+        self.sched_pause_btn.clicked.connect(self._on_pause_resume_clicked)
+        self.sched_cancel_btn = QPushButton()
+        self.sched_cancel_btn.setFixedHeight(24)
+        self.sched_cancel_btn.clicked.connect(self._on_cancel_analysis_clicked)
+        sb_top.addWidget(self.sched_status_lbl, 1)
+        sb_top.addWidget(self.sched_pause_btn)
+        sb_top.addWidget(self.sched_cancel_btn)
+        sb_root.addLayout(sb_top)
+
+        self.sched_progress = QProgressBar()
+        self.sched_progress.setFixedHeight(7)
+        self.sched_progress.setTextVisible(False)
+        sb_root.addWidget(self.sched_progress)
+
+        self.sched_bar.hide()
+        root.addWidget(self.sched_bar)
 
         # --- Kontextuelles Banner für gesperrte PDFs ---
         self.lock_banner = QFrame()
@@ -416,13 +519,15 @@ class MainWindow(QMainWindow):
         self.clear_done_btn.setText(self._t("clear_done"))
         self.clear_all_btn.setText(self._t("clear_all"))
         self.undo_btn.setText(self._t("undo"))
+        self.sched_cancel_btn.setText(self._t("btn_cancel_analysis"))
+        self._refresh_scheduler_bar_labels()
 
         self._update_llm_badge()
 
         # Bestehende Tabellenzeilen in der neuen Sprache aktualisieren
         for row, item in enumerate(self.items):
             if item.status == RenameStatus.ANALYZING:
-                item.status_message = self._t("analyzing_msg")
+                item.status_message = self._t("ai_queued_msg") if item.target_filename else self._t("analyzing_msg")
             elif item.status == RenameStatus.RENAMED:
                 item.status_message = self._t("renamed_msg")
             elif item.status not in (RenameStatus.LOCKED_PENDING, RenameStatus.ERROR):
@@ -436,7 +541,7 @@ class MainWindow(QMainWindow):
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
             urls = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-            if _collect_pdf_paths(urls):
+            if _has_any_pdf(urls):
                 event.acceptProposedAction()
                 return
         event.ignore()
@@ -444,12 +549,52 @@ class MainWindow(QMainWindow):
     def dropEvent(self, event: QDropEvent) -> None:
         if event.mimeData().hasUrls():
             urls = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-            pdfs = _collect_pdf_paths(urls)
-            if pdfs:
-                self.add_pdf_files(pdfs)
+            if _has_any_pdf(urls):
+                self.handle_dropped_paths(urls)
                 event.acceptProposedAction()
                 return
         event.ignore()
+
+    def handle_dropped_paths(self, raw_paths: list[str]) -> None:
+        """Verarbeitet abgelegte Dateien/Ordner und fragt bei Unterordnern gezielt nach."""
+        top_pdfs, sub_pdfs, sub_dir_count = _scan_dropped_paths(raw_paths)
+        if not top_pdfs and not sub_pdfs:
+            return
+
+        if not sub_pdfs:
+            self.add_pdf_files(top_pdfs)
+            return
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(self._t("subfolder_title"))
+        if top_pdfs:
+            total = len(top_pdfs) + len(sub_pdfs)
+            box.setText(
+                self._t("subfolder_body_both", top=len(top_pdfs), sub=len(sub_pdfs), dirs=sub_dir_count)
+            )
+            btn_all = box.addButton(self._t("subfolder_btn_all", n=total), QMessageBox.ButtonRole.AcceptRole)
+            btn_top = box.addButton(self._t("subfolder_btn_top", n=len(top_pdfs)), QMessageBox.ButtonRole.ActionRole)
+            btn_cancel = box.addButton(self._t("btn_cancel"), QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(btn_all)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked == btn_all:
+                self.add_pdf_files(top_pdfs + sub_pdfs)
+            elif clicked == btn_top:
+                self.add_pdf_files(top_pdfs)
+            elif clicked == btn_cancel:
+                return
+        else:
+            box.setText(self._t("subfolder_body_only", sub=len(sub_pdfs), dirs=sub_dir_count))
+            btn_sub = box.addButton(
+                self._t("subfolder_btn_load_sub", n=len(sub_pdfs)), QMessageBox.ButtonRole.AcceptRole
+            )
+            box.addButton(self._t("btn_cancel"), QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(btn_sub)
+            box.exec()
+            if box.clickedButton() == btn_sub:
+                self.add_pdf_files(sub_pdfs)
 
     # --- Dateien hinzufügen & analysieren ---
 
@@ -469,43 +614,39 @@ class MainWindow(QMainWindow):
             for it in self.items
             if it.current_path.exists()
         }
-        added_any = False
+        jobs_to_enqueue: list[tuple[str, Path]] = []
 
-        for p in paths:
-            try:
-                norm_key = os.path.normcase(str(p.resolve()))
-            except OSError:
-                continue
-            if norm_key in existing_keys:
-                continue
-            existing_keys.add(norm_key)
+        self.table.setUpdatesEnabled(False)
+        try:
+            for p in paths:
+                try:
+                    norm_key = os.path.normcase(str(p.resolve()))
+                except OSError:
+                    continue
+                if norm_key in existing_keys:
+                    continue
+                existing_keys.add(norm_key)
 
-            item = PaperItem(original_path=p)
-            self.items.append(item)
-            row = self.table.rowCount()
-            self.table.insertRow(row)
-            self._populate_row(row, item)
-            self._start_analysis(item)
-            added_any = True
+                item = PaperItem(original_path=p)
+                item.status = RenameStatus.ANALYZING
+                item.status_message = self._t("analyzing_msg")
+                self.items.append(item)
+                row = self.table.rowCount()
+                self.table.insertRow(row)
+                self._populate_row(row, item)
+                jobs_to_enqueue.append((item.id, item.current_path))
+        finally:
+            self.table.setUpdatesEnabled(True)
 
-        if added_any:
+        if jobs_to_enqueue:
+            self.scheduler.enqueue_many(jobs_to_enqueue, self.settings, self.custom_journals)
             self._update_summary_and_buttons()
 
     def _start_analysis(self, item: PaperItem) -> None:
         item.status = RenameStatus.ANALYZING
         item.status_message = self._t("analyzing_msg")
         self._refresh_item_row(item.id)
-
-        worker = AnalyzePdfWorker(
-            item_id=item.id,
-            pdf_path=item.current_path,
-            settings=self.settings,
-            custom_journals=self.custom_journals,
-            config_store=self.config_store,
-        )
-        worker.signals.finished.connect(self._on_analysis_finished)
-        worker.signals.failed.connect(self._on_analysis_failed)
-        self.thread_pool.start(worker)
+        self.scheduler.enqueue(item.id, item.current_path, self.settings, self.custom_journals)
 
     def _find_item(self, item_id: str) -> tuple[int, PaperItem] | tuple[None, None]:
         for idx, it in enumerate(self.items):
@@ -513,7 +654,24 @@ class MainWindow(QMainWindow):
                 return idx, it
         return None, None
 
-    def _on_analysis_finished(self, item_id: str, metadata: PaperMetadata, target_filename: str) -> None:
+    def _on_fast_preview(self, item_id: str, metadata: PaperMetadata, target_filename: str) -> None:
+        """Zeigt nach Stufe 1 (PyMuPDF/Crossref) sofort eine Vorschau an, während die KI-Queue noch läuft."""
+        row, item = self._find_item(item_id)
+        if item is None or row is None:
+            return
+        item.metadata = metadata
+        item.target_filename = target_filename or item.current_path.name
+        item.status = RenameStatus.ANALYZING
+        item.status_message = self._t("ai_queued_msg")
+        self._populate_row(row, item)
+
+    def _on_analysis_finished(
+        self,
+        item_id: str,
+        metadata: PaperMetadata,
+        target_filename: str,
+        low_ram_fallback: bool = False,
+    ) -> None:
         row, item = self._find_item(item_id)
         if item is None or row is None:
             return
@@ -529,6 +687,9 @@ class MainWindow(QMainWindow):
         item.metadata = metadata
         item.target_filename = target_filename or item.current_path.name
         self._recompute_item_status(item)
+        if low_ram_fallback:
+            tag = self._t("low_ram_fallback_tag")
+            item.status_message = f"{item.status_message} · {tag}" if item.status_message else tag
         self._populate_row(row, item)
         self._update_summary_and_buttons()
 
@@ -540,6 +701,65 @@ class MainWindow(QMainWindow):
         item.status_message = error_msg
         item.selected = False
         self._populate_row(row, item)
+        self._update_summary_and_buttons()
+
+    def _on_scheduler_progress(
+        self,
+        done: int,
+        total: int,
+        ai_pending: int,
+        mode: str,
+        resources: SystemResources,
+        paused: bool,
+    ) -> None:
+        self._last_sched_state = (done, total, ai_pending, mode, resources, paused)
+        if total <= 0 or (done >= total and not self.scheduler.is_busy):
+            self.sched_bar.hide()
+            return
+        self.sched_progress.setRange(0, max(1, total))
+        self.sched_progress.setValue(min(done, total))
+        self._refresh_scheduler_bar_labels()
+        self.sched_bar.show()
+
+    def _refresh_scheduler_bar_labels(self) -> None:
+        done, total, ai_pending, mode, resources, paused = self._last_sched_state
+        self.sched_pause_btn.setText(self._t("btn_resume") if paused else self._t("btn_pause"))
+        if total <= 0:
+            return
+        if paused:
+            parts = [self._t("sched_paused", done=done, total=total)]
+        else:
+            parts = [self._t("sched_progress", done=done, total=total)]
+        if ai_pending > 0:
+            parts.append(self._t("sched_ai_queue", n=ai_pending))
+        if resources is not None and not paused:
+            ram_gb = resources.ram_available_mb / 1024.0
+            mode_key = f"sched_mode_{mode}"
+            parts.append(self._t(mode_key, cpu=resources.cpu_percent, ram=ram_gb))
+        self.sched_status_lbl.setText("  ·  ".join(parts))
+
+    def _on_pause_resume_clicked(self) -> None:
+        if self.scheduler.is_paused:
+            self.scheduler.resume()
+        else:
+            self.scheduler.pause()
+
+    def _on_cancel_analysis_clicked(self) -> None:
+        unstarted_ids, stage1_settled = self.scheduler.cancel_all()
+        # Items, die Stufe 1 bereits abgeschlossen hatten, sauber mit Stufe-1-Ergebnis übernehmen
+        for item_id, meta, target in stage1_settled:
+            self._on_analysis_finished(item_id, meta, target)
+        # Noch gar nicht analysierte Warteschlangen-Einträge sauber entfernen
+        unstarted_set = set(unstarted_ids)
+        if unstarted_set:
+            self.table.setUpdatesEnabled(False)
+            try:
+                for row in range(len(self.items) - 1, -1, -1):
+                    if self.items[row].id in unstarted_set and self.items[row].status == RenameStatus.ANALYZING:
+                        self.items.pop(row)
+                        self.table.removeRow(row)
+            finally:
+                self.table.setUpdatesEnabled(True)
         self._update_summary_and_buttons()
 
     def _recompute_item_status(self, item: PaperItem) -> None:
@@ -614,7 +834,7 @@ class MainWindow(QMainWindow):
             orig_item.setForeground(QBrush(QColor("#475569")))
             self.table.setItem(row, COL_ORIGINAL, orig_item)
 
-            target_display = item.target_filename if item.status != RenameStatus.ANALYZING else "…"
+            target_display = item.target_filename or "…"
             target_item = QTableWidgetItem(target_display)
             t_font = QFont()
             t_font.setBold(item.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.LOCKED_PENDING))
@@ -1099,7 +1319,8 @@ class MainWindow(QMainWindow):
 
     def _remove_row(self, row: int) -> None:
         if 0 <= row < len(self.items):
-            self.items.pop(row)
+            removed = self.items.pop(row)
+            self.scheduler.remove_item(removed.id)
             self.table.removeRow(row)
             self._save_pending_renames()
             self._update_summary_and_buttons()
@@ -1123,6 +1344,7 @@ class MainWindow(QMainWindow):
             )
             if ans != QMessageBox.StandardButton.Yes:
                 return
+        self.scheduler.cancel_all()
         self.items.clear()
         self.table.setRowCount(0)
         self.lock_timer.stop()
@@ -1291,5 +1513,5 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self.lock_timer.stop()
-        LocalTitleLLM.unload()
+        self.scheduler.shutdown()
         super().closeEvent(event)

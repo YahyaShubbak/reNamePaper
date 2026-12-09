@@ -26,8 +26,10 @@ Buch:  Jahr-Autor-Titel-Auflage.pdf
   - Trennzeichen (`-`, `_`, Leerzeichen, ` - `), Unterstriche statt Leerzeichen, Journal-Punkte entfernen, Buch-Auflagenstil (`Auf.2`, `Aufl.2`, `Ed.2`, weglassen)
 - **Automatisch wachsende Journal-Liste (ISO-4):** Eingebautes Wörterbuch + LTWA-Regelwerk. Journals geladener Paper werden automatisch in den Einstellungen ergänzt (mit Filter) und können jederzeit individuell überschrieben werden.
 - **Zweisprachige Oberfläche (DE / EN):** Direkter Sprachumschalter (Flagge) in der Kopfzeile.
-- **Drag & Drop, Warnungen & geöffnete PDFs (Windows & Linux):**
-  - Ein oder mehrere PDFs (oder Ordner) ablegen, Vorschau prüfen, per **Rechtsklick / Doppelklick** bearbeiten.
+- **Drag & Drop (inkl. Unterordner) & adaptiver Ressourcen-Scheduler:**
+  - Einzelne PDFs, ganze Ordner oder verschachtelte Unterordner ablegen (bei Unterordnern mit Rückfrage).
+  - **Zweistufige Queue (Fast Lane + KI Lane):** Schnelle PDFs (PyMuPDF/Crossref) werden sofort fertig, ohne hinter KI-Jobs zu warten. Ein eingebauter CPU-/RAM-Monitor (ohne Zusatzpakete) passt Parallelität und Pacing dynamisch an die Systemlast an, weicht bei knappem RAM (< 2 GB frei) automatisch auf den 0-MB-Regelkürzer aus, bietet **Pause / Abbrechen** und gibt den Modell-RAM nach 60 s Leerlauf automatisch wieder frei.
+  - Vorschau prüfen, per **Rechtsklick / Doppelklick** bearbeiten.
   - Fehlende Felder werden hervorgehoben (nachtragbar oder ignorierbar).
   - Noch geöffnete PDFs werden erkannt (Windows: Restart Manager API; Linux: `/proc/<pid>/fd`, z. B. Evince, Okular, Firefox), lösen eine Warnung inkl. Programmnamen aus und werden automatisch umbenannt, sobald die Datei geschlossen wird (Warteschlange bleibt auch über Neustarts erhalten).
 - **Sicherheitsnetz & Datenintegrität:** Kein Überschreiben bestehender Dateien (atomares Umbenennen ohne Overwrite auf Linux/macOS & Windows), Schutz vor Path-Traversal/Symlink-Überschreibungen, Windows-/Linux-Pfad- und UTF-8-Byte-Limits sowie **Rückgängig**-Funktion.

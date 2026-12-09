@@ -32,6 +32,7 @@ import requests
 
 from . import __version__
 from .config import get_config_dir
+from .resources import recommended_llama_parallel_slots
 
 _USER_AGENT = f"ReNamePaper/{__version__}"
 _TRUSTED_DOWNLOAD_HOSTS: tuple[str, ...] = (
@@ -487,14 +488,26 @@ def _find_free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _lower_posix_priority() -> None:
+    """Senkt die Prozesspriorität des llama-server-Kindprozesses auf Linux/macOS (hält den Desktop flüssig)."""
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+
+
 class LocalTitleLLM:
-    """Thread-sicherer Verwalter für den lokalen llama-server-Kindprozess (Qwen3.5-2B)."""
+    """Thread-sicherer Verwalter für den lokalen llama-server-Kindprozess (Qwen3.5-2B) mit Continuous-Batching-Slots."""
 
     _lock = threading.Lock()
     _proc: subprocess.Popen[bytes] | None = None
     _port: int = 0
     _loaded_path: str = ""
     _api_key: str = ""
+    _parallel_slots: int = 1
+    _slot_sem: threading.Semaphore = threading.Semaphore(1)
+    _in_flight: int = 0
+    _last_used_monotonic: float = 0.0
 
     @classmethod
     def _stop_server_unlocked(cls) -> None:
@@ -503,6 +516,8 @@ class LocalTitleLLM:
         cls._port = 0
         cls._loaded_path = ""
         cls._api_key = ""
+        cls._parallel_slots = 1
+        cls._last_used_monotonic = 0.0
         if proc is None:
             return
         try:
@@ -517,10 +532,40 @@ class LocalTitleLLM:
             pass
 
     @classmethod
+    def is_loaded(cls) -> bool:
+        """Gibt True zurück, wenn llama-server aktuell im Hintergrund läuft."""
+        with cls._lock:
+            return cls._proc is not None and cls._proc.poll() is None
+
+    @classmethod
+    def get_parallel_slots(cls) -> int:
+        """Aktive (oder empfohlene) Parallel-Slots des lokalen llama-server."""
+        with cls._lock:
+            if cls._proc is not None and cls._proc.poll() is None:
+                return cls._parallel_slots
+        return recommended_llama_parallel_slots()
+
+    @classmethod
     def unload(cls) -> None:
         """Beendet den Hintergrundprozess sauber und gibt den Arbeitsspeicher frei."""
         with cls._lock:
             cls._stop_server_unlocked()
+
+    @classmethod
+    def unload_if_idle(cls, idle_seconds: float = 60.0) -> bool:
+        """Entlädt llama-server automatisch nach längerem Leerlauf, um ~1,6 GB RAM freizugeben."""
+        with cls._lock:
+            if cls._proc is None:
+                return False
+            if cls._proc.poll() is not None:
+                cls._stop_server_unlocked()
+                return False
+            if cls._in_flight > 0:
+                return False
+            if cls._last_used_monotonic > 0.0 and (time.monotonic() - cls._last_used_monotonic) >= idle_seconds:
+                cls._stop_server_unlocked()
+                return True
+            return False
 
     @classmethod
     def _ensure_server_running(cls, model_path: Path) -> str | None:
@@ -537,7 +582,10 @@ class LocalTitleLLM:
         port = _find_free_port()
         api_key = secrets.token_hex(24)
         cpu_count = os.cpu_count() or 4
-        n_threads = max(2, min(cpu_count, 8))
+        # Nicht alle Kerne voll auslasten, damit das System beim Batch-Scannen flüssig bleibt
+        n_threads = max(2, min(max(2, cpu_count - 2), 8))
+        parallel_slots = recommended_llama_parallel_slots(cpu_count=cpu_count)
+        ctx_total = 2048 * parallel_slots
 
         cmd = [
             str(server_exe),
@@ -545,7 +593,8 @@ class LocalTitleLLM:
             "--host", "127.0.0.1",
             "--port", str(port),
             "--api-key", api_key,
-            "-c", "2048",
+            "--parallel", str(parallel_slots),
+            "-c", str(ctx_total),
             "-b", "256",
             "-t", str(n_threads),
             "-ngl", "0",
@@ -560,7 +609,11 @@ class LocalTitleLLM:
             "stderr": subprocess.DEVNULL,
         }
         if sys.platform == "win32":
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            create_no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            below_normal = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+            popen_kwargs["creationflags"] = create_no_win | below_normal
+        else:
+            popen_kwargs["preexec_fn"] = _lower_posix_priority
 
         env = os.environ.copy()
         if sys.platform != "win32":
@@ -586,6 +639,9 @@ class LocalTitleLLM:
                     cls._port = port
                     cls._loaded_path = resolved
                     cls._api_key = api_key
+                    cls._parallel_slots = parallel_slots
+                    cls._slot_sem = threading.Semaphore(parallel_slots)
+                    cls._last_used_monotonic = time.monotonic()
                     return base_url
             except Exception:
                 pass
@@ -603,11 +659,28 @@ class LocalTitleLLM:
         return None
 
     @classmethod
+    def _acquire_server(cls, model_path: Path) -> tuple[str, str, threading.Semaphore] | None:
+        with cls._lock:
+            base_url = cls._ensure_server_running(model_path)
+            if not base_url:
+                return None
+            cls._in_flight += 1
+            cls._last_used_monotonic = time.monotonic()
+            return base_url, cls._api_key, cls._slot_sem
+
+    @classmethod
+    def _release_server(cls) -> None:
+        with cls._lock:
+            cls._in_flight = max(0, cls._in_flight - 1)
+            cls._last_used_monotonic = time.monotonic()
+
+    @classmethod
     def _chat_completion(
         cls,
         base_url: str,
         messages: list[dict[str, str]],
         max_tokens: int,
+        api_key: str = "",
     ) -> str:
         payload: dict[str, Any] = {
             "messages": messages,
@@ -618,12 +691,12 @@ class LocalTitleLLM:
             "stop": ["\n", "<|im_end|>"],
             "chat_template_kwargs": {"enable_thinking": False},
         }
-        headers = {"Authorization": f"Bearer {cls._api_key}"} if cls._api_key else {}
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         resp = _LOCAL_SESSION.post(
             f"{base_url}/v1/chat/completions",
             json=payload,
             headers=headers,
-            timeout=25.0,
+            timeout=30.0,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -680,17 +753,17 @@ class LocalTitleLLM:
         )
         user_prompt = "\n".join(user_parts)
 
-        with cls._lock:
-            try:
-                base_url = cls._ensure_server_running(model_path)
-                if not base_url:
-                    return None
-
+        acquired = cls._acquire_server(model_path)
+        if not acquired:
+            return None
+        base_url, api_key, slot_sem = acquired
+        try:
+            with slot_sem:
                 messages = [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ]
-                raw = cls._chat_completion(base_url, messages, max_tokens=44)
+                raw = cls._chat_completion(base_url, messages, max_tokens=44, api_key=api_key)
                 result = _clean_llm_output(raw)
 
                 if result and len(result) > target_budget:
@@ -705,15 +778,17 @@ class LocalTitleLLM:
                             ),
                         }
                     )
-                    raw2 = cls._chat_completion(base_url, messages, max_tokens=36)
+                    raw2 = cls._chat_completion(base_url, messages, max_tokens=36, api_key=api_key)
                     result2 = _clean_llm_output(raw2)
                     if result2 and len(result2) < len(result):
                         result = result2
 
                 if result and len(result) >= 8:
                     return result
-            except Exception:
-                return None
+        except Exception:
+            return None
+        finally:
+            cls._release_server()
 
         return None
 
@@ -759,11 +834,12 @@ class LocalTitleLLM:
             hint_line += f" Suspected type: {hint_doc_type}."
         user_prompt = f"{hint_line}\n\nExtracted PDF front-matter text:\n{excerpt}\n\nJSON:"
 
-        with cls._lock:
-            try:
-                base_url = cls._ensure_server_running(model_path)
-                if not base_url:
-                    return None
+        acquired = cls._acquire_server(model_path)
+        if not acquired:
+            return None
+        base_url, api_key, slot_sem = acquired
+        try:
+            with slot_sem:
                 payload: dict[str, Any] = {
                     "messages": [
                         {"role": "system", "content": system_prompt},
@@ -773,18 +849,20 @@ class LocalTitleLLM:
                     "max_tokens": 220,
                     "chat_template_kwargs": {"enable_thinking": False},
                 }
-                headers = {"Authorization": f"Bearer {cls._api_key}"} if cls._api_key else {}
+                headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
                 resp = _LOCAL_SESSION.post(
                     f"{base_url}/v1/chat/completions",
                     json=payload,
                     headers=headers,
-                    timeout=30.0,
+                    timeout=35.0,
                 )
                 resp.raise_for_status()
                 raw = str(resp.json()["choices"][0]["message"].get("content") or "")
                 return _parse_llm_metadata_json(raw)
-            except Exception:
-                return None
+        except Exception:
+            return None
+        finally:
+            cls._release_server()
 
 
 def _parse_llm_metadata_json(raw: str) -> dict[str, str] | None:
