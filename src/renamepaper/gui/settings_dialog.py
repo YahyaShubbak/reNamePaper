@@ -1,10 +1,9 @@
-"""Einstellungsdialog (Hybrid-Modus, Titellänge, lokales Qwen2.5-3B-Modell, Journal-Abkürzungen)."""
+"""Einstellungsdialog (Hybrid-Modus, Titellänge, lokales Qwen3.5-2B-Modell, Journal-Abkürzungen, DE/EN)."""
 
 from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
-import sys
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
@@ -27,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..i18n import norm_lang, tr
 from ..local_llm import (
     MODEL_DISPLAY_NAME,
     MODEL_SHORT_NAME,
@@ -43,14 +43,14 @@ from ..models import AppSettings
 
 
 class _ModelDownloadThread(QThread):
-    progress = Signal(int, int)  # downloaded_mb, total_mb (oder bytes skaliert)
     percent = Signal(int, str)
     completed = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, target_path: Path) -> None:
+    def __init__(self, target_path: Path, lang: str = "de") -> None:
         super().__init__()
         self.target_path = target_path
+        self.lang = norm_lang(lang)
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -62,9 +62,9 @@ class _ModelDownloadThread(QThread):
             if total > 0:
                 tot_mb = total / (1024 * 1024)
                 pct = min(100, int((downloaded * 100) / total))
-                self.percent.emit(pct, f"Lade herunter… {dl_mb:.0f} / {tot_mb:.0f} MB ({pct} %)")
+                self.percent.emit(pct, tr(self.lang, "set_dl_model_pct", dl=dl_mb, tot=tot_mb, pct=pct))
             else:
-                self.percent.emit(0, f"Lade herunter… {dl_mb:.0f} MB")
+                self.percent.emit(0, tr(self.lang, "set_dl_model_mb", dl=dl_mb))
 
         try:
             if not is_runtime_ready():
@@ -73,9 +73,9 @@ class _ModelDownloadThread(QThread):
                     if total > 0:
                         tot_mb = total / (1024 * 1024)
                         pct = min(100, int((downloaded * 100) / total))
-                        self.percent.emit(pct, f"Lade KI-Engine (llama.cpp)… {dl_mb:.0f} / {tot_mb:.0f} MB ({pct} %)")
+                        self.percent.emit(pct, tr(self.lang, "set_dl_engine_pct", dl=dl_mb, tot=tot_mb, pct=pct))
                     else:
-                        self.percent.emit(0, f"Lade KI-Engine… {dl_mb:.0f} MB")
+                        self.percent.emit(0, tr(self.lang, "set_dl_engine_mb", dl=dl_mb))
 
                 download_llama_runtime(
                     progress_callback=_on_rt_progress,
@@ -89,9 +89,10 @@ class _ModelDownloadThread(QThread):
             )
             self.completed.emit(str(dest))
         except InterruptedError:
-            self.failed.emit("Download abgebrochen.")
+            self.failed.emit("Download cancelled." if self.lang == "en" else "Download abgebrochen.")
         except Exception as exc:
-            self.failed.emit(f"Download fehlgeschlagen: {exc}")
+            prefix = "Download failed" if self.lang == "en" else "Download fehlgeschlagen"
+            self.failed.emit(f"{prefix}: {exc}")
 
 
 class SettingsDialog(QDialog):
@@ -105,15 +106,19 @@ class SettingsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.settings = deepcopy(settings)
+        self.lang = norm_lang(settings.language)
         self.custom_journals = dict(custom_journals)
         self._download_thread: _ModelDownloadThread | None = None
 
-        self.setWindowTitle("Einstellungen – RenamePaper")
-        self.setMinimumSize(600, 500)
+        self.setWindowTitle(self._t("settings_title"))
+        self.setMinimumSize(620, 520)
         self.setModal(True)
 
         self._build_ui()
         self._load_values()
+
+    def _t(self, key: str, **kwargs) -> str:
+        return tr(self.lang, key, **kwargs)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -127,49 +132,39 @@ class SettingsDialog(QDialog):
         g_layout = QVBoxLayout(general_tab)
         g_layout.setSpacing(12)
 
-        extraction_group = QGroupBox("Metadaten-Extraktion")
+        extraction_group = QGroupBox(self._t("grp_extraction"))
         ex_layout = QVBoxLayout(extraction_group)
-        self.online_cb = QCheckBox("Online DOI-Abfrage über Crossref aktivieren (Hybrid-Modus)")
-        online_hint = QLabel(
-            "Es wird ausschließlich die erkannte DOI-Nummer an api.crossref.org gesendet – "
-            "niemals die PDF-Datei. Ohne DOI oder ohne Internet greift automatisch der Offline-Parser."
-        )
+        self.online_cb = QCheckBox(self._t("set_online_cb"))
+        online_hint = QLabel(self._t("set_online_hint"))
         online_hint.setWordWrap(True)
         online_hint.setStyleSheet("color: #64748b; font-size: 11px; margin-left: 20px;")
         ex_layout.addWidget(self.online_cb)
         ex_layout.addWidget(online_hint)
         g_layout.addWidget(extraction_group)
 
-        format_group = QGroupBox("Dateinamen-Formatierung")
+        format_group = QGroupBox(self._t("grp_formatting"))
         f_form = QFormLayout(format_group)
         f_form.setSpacing(8)
 
         self.max_title_spin = QSpinBox()
         self.max_title_spin.setRange(30, 160)
-        self.max_title_spin.setSuffix(" Zeichen")
-        f_form.addRow("Titel kürzen ab:", self.max_title_spin)
+        self.max_title_spin.setSuffix(self._t("set_chars_suffix"))
+        f_form.addRow(self._t("set_max_title"), self.max_title_spin)
 
-        self.underscores_cb = QCheckBox("Unterstriche (_) statt Leerzeichen verwenden")
+        self.underscores_cb = QCheckBox(self._t("set_underscores"))
         f_form.addRow("", self.underscores_cb)
 
-        self.confirm_warn_cb = QCheckBox("Vor Umbenennen nachfragen, falls Angaben fehlen")
+        self.confirm_warn_cb = QCheckBox(self._t("set_confirm_warn"))
         f_form.addRow("", self.confirm_warn_cb)
         g_layout.addWidget(format_group)
 
-        # Lokales KI-Modell (Qwen2.5-3B-Instruct direkt integriert)
-        llm_group = QGroupBox(f"Integriertes lokales KI-Modell ({MODEL_DISPLAY_NAME})")
+        llm_group = QGroupBox(self._t("grp_llm", model=MODEL_DISPLAY_NAME))
         llm_layout = QVBoxLayout(llm_group)
         llm_layout.setSpacing(6)
 
-        self.llm_enabled_cb = QCheckBox(
-            f"Lange Titel lokal mit {MODEL_SHORT_NAME} inhaltlich zusammenfassen (ohne Ollama)"
-        )
-        self.llm_abstract_cb = QCheckBox(
-            "Abstract und Keywords aus der PDF für präzisere Zusammenfassungen einbeziehen"
-        )
-        self.llm_extract_cb = QCheckBox(
-            "Fehlende Metadaten per KI auslesen (falls keine DOI gefunden oder bei Büchern)"
-        )
+        self.llm_enabled_cb = QCheckBox(self._t("set_llm_enable", model=MODEL_SHORT_NAME))
+        self.llm_abstract_cb = QCheckBox(self._t("set_llm_abstract"))
+        self.llm_extract_cb = QCheckBox(self._t("set_llm_extract"))
         llm_layout.addWidget(self.llm_enabled_cb)
         llm_layout.addWidget(self.llm_abstract_cb)
         llm_layout.addWidget(self.llm_extract_cb)
@@ -190,11 +185,11 @@ class SettingsDialog(QDialog):
         llm_layout.addWidget(self.download_status_lbl)
 
         llm_btns = QHBoxLayout()
-        self.download_btn = QPushButton(f"⬇ Modell herunterladen ({MODEL_SIZE_HINT})")
-        self.cancel_dl_btn = QPushButton("Abbrechen")
+        self.download_btn = QPushButton(self._t("set_model_dl_btn", size=MODEL_SIZE_HINT))
+        self.cancel_dl_btn = QPushButton(self._t("btn_cancel"))
         self.cancel_dl_btn.hide()
-        self.pick_gguf_btn = QPushButton("📂 GGUF wählen…")
-        self.delete_model_btn = QPushButton("🗑️ Modell löschen")
+        self.pick_gguf_btn = QPushButton(self._t("set_pick_gguf"))
+        self.delete_model_btn = QPushButton(self._t("set_delete_model"))
         llm_btns.addWidget(self.download_btn)
         llm_btns.addWidget(self.cancel_dl_btn)
         llm_btns.addWidget(self.pick_gguf_btn)
@@ -204,31 +199,30 @@ class SettingsDialog(QDialog):
 
         g_layout.addWidget(llm_group)
         g_layout.addStretch(1)
-        tabs.addTab(general_tab, "Allgemein")
+        tabs.addTab(general_tab, self._t("tab_general"))
 
         # --- Tab 2: Eigene Journal-Abkürzungen ---
         journals_tab = QWidget()
         j_layout = QVBoxLayout(journals_tab)
         j_layout.setSpacing(8)
 
-        j_hint = QLabel(
-            "Hier kannst du eigene Abkürzungen für Journals festlegen oder bestehende überschreiben "
-            '(z. B. "Journal of Magnetism and Magnetic Materials" → "J. Magn. Magn. Mater." oder "JMMM").'
-        )
+        j_hint = QLabel(self._t("set_journals_hint"))
         j_hint.setWordWrap(True)
         j_hint.setStyleSheet("color: #475569; font-size: 12px;")
         j_layout.addWidget(j_hint)
 
         self.journal_table = QTableWidget(0, 2)
-        self.journal_table.setHorizontalHeaderLabels(["Voller Journalname", "Gewünschte Abkürzung"])
+        self.journal_table.setHorizontalHeaderLabels(
+            [self._t("set_journals_col1"), self._t("set_journals_col2")]
+        )
         self.journal_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.journal_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.journal_table.verticalHeader().setVisible(False)
         j_layout.addWidget(self.journal_table, 1)
 
         j_btns = QHBoxLayout()
-        add_j_btn = QPushButton("+ Eintrag hinzufügen")
-        rem_j_btn = QPushButton("− Markierte entfernen")
+        add_j_btn = QPushButton(self._t("set_journals_add"))
+        rem_j_btn = QPushButton(self._t("set_journals_rem"))
         j_btns.addWidget(add_j_btn)
         j_btns.addWidget(rem_j_btn)
         j_btns.addStretch(1)
@@ -237,14 +231,13 @@ class SettingsDialog(QDialog):
         add_j_btn.clicked.connect(self._on_add_journal_row)
         rem_j_btn.clicked.connect(self._on_remove_journal_rows)
 
-        tabs.addTab(journals_tab, "Journal-Abkürzungen")
+        tabs.addTab(journals_tab, self._t("tab_journals"))
         root.addWidget(tabs, 1)
 
-        # Speichern / Abbrechen
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
-        cancel_btn = QPushButton("Abbrechen")
-        self.save_btn = QPushButton("Speichern")
+        cancel_btn = QPushButton(self._t("btn_cancel"))
+        self.save_btn = QPushButton(self._t("btn_save"))
         self.save_btn.setDefault(True)
         self.save_btn.setStyleSheet(
             "QPushButton { background: #2563eb; color: white; border: none; border-radius: 5px; "
@@ -292,29 +285,22 @@ class SettingsDialog(QDialog):
 
         if has_runtime and ready:
             size_gb = get_model_size_mb(self.settings.local_llm_model_path) / 1024.0
-            self.model_status_lbl.setText(
-                f"✅ KI-Engine & Modell bereit ({size_gb:.2f} GB) — {model_path}"
-            )
+            self.model_status_lbl.setText(self._t("set_model_ready", gb=size_gb, path=model_path))
             self.model_status_lbl.setStyleSheet("color: #15803d; font-size: 12px;")
             self.download_btn.setEnabled(False)
-            self.download_btn.setText("✅ Modell & Engine installiert")
+            self.download_btn.setText(self._t("set_model_ready_btn"))
             self.delete_model_btn.setEnabled(True)
         elif ready and not has_runtime:
-            self.model_status_lbl.setText(
-                "ℹ Modell vorhanden, aber die offizielle llama.cpp-Engine (~25 MB) fehlt noch."
-            )
+            self.model_status_lbl.setText(self._t("set_engine_missing"))
             self.model_status_lbl.setStyleSheet("color: #b45309; font-size: 12px;")
             self.download_btn.setEnabled(True)
-            self.download_btn.setText("⬇ KI-Engine herunterladen (~25 MB)")
+            self.download_btn.setText(self._t("set_engine_dl_btn"))
             self.delete_model_btn.setEnabled(True)
         else:
-            self.model_status_lbl.setText(
-                "ℹ Modell noch nicht heruntergeladen – solange greift der Offline-Regelkürzer.\n"
-                f"Zielpfad: {model_path}"
-            )
+            self.model_status_lbl.setText(self._t("set_model_missing", path=model_path))
             self.model_status_lbl.setStyleSheet("color: #475569; font-size: 12px;")
             self.download_btn.setEnabled(True)
-            self.download_btn.setText(f"⬇ KI-Engine & Modell laden ({MODEL_SIZE_HINT})")
+            self.download_btn.setText(self._t("set_model_dl_btn", size=MODEL_SIZE_HINT))
             self.delete_model_btn.setEnabled(False)
 
     def _on_download_model(self) -> None:
@@ -328,10 +314,10 @@ class SettingsDialog(QDialog):
         self.cancel_dl_btn.show()
         self.download_progress.setValue(0)
         self.download_progress.show()
-        self.download_status_lbl.setText("Verbinde mit Hugging Face…")
+        self.download_status_lbl.setText(self._t("set_connecting"))
         self.download_status_lbl.show()
 
-        self._download_thread = _ModelDownloadThread(target)
+        self._download_thread = _ModelDownloadThread(target, lang=self.lang)
         self._download_thread.percent.connect(self._on_download_progress)
         self._download_thread.completed.connect(self._on_download_completed)
         self._download_thread.failed.connect(self._on_download_failed)
@@ -340,7 +326,7 @@ class SettingsDialog(QDialog):
     def _on_cancel_download(self) -> None:
         if self._download_thread and self._download_thread.isRunning():
             self._download_thread.cancel()
-            self.download_status_lbl.setText("Breche Download ab…")
+            self.download_status_lbl.setText(self._t("set_cancelling"))
 
     def _on_download_progress(self, pct: int, text: str) -> None:
         self.download_progress.setValue(pct)
@@ -355,8 +341,8 @@ class SettingsDialog(QDialog):
         self._refresh_model_status()
         QMessageBox.information(
             self,
-            "Download abgeschlossen",
-            f"{MODEL_DISPLAY_NAME} wurde erfolgreich heruntergeladen:\n{dest_path}",
+            self._t("set_dl_done_title"),
+            self._t("set_dl_done_body", model=MODEL_DISPLAY_NAME, path=dest_path),
         )
 
     def _on_download_failed(self, msg: str) -> None:
@@ -366,15 +352,15 @@ class SettingsDialog(QDialog):
         self.pick_gguf_btn.setEnabled(True)
         self.save_btn.setEnabled(True)
         self._refresh_model_status()
-        if "abgebrochen" not in msg.lower():
-            QMessageBox.warning(self, "Modell-Download", msg)
+        if "abgebrochen" not in msg.lower() and "cancelled" not in msg.lower():
+            QMessageBox.warning(self, self._t("set_dl_fail_title"), msg)
 
     def _on_pick_gguf(self) -> None:
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Lokale GGUF-Modelldatei auswählen",
+            self._t("set_pick_gguf_title"),
             str(resolve_model_path(self.settings.local_llm_model_path).parent),
-            "GGUF-Modelle (*.gguf)",
+            "GGUF (*.gguf)",
         )
         if file_path:
             self.settings.local_llm_model_path = file_path
@@ -387,8 +373,8 @@ class SettingsDialog(QDialog):
             return
         ans = QMessageBox.question(
             self,
-            "Lokales Modell löschen",
-            f"Möchtest du die lokale Modelldatei wirklich löschen?\n\n{path}",
+            self._t("set_del_model_title"),
+            self._t("set_del_model_body", path=path),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -398,7 +384,7 @@ class SettingsDialog(QDialog):
                 path.unlink(missing_ok=True)
                 self.settings.local_llm_model_path = ""
             except OSError as exc:
-                QMessageBox.warning(self, "Fehler beim Löschen", str(exc))
+                QMessageBox.warning(self, self._t("set_del_err_title"), str(exc))
             self._refresh_model_status()
 
     def _on_add_journal_row(self) -> None:

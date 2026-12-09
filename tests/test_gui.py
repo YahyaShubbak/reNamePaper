@@ -133,3 +133,43 @@ def test_main_window_persists_and_restores_pending_locked_rename(tmp_path: Path)
     assert not pdf.exists()
     assert store.load_pending_renames() == []
     win.close()
+
+
+def test_language_flag_toggle_switches_gui_between_de_and_en(tmp_path: Path):
+    _ensure_qapp()
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    win = MainWindow(config_store=store)
+
+    # Standardmäßig Deutsch + Version 0.7 sichtbar
+    assert win.lang == "de"
+    assert win.version_lbl.text() == "v0.7"
+    assert "Umbenennen" in win.windowTitle()
+    assert win.clear_all_btn.text() == "Liste leeren"
+    assert win.settings_btn.text() == "⚙ Einstellungen"
+    assert not win.lang_btn.icon().isNull()
+
+    # Klick auf Deutschlandflagge -> Englandflagge & englische GUI
+    win.lang_btn.click()
+    assert win.lang == "en"
+    assert store.load_settings().language == "en"
+    assert "Rename PDF Papers" in win.windowTitle()
+    assert win.clear_all_btn.text() == "Clear All"
+    assert win.settings_btn.text() == "⚙ Settings"
+    assert "Drag & drop" in win.drop_zone.title_lbl.text()
+
+    # Auch Dialoge laufen auf Englisch
+    s_dlg = SettingsDialog(win.settings, {})
+    assert s_dlg.windowTitle() == "Settings – RenamePaper"
+    s_dlg.close()
+
+    pdf = tmp_path / "demo.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    e_dlg = EditPaperDialog(PaperItem(original_path=pdf), win.settings)
+    assert e_dlg.windowTitle() == "Edit Metadata"
+    e_dlg.close()
+
+    # Erneuter Klick -> zurück auf Deutsch
+    win.lang_btn.click()
+    assert win.lang == "de"
+    assert win.clear_all_btn.text() == "Liste leeren"
+    win.close()

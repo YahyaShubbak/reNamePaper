@@ -190,6 +190,7 @@ class PaperItem:
 
 @dataclass
 class AppSettings:
+    language: str = "de"
     online_doi_lookup: bool = True
     max_title_length: int = 70
     use_underscores: bool = False

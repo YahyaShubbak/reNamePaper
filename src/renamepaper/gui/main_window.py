@@ -1,4 +1,4 @@
-"""Hauptfenster für RenamePaper: Drag & Drop, Vorschau-Tabelle, Kontextmenü, Lock-Warteschlange & Undo."""
+"""Hauptfenster für RenamePaper: Drag & Drop, Vorschau-Tabelle, Kontextmenü, Lock-Warteschlange, Undo & DE/EN-Sprachumschalter."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-from PySide6.QtCore import QPoint, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -28,9 +28,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..config import ConfigStore
 from ..file_lock import suggest_unique_target, try_rename_pdf
 from ..formatter import build_filename
+from ..i18n import format_missing_warning, make_flag_icon, norm_lang, status_label, tr
 from ..journals import abbreviate_journal
 from ..local_llm import MODEL_DISPLAY_NAME, MODEL_SHORT_NAME, LocalTitleLLM, is_llama_cpp_available, is_model_ready
 from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, RenameStatus
@@ -46,15 +48,14 @@ COL_ORIGINAL = 2
 COL_TARGET = 3
 COL_INFO = 4
 
-_STATUS_META: dict[RenameStatus, tuple[str, str, str]] = {
-    # status: (label, text_color, bg_color)
-    RenameStatus.ANALYZING: ("⏳ Analysiere...", "#1d4ed8", "#eff6ff"),
-    RenameStatus.READY: ("● Bereit", "#15803d", "#f0fdf4"),
-    RenameStatus.WARNING: ("⚠ Warnung", "#b45309", "#fffbeb"),
-    RenameStatus.LOCKED_PENDING: ("🔒 Gesperrt", "#c2410c", "#fff7ed"),
-    RenameStatus.RENAMED: ("✅ Umbenannt", "#047857", "#ecfdf5"),
-    RenameStatus.UNCHANGED: ("— Unverändert", "#475569", "#f8fafc"),
-    RenameStatus.ERROR: ("✖ Fehler", "#b91c1c", "#fef2f2"),
+_STATUS_COLORS: dict[RenameStatus, tuple[str, str]] = {
+    RenameStatus.ANALYZING: ("#1d4ed8", "#eff6ff"),
+    RenameStatus.READY: ("#15803d", "#f0fdf4"),
+    RenameStatus.WARNING: ("#b45309", "#fffbeb"),
+    RenameStatus.LOCKED_PENDING: ("#c2410c", "#fff7ed"),
+    RenameStatus.RENAMED: ("#047857", "#ecfdf5"),
+    RenameStatus.UNCHANGED: ("#475569", "#f8fafc"),
+    RenameStatus.ERROR: ("#b91c1c", "#fef2f2"),
 }
 
 
@@ -106,7 +107,7 @@ class DropZoneWidget(QFrame):
         "}"
     )
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, lang: str = "de", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAcceptDrops(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -118,16 +119,25 @@ class DropZoneWidget(QFrame):
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.setSpacing(4)
 
-        title = QLabel("📄  PDF-Paper hier per Drag & Drop ablegen")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setStyleSheet("font-size: 15px; font-weight: 600; color: #0f172a; background: transparent; border: none;")
+        self.title_lbl = QLabel()
+        self.title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title_lbl.setStyleSheet(
+            "font-size: 15px; font-weight: 600; color: #0f172a; background: transparent; border: none;"
+        )
 
-        sub = QLabel("Einzelne Dateien, mehrere PDFs oder ganze Ordner — oder hier klicken zum Auswählen")
-        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sub.setStyleSheet("font-size: 12px; color: #64748b; background: transparent; border: none;")
+        self.sub_lbl = QLabel()
+        self.sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.sub_lbl.setStyleSheet(
+            "font-size: 12px; color: #64748b; background: transparent; border: none;"
+        )
 
-        layout.addWidget(title)
-        layout.addWidget(sub)
+        layout.addWidget(self.title_lbl)
+        layout.addWidget(self.sub_lbl)
+        self.set_language(lang)
+
+    def set_language(self, lang: str) -> None:
+        self.title_lbl.setText(tr(lang, "drop_title"))
+        self.sub_lbl.setText(tr(lang, "drop_sub"))
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
@@ -170,22 +180,23 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.config_store = config_store or ConfigStore()
         self.settings: AppSettings = self.config_store.load_settings()
+        self.settings.language = norm_lang(self.settings.language)
         self.custom_journals: dict[str, str] = self.config_store.load_custom_journals()
 
         self.items: list[PaperItem] = []
-        self.undo_stack: list[list[tuple[Path, Path]]] = []  # Liste von Batches: [(new_path, old_path)]
+        self.undo_stack: list[list[tuple[Path, Path]]] = []
         self._table_updating = False
 
         self.thread_pool = QThreadPool.globalInstance()
         self.thread_pool.setMaxThreadCount(4)
 
-        self.setWindowTitle("RenamePaper – PDF Paper Umbenennen")
-        self.resize(960, 620)
-        self.setMinimumSize(760, 460)
+        self.resize(980, 620)
+        self.setMinimumSize(780, 460)
         self.setAcceptDrops(True)
 
         self._apply_global_style()
         self._build_ui()
+        self._apply_language()
         self._setup_shortcuts()
 
         # Timer zum automatischen Nachführen gesperrter/geöffneter PDFs
@@ -193,18 +204,22 @@ class MainWindow(QMainWindow):
         self.lock_timer.setInterval(self.settings.retry_interval_ms)
         self.lock_timer.timeout.connect(self._process_pending_locks)
 
-        # Gespeicherte "Always on top"-Einstellung anwenden
         if self.settings.always_on_top:
             self.ontop_cb.setChecked(True)
 
-        # Evtl. aus voriger Sitzung verbliebene gesperrte Umbenennungen wiederherstellen
         self._restore_pending_renames()
 
-        # Evtl. per Kommandozeile / Drag auf start.bat übergebene Dateien laden
         if initial_files:
             pdfs = _collect_pdf_paths(initial_files)
             if pdfs:
                 self.add_pdf_files(pdfs)
+
+    @property
+    def lang(self) -> str:
+        return norm_lang(self.settings.language)
+
+    def _t(self, key: str, **kwargs) -> str:
+        return tr(self.lang, key, **kwargs)
 
     def _apply_global_style(self) -> None:
         self.setStyleSheet(
@@ -265,6 +280,16 @@ class MainWindow(QMainWindow):
                 background-color: #93c5fd;
                 color: #eff6ff;
             }
+            QPushButton#flagBtn {
+                background-color: #f8fafc;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 3px 6px;
+            }
+            QPushButton#flagBtn:hover {
+                background-color: #e2e8f0;
+                border-color: #94a3b8;
+            }
             """
         )
 
@@ -283,22 +308,27 @@ class MainWindow(QMainWindow):
         title_col.setSpacing(1)
         app_lbl = QLabel("RenamePaper")
         app_lbl.setStyleSheet("font-size: 17px; font-weight: 700; color: #0f172a;")
-        fmt_lbl = QLabel("Paper: Jahr-Autor-Journal-Vol-Pages-Titel  ·  Buch: Jahr-Autor-Titel-Auflage")
-        fmt_lbl.setStyleSheet("font-size: 11px; color: #64748b;")
+        self.fmt_lbl = QLabel()
+        self.fmt_lbl.setStyleSheet("font-size: 11px; color: #64748b;")
         title_col.addWidget(app_lbl)
-        title_col.addWidget(fmt_lbl)
+        title_col.addWidget(self.fmt_lbl)
         top_bar.addLayout(title_col, 1)
 
-        self.online_cb = QCheckBox("Online DOI (Crossref)")
+        # Flaggen-Sprachumschalter direkt neben Online DOI
+        self.lang_btn = QPushButton()
+        self.lang_btn.setObjectName("flagBtn")
+        self.lang_btn.setFixedSize(38, 28)
+        self.lang_btn.setIconSize(QSize(24, 16))
+        self.lang_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lang_btn.clicked.connect(self._on_toggle_language)
+        top_bar.addWidget(self.lang_btn)
+
+        self.online_cb = QCheckBox()
         self.online_cb.setChecked(self.settings.online_doi_lookup)
-        self.online_cb.setToolTip(
-            "Fragt gefundene DOIs bei api.crossref.org ab (Hybrid-Modus). "
-            "Deaktivieren für reinen Offline-Betrieb."
-        )
         self.online_cb.toggled.connect(self._on_online_toggled)
         top_bar.addWidget(self.online_cb)
 
-        self.ontop_cb = QCheckBox("Immer im Vordergrund")
+        self.ontop_cb = QCheckBox()
         self.ontop_cb.toggled.connect(self._on_always_on_top_toggled)
         top_bar.addWidget(self.ontop_cb)
 
@@ -307,15 +337,14 @@ class MainWindow(QMainWindow):
         self.llm_badge_btn.clicked.connect(self._open_settings)
         top_bar.addWidget(self.llm_badge_btn)
 
-        settings_btn = QPushButton("⚙ Einstellungen")
-        settings_btn.clicked.connect(self._open_settings)
-        top_bar.addWidget(settings_btn)
+        self.settings_btn = QPushButton()
+        self.settings_btn.clicked.connect(self._open_settings)
+        top_bar.addWidget(self.settings_btn)
 
         root.addLayout(top_bar)
-        self._update_llm_badge()
 
         # --- Drag & Drop Zone ---
-        self.drop_zone = DropZoneWidget()
+        self.drop_zone = DropZoneWidget(lang=self.lang)
         self.drop_zone.files_dropped.connect(self.add_pdf_files)
         self.drop_zone.clicked.connect(self._open_file_dialog)
         root.addWidget(self.drop_zone)
@@ -329,31 +358,30 @@ class MainWindow(QMainWindow):
         lb_layout.setContentsMargins(12, 7, 10, 7)
         self.lock_banner_lbl = QLabel()
         self.lock_banner_lbl.setWordWrap(True)
-        self.lock_banner_lbl.setStyleSheet("color: #9a3412; font-size: 12px; font-weight: 500; border: none; background: transparent;")
-        retry_now_btn = QPushButton("Jetzt prüfen")
-        retry_now_btn.setFixedHeight(26)
-        retry_now_btn.clicked.connect(self._process_pending_locks)
+        self.lock_banner_lbl.setStyleSheet(
+            "color: #9a3412; font-size: 12px; font-weight: 500; border: none; background: transparent;"
+        )
+        self.retry_now_btn = QPushButton()
+        self.retry_now_btn.setFixedHeight(26)
+        self.retry_now_btn.clicked.connect(self._process_pending_locks)
         lb_layout.addWidget(self.lock_banner_lbl, 1)
-        lb_layout.addWidget(retry_now_btn)
+        lb_layout.addWidget(self.retry_now_btn)
         self.lock_banner.hide()
         root.addWidget(self.lock_banner)
 
         # --- Hinweiszeile über der Tabelle ---
         table_hdr = QHBoxLayout()
-        lbl_list = QLabel("Vorschau der neuen Dateinamen")
-        lbl_list.setStyleSheet("font-weight: 600; color: #334155;")
-        lbl_tip = QLabel("Tipp: Rechtsklick oder Doppelklick auf eine Zeile zum Bearbeiten")
-        lbl_tip.setStyleSheet("font-size: 11px; color: #64748b;")
-        table_hdr.addWidget(lbl_list)
+        self.lbl_list = QLabel()
+        self.lbl_list.setStyleSheet("font-weight: 600; color: #334155;")
+        self.lbl_tip = QLabel()
+        self.lbl_tip.setStyleSheet("font-size: 11px; color: #64748b;")
+        table_hdr.addWidget(self.lbl_list)
         table_hdr.addStretch(1)
-        table_hdr.addWidget(lbl_tip)
+        table_hdr.addWidget(self.lbl_tip)
         root.addLayout(table_hdr)
 
         # --- Vorschau-Tabelle ---
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(
-            ["", "Status", "Aktueller Dateiname", "Vorgeschlagener neuer Name", "Hinweis / Quelle"]
-        )
         self.table.verticalHeader().setVisible(False)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -381,37 +409,97 @@ class MainWindow(QMainWindow):
         bottom_bar = QHBoxLayout()
         bottom_bar.setSpacing(8)
 
-        self.summary_lbl = QLabel("Keine Dateien geladen")
+        self.version_lbl = QLabel(f"v{__version__}")
+        self.version_lbl.setStyleSheet(
+            "color: #64748b; font-size: 11px; font-weight: 600; "
+            "background-color: #f1f5f9; border: 1px solid #e2e8f0; "
+            "border-radius: 4px; padding: 2px 6px;"
+        )
+        bottom_bar.addWidget(self.version_lbl)
+
+        self.summary_lbl = QLabel()
         self.summary_lbl.setStyleSheet("color: #475569; font-size: 12px;")
         bottom_bar.addWidget(self.summary_lbl)
         bottom_bar.addStretch(1)
 
-        self.clear_done_btn = QPushButton("Erledigte entfernen")
+        self.clear_done_btn = QPushButton()
         self.clear_done_btn.clicked.connect(self._clear_done_items)
         bottom_bar.addWidget(self.clear_done_btn)
 
-        self.clear_all_btn = QPushButton("Liste leeren")
+        self.clear_all_btn = QPushButton()
         self.clear_all_btn.clicked.connect(self._clear_all_items)
         bottom_bar.addWidget(self.clear_all_btn)
 
-        self.undo_btn = QPushButton("↩ Rückgängig")
+        self.undo_btn = QPushButton()
         self.undo_btn.setEnabled(False)
         self.undo_btn.clicked.connect(self._undo_last_batch)
         bottom_bar.addWidget(self.undo_btn)
 
-        self.accept_all_btn = QPushButton("Alle akzeptieren & umbenennen")
+        self.accept_all_btn = QPushButton()
         self.accept_all_btn.setObjectName("primaryBtn")
         self.accept_all_btn.setEnabled(False)
         self.accept_all_btn.clicked.connect(self._rename_all_selected)
         bottom_bar.addWidget(self.accept_all_btn)
 
         root.addLayout(bottom_bar)
-        self._update_summary_and_buttons()
 
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self.table, self._remove_selected_row)
         QShortcut(QKeySequence(Qt.Key.Key_F2), self.table, self._edit_selected_row)
         QShortcut(QKeySequence(Qt.Key.Key_Return), self.table, self._edit_selected_row)
+
+    # --- Sprachumschaltung (DE <-> EN) ---
+
+    def _on_toggle_language(self) -> None:
+        self.settings.language = "en" if self.lang == "de" else "de"
+        self.config_store.save_settings(self.settings)
+        self._apply_language()
+
+    def _apply_language(self) -> None:
+        lang = self.lang
+        self.setWindowTitle(self._t("window_title"))
+        self.fmt_lbl.setText(self._t("format_subtitle"))
+
+        self.lang_btn.setIcon(make_flag_icon(lang))
+        self.lang_btn.setToolTip(self._t("lang_btn_tip"))
+
+        self.online_cb.setText(self._t("online_doi"))
+        self.online_cb.setToolTip(self._t("online_doi_tip"))
+        self.ontop_cb.setText(self._t("always_on_top"))
+        self.settings_btn.setText(self._t("settings_btn"))
+
+        self.drop_zone.set_language(lang)
+        self.retry_now_btn.setText(self._t("check_now"))
+        self.lbl_list.setText(self._t("preview_heading"))
+        self.lbl_tip.setText(self._t("preview_tip"))
+
+        self.table.setHorizontalHeaderLabels(
+            [
+                "",
+                self._t("col_status"),
+                self._t("col_original"),
+                self._t("col_target"),
+                self._t("col_info"),
+            ]
+        )
+
+        self.clear_done_btn.setText(self._t("clear_done"))
+        self.clear_all_btn.setText(self._t("clear_all"))
+        self.undo_btn.setText(self._t("undo"))
+
+        self._update_llm_badge()
+
+        # Bestehende Tabellenzeilen in der neuen Sprache aktualisieren
+        for row, item in enumerate(self.items):
+            if item.status == RenameStatus.ANALYZING:
+                item.status_message = self._t("analyzing_msg")
+            elif item.status == RenameStatus.RENAMED:
+                item.status_message = self._t("renamed_msg")
+            elif item.status not in (RenameStatus.LOCKED_PENDING, RenameStatus.ERROR):
+                self._recompute_item_status(item)
+            self._populate_row(row, item)
+
+        self._update_summary_and_buttons()
 
     # --- Fensterweites Drag & Drop ---
 
@@ -438,15 +526,19 @@ class MainWindow(QMainWindow):
     def _open_file_dialog(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
             self,
-            "PDF-Paper auswählen",
+            self._t("select_pdfs_title"),
             "",
-            "PDF-Dateien (*.pdf)",
+            self._t("pdf_filter"),
         )
         if files:
             self.add_pdf_files([Path(f) for f in files])
 
     def add_pdf_files(self, paths: list[Path]) -> None:
-        existing_keys = {os.path.normcase(str(it.current_path.resolve())) for it in self.items if it.current_path.exists()}
+        existing_keys = {
+            os.path.normcase(str(it.current_path.resolve()))
+            for it in self.items
+            if it.current_path.exists()
+        }
         added_any = False
 
         for p in paths:
@@ -471,7 +563,7 @@ class MainWindow(QMainWindow):
 
     def _start_analysis(self, item: PaperItem) -> None:
         item.status = RenameStatus.ANALYZING
-        item.status_message = "Analysiere PDF..."
+        item.status_message = self._t("analyzing_msg")
         self._refresh_item_row(item.id)
 
         worker = AnalyzePdfWorker(
@@ -517,27 +609,35 @@ class MainWindow(QMainWindow):
         item.metadata.rebuild_warnings()
         if not item.target_filename:
             item.status = RenameStatus.WARNING
-            item.status_message = "Keine Metadaten erkannt – bitte manuell bearbeiten"
+            item.status_message = self._t("no_meta_msg")
         elif item.target_filename == item.current_path.name:
             item.status = RenameStatus.UNCHANGED
-            item.status_message = f"{item.metadata.source} · Name bereits passend"
+            item.status_message = self._t("already_matching", source=item.metadata.source)
         elif item.metadata.has_unresolved_warnings:
             item.status = RenameStatus.WARNING
-            prefix = "📚 Buch · " if item.metadata.doc_type == DocumentType.BOOK else ""
-            item.status_message = f"{prefix}{item.metadata.warnings[0]}"
+            warn_txt = format_missing_warning(self.lang, item.metadata.missing_fields, item.metadata.doc_type)
+            prefix = f"{self._t('book_badge')} · " if item.metadata.doc_type == DocumentType.BOOK else ""
+            item.status_message = f"{prefix}{warn_txt}"
         else:
             item.status = RenameStatus.READY
             parts = []
             if item.metadata.doc_type == DocumentType.BOOK:
-                parts.append("📚 Buch")
+                parts.append(self._t("book_badge"))
             if item.metadata.source:
                 parts.append(item.metadata.source)
             if item.metadata.title_was_shortened and item.metadata.full_title:
-                via = "KI" if "Qwen" in item.metadata.title_summarized_by else "Regeln"
-                parts.append(f"Titel ({via}: {len(item.metadata.full_title)}→{len(item.metadata.title)})")
+                via = self._t("via_ai") if "Qwen" in item.metadata.title_summarized_by else self._t("via_rules")
+                parts.append(
+                    self._t(
+                        "title_short_tag",
+                        via=via,
+                        full=len(item.metadata.full_title),
+                        short=len(item.metadata.title),
+                    )
+                )
             if item.metadata.warnings_ignored and item.metadata.warnings:
-                parts.append("Warnung ignoriert")
-            item.status_message = " · ".join(parts) or "Bereit zum Umbenennen"
+                parts.append(self._t("warn_ignored_tag"))
+            item.status_message = " · ".join(parts) or self._t("ready_msg")
 
     # --- Tabellen-Rendering ---
 
@@ -549,7 +649,6 @@ class MainWindow(QMainWindow):
     def _populate_row(self, row: int, item: PaperItem) -> None:
         self._table_updating = True
         try:
-            # Col 0: Checkbox
             chk_item = QTableWidgetItem()
             can_check = item.status not in (RenameStatus.RENAMED, RenameStatus.UNCHANGED)
             flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
@@ -561,9 +660,8 @@ class MainWindow(QMainWindow):
             )
             self.table.setItem(row, COL_CHECK, chk_item)
 
-            # Col 1: Status
-            lbl, fg_hex, bg_hex = _STATUS_META[item.status]
-            status_item = QTableWidgetItem(lbl)
+            fg_hex, bg_hex = _STATUS_COLORS[item.status]
+            status_item = QTableWidgetItem(status_label(self.lang, item.status))
             status_item.setForeground(QBrush(QColor(fg_hex)))
             status_item.setBackground(QBrush(QColor(bg_hex)))
             s_font = QFont()
@@ -572,27 +670,24 @@ class MainWindow(QMainWindow):
             status_item.setToolTip(item.status_message)
             self.table.setItem(row, COL_STATUS, status_item)
 
-            # Col 2: Aktueller Name
             orig_item = QTableWidgetItem(item.current_path.name)
             orig_item.setToolTip(str(item.current_path))
             orig_item.setForeground(QBrush(QColor("#475569")))
             self.table.setItem(row, COL_ORIGINAL, orig_item)
 
-            # Col 3: Neuer Name
             target_display = item.target_filename if item.status != RenameStatus.ANALYZING else "…"
             target_item = QTableWidgetItem(target_display)
             t_font = QFont()
             t_font.setBold(item.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.LOCKED_PENDING))
             target_item.setFont(t_font)
-            tip_lines = [f"Neuer Name: {target_display}"]
+            tip_lines = [self._t("tip_new_name", name=target_display)]
             if item.metadata.full_title:
-                tip_lines.append(f"Voller Titel: {item.metadata.full_title}")
+                tip_lines.append(self._t("tip_full_title", title=item.metadata.full_title))
             if item.metadata.doi:
                 tip_lines.append(f"DOI: {item.metadata.doi}")
             target_item.setToolTip("\n".join(tip_lines))
             self.table.setItem(row, COL_TARGET, target_item)
 
-            # Col 4: Hinweis / Quelle
             info_item = QTableWidgetItem(item.status_message)
             info_item.setToolTip(item.status_message)
             if item.status == RenameStatus.WARNING:
@@ -635,8 +730,8 @@ class MainWindow(QMainWindow):
         if item.status == RenameStatus.RENAMED:
             QMessageBox.information(
                 self,
-                "Bereits umbenannt",
-                f"Diese Datei wurde bereits umbenannt in:\n{item.current_path.name}",
+                self._t("already_renamed_title"),
+                self._t("already_renamed_body", name=item.current_path.name),
             )
             return
 
@@ -665,7 +760,7 @@ class MainWindow(QMainWindow):
 
         menu = QMenu(self)
 
-        edit_action = QAction("✏️  Bearbeiten…", self)
+        edit_action = QAction(self._t("ctx_edit"), self)
         f = edit_action.font()
         f.setBold(True)
         edit_action.setFont(f)
@@ -674,52 +769,52 @@ class MainWindow(QMainWindow):
         menu.addAction(edit_action)
 
         if item.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.ERROR):
-            rename_one = QAction("✅  Nur diese Datei umbenennen", self)
+            rename_one = QAction(self._t("ctx_rename_one"), self)
             rename_one.triggered.connect(lambda: self._rename_single_row(row))
             menu.addAction(rename_one)
 
         if item.metadata.has_unresolved_warnings and item.status == RenameStatus.WARNING:
-            ignore_action = QAction("✓  Warnung ignorieren", self)
+            ignore_action = QAction(self._t("ctx_ignore_warn"), self)
             ignore_action.triggered.connect(lambda: self._ignore_warning(row))
             menu.addAction(ignore_action)
 
         if item.status == RenameStatus.LOCKED_PENDING:
-            retry_action = QAction("🔁  Umbenennen jetzt erneut versuchen", self)
+            retry_action = QAction(self._t("ctx_retry_lock"), self)
             retry_action.triggered.connect(lambda: self._retry_single_locked(row))
             menu.addAction(retry_action)
 
-            cancel_wait = QAction("⏹  Warten auf Schließen abbrechen", self)
+            cancel_wait = QAction(self._t("ctx_cancel_wait"), self)
             cancel_wait.triggered.connect(lambda: self._cancel_locked_wait(row))
             menu.addAction(cancel_wait)
 
         if item.status != RenameStatus.RENAMED:
             switch_lbl = (
-                "📄  Als Paper behandeln"
+                self._t("ctx_as_paper")
                 if item.metadata.doc_type == DocumentType.BOOK
-                else "📚  Als Buch behandeln"
+                else self._t("ctx_as_book")
             )
             switch_type_action = QAction(switch_lbl, self)
             switch_type_action.triggered.connect(lambda: self._toggle_doc_type(row))
             menu.addAction(switch_type_action)
 
-            reanalyze_action = QAction("🔄  Erneut analysieren", self)
+            reanalyze_action = QAction(self._t("ctx_reanalyze"), self)
             reanalyze_action.triggered.connect(lambda: self._start_analysis(item))
             menu.addAction(reanalyze_action)
 
         menu.addSeparator()
 
-        open_pdf_action = QAction("📄  PDF öffnen", self)
+        open_pdf_action = QAction(self._t("ctx_open_pdf"), self)
         open_pdf_action.triggered.connect(lambda: self._open_pdf(item.current_path))
         menu.addAction(open_pdf_action)
 
-        reveal_label = "📁  Im Explorer anzeigen" if sys.platform == "win32" else "📁  Im Dateimanager anzeigen"
+        reveal_label = self._t("ctx_reveal_win") if sys.platform == "win32" else self._t("ctx_reveal_unix")
         reveal_action = QAction(reveal_label, self)
         reveal_action.triggered.connect(lambda: self._reveal_in_explorer(item.current_path))
         menu.addAction(reveal_action)
 
         menu.addSeparator()
 
-        remove_action = QAction("🗑️  Aus Liste entfernen", self)
+        remove_action = QAction(self._t("ctx_remove"), self)
         remove_action.triggered.connect(lambda: self._remove_row(row))
         menu.addAction(remove_action)
 
@@ -757,7 +852,7 @@ class MainWindow(QMainWindow):
 
     def _open_pdf(self, path: Path) -> None:
         if not path.exists():
-            QMessageBox.warning(self, "Datei fehlt", f"Die Datei existiert nicht mehr:\n{path}")
+            QMessageBox.warning(self, self._t("file_missing_title"), self._t("file_missing_body", path=path))
             return
         if sys.platform == "win32":
             os.startfile(str(path))  # type: ignore[attr-defined]
@@ -768,11 +863,7 @@ class MainWindow(QMainWindow):
             if opener:
                 subprocess.Popen([opener, str(path)])
             else:
-                QMessageBox.warning(
-                    self,
-                    "Kein PDF-Starter gefunden",
-                    "Bitte installiere 'xdg-utils' (xdg-open), um PDFs direkt zu öffnen.",
-                )
+                QMessageBox.warning(self, self._t("no_opener_title"), self._t("no_opener_body"))
 
     def _reveal_in_explorer(self, path: Path) -> None:
         if sys.platform == "win32":
@@ -789,7 +880,6 @@ class MainWindow(QMainWindow):
                 subprocess.Popen(["open", str(path.parent)])
             return
 
-        # Linux: erst FreeDesktop DBus FileManager1 (markiert die Datei direkt in Nautilus/Dolphin/Thunar/Nemo)
         if path.exists() and shutil.which("gdbus"):
             try:
                 file_uri = path.resolve().as_uri()
@@ -816,7 +906,6 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-        # Fallback: übergeordneten Ordner mit xdg-open öffnen
         opener = shutil.which("xdg-open")
         if opener and path.parent.exists():
             subprocess.Popen([opener, str(path.parent)])
@@ -836,28 +925,22 @@ class MainWindow(QMainWindow):
         if not candidates:
             return
 
-        # Warnprüfung bei fehlenden Feldern
         warn_items = [it for it in candidates if it.metadata.has_unresolved_warnings]
         if warn_items and self.settings.confirm_on_warnings:
             preview_lines = "\n".join(
-                f"• {it.current_path.name} ({it.metadata.warnings[0]})" for it in warn_items[:6]
+                f"• {it.current_path.name} ({format_missing_warning(self.lang, it.metadata.missing_fields, it.metadata.doc_type)})"
+                for it in warn_items[:6]
             )
             if len(warn_items) > 6:
-                preview_lines += f"\n… und {len(warn_items) - 6} weitere"
+                preview_lines += "\n" + self._t("warn_dialog_more", n=len(warn_items) - 6)
 
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Warning)
-            box.setWindowTitle("Fehlende Angaben erkannt")
-            box.setText(
-                f"Bei {len(warn_items)} Datei(en) konnten nicht alle Angaben automatisch erkannt werden."
-            )
-            box.setInformativeText(
-                f"{preview_lines}\n\n"
-                "Möchtest du die fehlenden Angaben ignorieren und trotzdem umbenennen, "
-                "oder erst per Rechtsklick/Doppelklick nachtragen?"
-            )
-            ignore_btn = box.addButton("Fehlende ignorieren && umbenennen", QMessageBox.ButtonRole.AcceptRole)
-            cancel_btn = box.addButton("Abbrechen (erst bearbeiten)", QMessageBox.ButtonRole.RejectRole)
+            box.setWindowTitle(self._t("warn_dialog_title"))
+            box.setText(self._t("warn_dialog_text", n=len(warn_items)))
+            box.setInformativeText(self._t("warn_dialog_info", lines=preview_lines))
+            ignore_btn = box.addButton(self._t("warn_dialog_ignore_btn"), QMessageBox.ButtonRole.AcceptRole)
+            cancel_btn = box.addButton(self._t("warn_dialog_cancel_btn"), QMessageBox.ButtonRole.RejectRole)
             box.setDefaultButton(cancel_btn)
             box.exec()
             if box.clickedButton() != ignore_btn:
@@ -874,7 +957,7 @@ class MainWindow(QMainWindow):
         for item in candidates:
             if not item.target_filename:
                 item.status = RenameStatus.ERROR
-                item.status_message = "Kein gültiger Zielname vorhanden – bitte bearbeiten."
+                item.status_message = self._t("invalid_target_msg")
                 self._refresh_item_row(item.id)
                 continue
 
@@ -885,9 +968,8 @@ class MainWindow(QMainWindow):
                 unique_target = suggest_unique_target(target)
                 choice = QMessageBox.question(
                     self,
-                    "Dateiname existiert bereits",
-                    f"Im Ordner existiert bereits eine Datei mit dem Namen:\n{target.name}\n\n"
-                    f"Soll stattdessen automatisch umbenannt werden in:\n{unique_target.name}?",
+                    self._t("collision_title"),
+                    self._t("collision_body", name=target.name, unique=unique_target.name),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
@@ -904,7 +986,7 @@ class MainWindow(QMainWindow):
                 old_p = item.current_path
                 item.current_path = res.target
                 item.status = RenameStatus.RENAMED
-                item.status_message = "Erfolgreich umbenannt"
+                item.status_message = self._t("renamed_msg")
                 item.blocking_processes = []
                 item.selected = False
                 renamed_pairs.append((res.target, old_p))
@@ -938,11 +1020,8 @@ class MainWindow(QMainWindow):
             )
             QMessageBox.warning(
                 self,
-                "PDF ist noch geöffnet",
-                f"Folgende PDF-Datei(en) sind derzeit geöffnet und können noch nicht umbenannt werden:\n\n"
-                f"{locked_names}\n\n"
-                "Bitte schließe die PDF-Datei(en). RenamePaper überwacht sie automatisch im Hintergrund "
-                "und überträgt den neuen Namen sofort nach dem Schließen.",
+                self._t("locked_dialog_title"),
+                self._t("locked_dialog_body", names=locked_names),
             )
 
     def _retry_single_locked(self, row: int) -> None:
@@ -968,7 +1047,7 @@ class MainWindow(QMainWindow):
                 old_p = item.current_path
                 item.current_path = res.target
                 item.status = RenameStatus.RENAMED
-                item.status_message = "Nachträglich automatisch umbenannt"
+                item.status_message = self._t("renamed_auto_msg")
                 item.blocking_processes = []
                 item.selected = False
                 completed_pairs.append((res.target, old_p))
@@ -1021,8 +1100,8 @@ class MainWindow(QMainWindow):
             item = PaperItem(original_path=src)
             item.target_filename = tgt.name
             item.status = RenameStatus.LOCKED_PENDING
-            item.status_message = "Aus voriger Sitzung vorgemerkt – warte auf Schließen..."
-            item.metadata.source = "Warteschlange"
+            item.status_message = self._t("restored_pending_msg")
+            item.metadata.source = "Queue" if self.lang == "en" else "Warteschlange"
             self.items.append(item)
             row = self.table.rowCount()
             self.table.insertRow(row)
@@ -1045,7 +1124,6 @@ class MainWindow(QMainWindow):
             res = try_rename_pdf(new_path, old_path)
             if res.outcome == "renamed":
                 restored_count += 1
-                # Falls Datei noch in der Liste ist, zurücksetzen
                 for row, it in enumerate(self.items):
                     if it.current_path == new_path:
                         it.current_path = old_path
@@ -1061,9 +1139,8 @@ class MainWindow(QMainWindow):
         if failed:
             QMessageBox.warning(
                 self,
-                "Rückgängig teilweise fehlgeschlagen",
-                f"{restored_count} Datei(en) wiederhergestellt, aber folgende konnten nicht zurückbenannt werden:\n\n"
-                + "\n".join(failed),
+                self._t("undo_partial_title"),
+                self._t("undo_partial_body", ok=restored_count, failed="\n".join(failed)),
             )
 
     # --- Listenverwaltung & Einstellungen ---
@@ -1092,8 +1169,8 @@ class MainWindow(QMainWindow):
         if locked:
             ans = QMessageBox.question(
                 self,
-                "Wartende Umbenennungen vorhanden",
-                f"Es warten noch {locked} geöffnete PDF(s) auf Umbenennung. Liste trotzdem leeren?",
+                self._t("clear_locked_title"),
+                self._t("clear_locked_body", n=locked),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -1129,17 +1206,22 @@ class MainWindow(QMainWindow):
 
     def _update_llm_badge(self) -> None:
         if not self.settings.local_llm_enabled:
-            self.llm_badge_btn.setText("KI: Aus")
-            self.llm_badge_btn.setToolTip("Lokale KI-Titelzusammenfassung ist deaktiviert (Regel-Fallback aktiv).")
+            self.llm_badge_btn.setText(self._t("llm_off"))
+            self.llm_badge_btn.setToolTip(self._t("llm_off_tip"))
             self.llm_badge_btn.setStyleSheet(
                 "QPushButton { background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; "
                 "border-radius: 6px; padding: 5px 10px; font-size: 12px; }"
             )
         elif is_llama_cpp_available() and is_model_ready(self.settings.local_llm_model_path):
             abs_hint = " + Abstract" if self.settings.local_llm_use_abstract else ""
-            self.llm_badge_btn.setText(f"🧠 {MODEL_SHORT_NAME} bereit")
+            self.llm_badge_btn.setText(self._t("llm_ready", model=MODEL_SHORT_NAME))
             self.llm_badge_btn.setToolTip(
-                f"Lokales KI-Modell {MODEL_DISPLAY_NAME}{abs_hint} aktiv für Titel > {self.settings.max_title_length} Zeichen."
+                self._t(
+                    "llm_ready_tip",
+                    display=MODEL_DISPLAY_NAME,
+                    abs_hint=abs_hint,
+                    max_len=self.settings.max_title_length,
+                )
             )
             self.llm_badge_btn.setStyleSheet(
                 "QPushButton { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; "
@@ -1147,11 +1229,8 @@ class MainWindow(QMainWindow):
                 "QPushButton:hover { background: #d1fae5; }"
             )
         else:
-            self.llm_badge_btn.setText("⬇ KI-Modell fehlt")
-            self.llm_badge_btn.setToolTip(
-                f"{MODEL_DISPLAY_NAME} ist noch nicht heruntergeladen (aktuell aktiver Regel-Fallback). "
-                "Klicken zum Herunterladen in den Einstellungen."
-            )
+            self.llm_badge_btn.setText(self._t("llm_missing"))
+            self.llm_badge_btn.setToolTip(self._t("llm_missing_tip", display=MODEL_DISPLAY_NAME))
             self.llm_badge_btn.setStyleSheet(
                 "QPushButton { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; "
                 "border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; }"
@@ -1202,31 +1281,28 @@ class MainWindow(QMainWindow):
         )
 
         if total == 0:
-            self.summary_lbl.setText("Keine Dateien geladen")
+            self.summary_lbl.setText(self._t("no_files"))
         else:
-            parts = [f"{total} Datei(en)"]
+            parts = [self._t("sum_files", n=total)]
             if analyzing:
-                parts.append(f"{analyzing} analysiert...")
+                parts.append(self._t("sum_analyzing", n=analyzing))
             if warnings:
-                parts.append(f"{warnings} Warnung(en)")
+                parts.append(self._t("sum_warnings", n=warnings))
             if locked:
-                parts.append(f"{locked} gesperrt")
+                parts.append(self._t("sum_locked", n=locked))
             if done:
-                parts.append(f"{done} erledigt")
+                parts.append(self._t("sum_done", n=done))
             self.summary_lbl.setText("  ·  ".join(parts))
 
         if locked > 0:
-            self.lock_banner_lbl.setText(
-                f"🔒 {locked} PDF-Datei(en) sind noch geöffnet. Bitte im PDF-Reader schließen – "
-                "der neue Name wird danach automatisch übertragen."
-            )
+            self.lock_banner_lbl.setText(self._t("lock_banner", count=locked))
             self.lock_banner.show()
         else:
             self.lock_banner.hide()
 
         self.accept_all_btn.setEnabled(actionable > 0 and analyzing == 0)
         self.accept_all_btn.setText(
-            f"Alle akzeptieren & umbenennen ({actionable})" if actionable > 0 else "Alle akzeptieren & umbenennen"
+            self._t("accept_all_n", n=actionable) if actionable > 0 else self._t("accept_all")
         )
         self.clear_done_btn.setEnabled(
             any(it.status in (RenameStatus.RENAMED, RenameStatus.UNCHANGED) for it in self.items)
@@ -1240,10 +1316,8 @@ class MainWindow(QMainWindow):
             self._save_pending_renames()
             ans = QMessageBox.question(
                 self,
-                "Geöffnete PDFs warten auf Umbenennung",
-                f"Es warten noch {locked} geöffnete PDF-Datei(en) darauf, geschlossen zu werden.\n\n"
-                "Die Warteschlange bleibt gespeichert und wird beim nächsten Start automatisch fortgesetzt.\n"
-                "Möchtest du RenamePaper trotzdem jetzt schließen?",
+                self._t("close_locked_title"),
+                self._t("close_locked_body", n=locked),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
