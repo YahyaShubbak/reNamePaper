@@ -648,4 +648,12 @@ def test_optional_qwen4b_model_selector_ram_notice_and_badge(tmp_path: Path, mon
     win = MainWindow(config_store=store)
     assert "Qwen3.5-4B" in win.llm_badge_btn.text()
     assert "Qwen3.5-4B" in win.llm_badge_btn.toolTip()
+
+    # Alle vier Textspalten (Status, Aktueller Name, Neuer Name, Quelle / Hinweis) müssen frei skalierbar sein
+    from PySide6.QtWidgets import QHeaderView
+
+    hdr = win.table.horizontalHeader()
+    for col in (1, 2, 3, 4):
+        assert hdr.sectionResizeMode(col) == QHeaderView.ResizeMode.Interactive
+    assert hdr.stretchLastSection() is True
     win.close()

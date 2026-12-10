@@ -615,13 +615,15 @@ class MainWindow(QMainWindow):
         hdr = self.table.horizontalHeader()
         hdr.setSectionResizeMode(COL_CHECK, QHeaderView.ResizeMode.Fixed)
         self.table.setColumnWidth(COL_CHECK, 34)
-        hdr.setSectionResizeMode(COL_STATUS, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(COL_STATUS, 118)
-        hdr.setSectionResizeMode(COL_ORIGINAL, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(COL_ORIGINAL, 210)
-        hdr.setSectionResizeMode(COL_TARGET, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(COL_INFO, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(COL_INFO, 230)
+        for col, width in (
+            (COL_STATUS, 112),
+            (COL_ORIGINAL, 210),
+            (COL_TARGET, 360),
+            (COL_INFO, 220),
+        ):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            self.table.setColumnWidth(col, width)
+        hdr.setStretchLastSection(True)
 
         root.addWidget(self.table, 1)
 
