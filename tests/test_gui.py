@@ -819,3 +819,71 @@ def test_rename_ready_files_while_scheduler_paused(tmp_path: Path):
     win._on_pause_resume_clicked()
     assert win.scheduler.is_paused is False
     win.close()
+
+
+def test_collision_dialog_apply_to_all_yes_and_no(tmp_path: Path, monkeypatch):
+    _ensure_qapp()
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    store.save_settings(AppSettings(language="en", local_llm_enabled=False))
+    win = MainWindow(config_store=store)
+
+    # Bestehende Zieldatei im Ordner erzeugt Kollision für alle 3 Batch-Einträge
+    existing = tmp_path / "2026-Test-Paper.pdf"
+    existing.write_bytes(b"%PDF-1.4")
+
+    # 1) "Yes" + "Apply to all" -> fragt nur 1x und benennt alle 3 auf (2), (3), (4) um
+    yes_items = []
+    for i in range(3):
+        src = tmp_path / f"dup_yes_{i}.pdf"
+        src.write_bytes(b"%PDF-1.4")
+        it = PaperItem(original_path=src)
+        it.status = RenameStatus.READY
+        it.target_filename = existing.name
+        yes_items.append(it)
+        win.items.append(it)
+        win.table.insertRow(len(win.items) - 1)
+        win._populate_row(len(win.items) - 1, it)
+
+    prompts_yes = []
+
+    def _fake_ask_yes(target_name, unique_name, *, show_apply_all):
+        prompts_yes.append((target_name, unique_name, show_apply_all))
+        return True, True
+
+    monkeypatch.setattr(win, "_ask_collision_resolution", _fake_ask_yes)
+    win._execute_rename_batch(yes_items)
+
+    assert len(prompts_yes) == 1
+    assert prompts_yes[0][2] is True
+    assert (tmp_path / "2026-Test-Paper (2).pdf").exists()
+    assert (tmp_path / "2026-Test-Paper (3).pdf").exists()
+    assert (tmp_path / "2026-Test-Paper (4).pdf").exists()
+    assert all(it.status == RenameStatus.RENAMED for it in yes_items)
+
+    # 2) "No" + "Apply to all" -> fragt nur 1x und überspringt beide Dateien ohne Umbenennung
+    no_items = []
+    for i in range(2):
+        src = tmp_path / f"dup_no_{i}.pdf"
+        src.write_bytes(b"%PDF-1.4")
+        it = PaperItem(original_path=src)
+        it.status = RenameStatus.READY
+        it.target_filename = existing.name
+        no_items.append(it)
+        win.items.append(it)
+        win.table.insertRow(len(win.items) - 1)
+        win._populate_row(len(win.items) - 1, it)
+
+    prompts_no = []
+
+    def _fake_ask_no(target_name, unique_name, *, show_apply_all):
+        prompts_no.append((target_name, unique_name, show_apply_all))
+        return False, True
+
+    monkeypatch.setattr(win, "_ask_collision_resolution", _fake_ask_no)
+    win._execute_rename_batch(no_items)
+
+    assert len(prompts_no) == 1
+    assert all(it.status == RenameStatus.ERROR for it in no_items)
+    assert (tmp_path / "dup_no_0.pdf").exists()
+    assert (tmp_path / "dup_no_1.pdf").exists()
+    win.close()

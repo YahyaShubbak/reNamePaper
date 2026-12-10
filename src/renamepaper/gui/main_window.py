@@ -1739,11 +1739,35 @@ class MainWindow(QMainWindow):
 
         self._execute_rename_batch(candidates)
 
+    def _ask_collision_resolution(
+        self,
+        target_name: str,
+        unique_name: str,
+        *,
+        show_apply_all: bool,
+    ) -> tuple[bool, bool]:
+        """Fragt bei Dateinamen-Kollision nach und bietet bei Batches 'Für alle anwenden' an."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(self._t("collision_title"))
+        box.setText(self._t("collision_body", name=target_name, unique=unique_name))
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.Yes)
+        apply_cb: QCheckBox | None = None
+        if show_apply_all:
+            apply_cb = QCheckBox(self._t("collision_apply_all"))
+            box.setCheckBox(apply_cb)
+        ans = box.exec()
+        accept = ans == QMessageBox.StandardButton.Yes
+        apply_all = bool(apply_cb.isChecked()) if apply_cb is not None else False
+        return accept, apply_all
+
     def _execute_rename_batch(self, candidates: list[PaperItem]) -> None:
         renamed_pairs: list[tuple[Path, Path]] = []
         newly_locked: list[PaperItem] = []
+        collision_apply_all: bool | None = None
 
-        for item in candidates:
+        for idx, item in enumerate(candidates):
             if not item.target_filename:
                 item.status = RenameStatus.ERROR
                 item.status_message = self._t("invalid_target_msg")
@@ -1755,14 +1779,18 @@ class MainWindow(QMainWindow):
 
             if res.outcome == "collision":
                 unique_target = suggest_unique_target(target)
-                choice = QMessageBox.question(
-                    self,
-                    self._t("collision_title"),
-                    self._t("collision_body", name=target.name, unique=unique_target.name),
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.Yes,
-                )
-                if choice == QMessageBox.StandardButton.Yes:
+                if collision_apply_all is None:
+                    accept, apply_all = self._ask_collision_resolution(
+                        target.name,
+                        unique_target.name,
+                        show_apply_all=(len(candidates) > 1 and idx < len(candidates) - 1),
+                    )
+                    if apply_all:
+                        collision_apply_all = accept
+                else:
+                    accept = collision_apply_all
+
+                if accept:
                     item.target_filename = unique_target.name
                     res = try_rename_pdf(item.current_path, unique_target)
                 else:

@@ -166,6 +166,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "Im Ordner existiert bereits eine Datei mit dem Namen:\n{name}\n\n"
             "Soll stattdessen automatisch umbenannt werden in:\n{unique}?"
         ),
+        "collision_apply_all": "Für alle anwenden",
         "locked_dialog_title": "PDF ist noch geöffnet",
         "locked_dialog_body": (
             "Folgende PDF-Datei(en) sind derzeit geöffnet und können noch nicht umbenannt werden:\n\n"
@@ -518,6 +519,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "A file with this name already exists in the folder:\n{name}\n\n"
             "Rename automatically to this unique name instead?\n{unique}"
         ),
+        "collision_apply_all": "Apply to all",
         "locked_dialog_title": "PDF Is Still Open",
         "locked_dialog_body": (
             "The following PDF file(s) are currently open and cannot be renamed yet:\n\n"
