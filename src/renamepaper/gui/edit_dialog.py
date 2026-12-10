@@ -299,7 +299,7 @@ class EditPaperDialog(QDialog):
         else:
             self.full_title_lbl.hide()
             self.use_full_title_btn.setEnabled(False)
-            self.shorten_title_btn.setEnabled(False)
+            self.shorten_title_btn.setEnabled(bool(m.abstract.strip()))
 
         if m.custom_filename:
             self.direct_override_cb.setChecked(True)
@@ -415,7 +415,7 @@ class EditPaperDialog(QDialog):
 
     def _on_shorten_title(self) -> None:
         source_title = self.edited_metadata.full_title or self.title_edit.text().strip()
-        if source_title:
+        if source_title or self.edited_metadata.abstract.strip():
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
                 short, was_short, method = summarize_title_detailed(
@@ -426,6 +426,7 @@ class EditPaperDialog(QDialog):
                     local_llm_enabled=self.settings.local_llm_enabled,
                     local_llm_use_abstract=self.settings.local_llm_use_abstract,
                     local_llm_model_path=self.settings.local_llm_model_path,
+                    always_use_abstract=self.settings.always_summarize_from_abstract,
                 )
             finally:
                 QApplication.restoreOverrideCursor()

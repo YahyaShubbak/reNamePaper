@@ -85,6 +85,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "already_matching": "{source} · Name bereits passend",
         "book_badge": "Buch",
         "title_short_tag": "Titel ({via}: {full}→{short})",
+        "title_abstract_tag": "Titel aus Abstract (KI)",
         "via_ai": "KI",
         "via_rules": "Regeln",
         "warn_ignored_tag": "Warnung ignoriert",
@@ -227,6 +228,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "pages_first": "Nur Startseite (z. B. 16525)",
         "set_max_title": "Titel kürzen ab:",
         "set_chars_suffix": " Zeichen",
+        "set_always_abstract_title": "Immer Abstract-Zusammenfassung als Titel",
+        "set_always_abstract_title_tip": (
+            "Ignoriert die Länge des Originaltitels und erzeugt den Dateinamen-Titel immer "
+            "per lokalem KI-Modell aus dem Abstract (falls vorhanden; sonst normaler Titel)."
+        ),
         "set_edition_format": "Buch-Auflage:",
         "ed_auf": "Auf.2 (Standard)",
         "ed_aufl": "Aufl.2",
@@ -361,6 +367,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "already_matching": "{source} · Filename already matches",
         "book_badge": "Book",
         "title_short_tag": "Title ({via}: {full}→{short})",
+        "title_abstract_tag": "Title from abstract (AI)",
         "via_ai": "AI",
         "via_rules": "Rules",
         "warn_ignored_tag": "Warning ignored",
@@ -503,6 +510,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "pages_first": "Start page only (e.g. 16525)",
         "set_max_title": "Shorten titles above:",
         "set_chars_suffix": " chars",
+        "set_always_abstract_title": "Always use summary of abstract as title",
+        "set_always_abstract_title_tip": (
+            "Ignores the length of the original title and always lets the local AI summarize "
+            "the PDF abstract as the filename title (falls back to original title if no abstract exists)."
+        ),
         "set_edition_format": "Book edition:",
         "ed_auf": "Auf.2 (Default)",
         "ed_aufl": "Aufl.2",

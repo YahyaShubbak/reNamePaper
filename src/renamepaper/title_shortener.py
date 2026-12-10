@@ -229,21 +229,39 @@ def summarize_title_detailed(
     local_llm_enabled: bool = True,
     local_llm_use_abstract: bool = True,
     local_llm_model_path: str = "",
+    always_use_abstract: bool = False,
 ) -> tuple[str, bool, str]:
-    """Kürzt einen langen Titel semantisch auf <= max_length Zeichen.
+    """Kürzt einen langen Titel semantisch oder erzeugt (bei always_use_abstract=True) den Titel direkt aus dem Abstract.
 
-    Gibt (ergebnis_titel, wurde_gekuerzt, methode) zurück.
-    Kurze Titel (<= max_length) bleiben komplett unverändert (0 ms, kein LLM-Aufruf).
+    Gibt (ergebnis_titel, wurde_gekuerzt_oder_zusammengefasst, methode) zurück.
     """
     clean = clean_raw_title(raw_title)
+    max_len = max(20, int(max_length))
+    has_abstract = bool((abstract or "").strip())
+
+    # Modus: "Always use summary of abstract as title" (ignoriert Länge des Originaltitels)
+    if always_use_abstract and local_llm_enabled and has_abstract:
+        llm_summary = LocalTitleLLM.summarize_title(
+            clean,
+            abstract=abstract,
+            keywords=keywords,
+            max_length=max_len,
+            use_abstract=True,
+            from_abstract_only=True,
+            custom_model_path=local_llm_model_path,
+        )
+        if llm_summary:
+            if len(llm_summary) > max_len:
+                llm_summary = _word_boundary_trim(llm_summary, max_len)
+            return llm_summary, True, f"{MODEL_SHORT_NAME} (Abstract)"
+
     if not clean:
         return "", False, ""
 
-    max_len = max(20, int(max_length))
     if len(clean) <= max_len:
         return clean, False, ""
 
-    # 1. Integriertes lokales Sprachmodell (Qwen2.5-3B-Instruct GGUF)
+    # 1. Integriertes lokales Sprachmodell (Qwen3.5-2B GGUF)
     if local_llm_enabled:
         llm_summary = LocalTitleLLM.summarize_title(
             clean,

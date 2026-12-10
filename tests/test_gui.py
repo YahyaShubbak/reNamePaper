@@ -269,6 +269,14 @@ def test_settings_dialog_formatting_personalizations_and_journal_filter():
     dlg.strip_dots_cb.setChecked(True)
     assert "J Appl Phys" in dlg.preview_paper_lbl.text()
 
+    # Always-abstract-Checkbox reagiert auf KI-Aktivierung und wird sauber gespeichert
+    assert dlg.always_abstract_cb.isEnabled() is True
+    dlg.always_abstract_cb.setChecked(True)
+    dlg.llm_enabled_cb.setChecked(False)
+    assert dlg.always_abstract_cb.isEnabled() is False
+    dlg.llm_enabled_cb.setChecked(True)
+    assert dlg.always_abstract_cb.isEnabled() is True
+
     # Filter blendet nicht passende Zeilen aus, aber _on_save behält ALLE Einträge!
     dlg.journal_filter_edit.setText("Langmuir")
     visible_rows = sum(not dlg.journal_table.isRowHidden(r) for r in range(dlg.journal_table.rowCount()))
@@ -278,6 +286,7 @@ def test_settings_dialog_formatting_personalizations_and_journal_filter():
     new_settings, new_journals = dlg.get_results()
     assert new_settings.pages_format == "first"
     assert new_settings.journal_strip_dots is True
+    assert new_settings.always_summarize_from_abstract is True
     assert len(new_journals) == 3
     dlg.close()
 

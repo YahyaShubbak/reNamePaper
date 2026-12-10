@@ -784,7 +784,9 @@ class MainWindow(QMainWindow):
                 parts.append(self._t("book_badge"))
             if item.metadata.source:
                 parts.append(localize_source(self.lang, item.metadata.source))
-            if item.metadata.title_was_shortened and item.metadata.full_title:
+            if item.metadata.title_summarized_by.endswith("(Abstract)"):
+                parts.append(self._t("title_abstract_tag"))
+            elif item.metadata.title_was_shortened and item.metadata.full_title:
                 via = self._t("via_ai") if "Qwen" in item.metadata.title_summarized_by else self._t("via_rules")
                 parts.append(
                     self._t(
@@ -1371,6 +1373,7 @@ class MainWindow(QMainWindow):
     def _open_settings(self) -> None:
         old_title_cfg = (
             self.settings.max_title_length,
+            self.settings.always_summarize_from_abstract,
             self.settings.local_llm_enabled,
             self.settings.local_llm_use_abstract,
             self.settings.local_llm_model_path,
@@ -1387,11 +1390,33 @@ class MainWindow(QMainWindow):
             self._update_llm_badge()
             new_title_cfg = (
                 self.settings.max_title_length,
+                self.settings.always_summarize_from_abstract,
                 self.settings.local_llm_enabled,
                 self.settings.local_llm_use_abstract,
                 self.settings.local_llm_model_path,
             )
-            self._reformat_pending_items(resummarize_titles=(old_title_cfg != new_title_cfg))
+            title_cfg_changed = old_title_cfg != new_title_cfg
+            if title_cfg_changed and self.settings.local_llm_enabled:
+                self._reanalyze_pending_items_async()
+            else:
+                self._reformat_pending_items(resummarize_titles=title_cfg_changed)
+
+    def _reanalyze_pending_items_async(self) -> None:
+        """Startet für noch nicht umbenannte Einträge eine nicht-blockierende Neu-Analyse über den Scheduler."""
+        jobs: list[tuple[str, Path]] = []
+        for row, item in enumerate(self.items):
+            if (
+                item.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.UNCHANGED)
+                and not item.metadata.custom_filename
+                and item.current_path.is_file()
+            ):
+                item.status = RenameStatus.ANALYZING
+                item.status_message = self._t("updating_preview_msg")
+                self._populate_row(row, item)
+                jobs.append((item.id, item.current_path))
+        if jobs:
+            self.scheduler.enqueue_many(jobs, self.settings, self.custom_journals)
+            self._update_summary_and_buttons()
 
     def _update_llm_badge(self) -> None:
         if not self.settings.local_llm_enabled:
@@ -1466,7 +1491,7 @@ class MainWindow(QMainWindow):
             new_title = item.metadata.title
             new_was_short = item.metadata.title_was_shortened
             new_method = item.metadata.title_summarized_by
-            if resummarize_titles and item.metadata.full_title and not item.metadata.custom_filename:
+            if resummarize_titles and (item.metadata.full_title or item.metadata.abstract) and not item.metadata.custom_filename:
                 new_title, new_was_short, new_method = summarize_title_detailed(
                     item.metadata.full_title,
                     max_length=self.settings.max_title_length,
@@ -1475,6 +1500,7 @@ class MainWindow(QMainWindow):
                     local_llm_enabled=self.settings.local_llm_enabled,
                     local_llm_use_abstract=self.settings.local_llm_use_abstract,
                     local_llm_model_path=self.settings.local_llm_model_path,
+                    always_use_abstract=self.settings.always_summarize_from_abstract,
                 )
 
             # Neuen Zieldateinamen über eine temporäre Vorschau-Kopie berechnen

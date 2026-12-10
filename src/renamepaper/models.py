@@ -195,6 +195,7 @@ class AppSettings:
     language: str = "de"
     online_doi_lookup: bool = True
     max_title_length: int = 70
+    always_summarize_from_abstract: bool = False
     use_underscores: bool = False
     field_separator: str = "-"
     field_order: str = "year_first"  # "year_first" | "author_first" | "title_before_journal"

@@ -711,46 +711,75 @@ class LocalTitleLLM:
         keywords: list[str] | None = None,
         max_length: int = 70,
         use_abstract: bool = True,
+        from_abstract_only: bool = False,
         custom_model_path: str = "",
     ) -> str | None:
-        """Fasst einen langen wissenschaftlichen Titel (optional mit Abstract) auf <= max_length Zeichen zusammen."""
+        """Fasst einen Titel oder (bei from_abstract_only=True) direkt das Abstract auf <= max_length Zeichen zusammen."""
         model_path = resolve_model_path(custom_model_path)
         if not is_runtime_ready() or not is_model_ready(str(model_path)):
             return None
 
         target_budget = max(24, int(max_length))
         max_words = max(5, min(11, target_budget // 8))
-        is_german = _looks_german(title)
+        abstract_mode = bool(from_abstract_only and abstract.strip())
+        lang_probe = abstract if abstract_mode else (title or abstract)
+        is_german = _looks_german(lang_probe)
         lang_rule = (
-            "- LANGUAGE: The original title is GERMAN. Write the output STRICTLY in GERMAN. NEVER translate to English!"
+            "- LANGUAGE: The source text is GERMAN. Write the output STRICTLY in GERMAN. NEVER translate to English!"
             if is_german
-            else "- Keep the exact original language of the title (NEVER translate)."
+            else "- Keep the exact original language of the paper (NEVER translate)."
         )
 
-        system_prompt = (
-            "You write very short, faithful filename titles for scientific papers and books.\n"
-            "Rules:\n"
-            f"- Keep it VERY SHORT: {max_words - 2} to {max_words} words, STRICTLY under {target_budget} characters.\n"
-            "- Output ONLY the short title on ONE line. No quotes, no labels, no trailing period.\n"
-            "- Stay STRICTLY faithful to the original title and abstract. NEVER invent details.\n"
-            "- Keep key terms/variables (use standard abbreviations like CO2, VOCs, MFL, MRI when natural).\n"
-            f"{lang_rule}\n"
-            "- Never use characters invalid in filenames (: / \\ * ? \" < > |).\n"
-            "Example EN: Do carbon dioxide, volatile organic compounds and atmospheric pressure affect cognitive performance in indoor environments? Results of a large-scale experiment with simulated flights -> CO2, VOCs and pressure effects on cognition in flights\n"
-            "Example DE: Über die von der molekularkinetischen Theorie der Wärme geforderte Bewegung von in ruhenden Flüssigkeiten suspendierten Teilchen -> Molekularkinetische Theorie suspendierter Teilchen in Flüssigkeiten"
-        )
-
-        user_parts = [f"Full title: {title}"]
-        if keywords:
-            kw_str = ", ".join(k.strip() for k in keywords[:6] if k.strip())
-            if kw_str:
-                user_parts.append(f"Keywords: {kw_str}")
-        if use_abstract and abstract.strip():
-            user_parts.append(f"Abstract: {_truncate_abstract(abstract, 750)}")
-        lang_reminder = "in GERMAN, " if is_german else ""
-        user_parts.append(
-            f"Short filename title ({lang_reminder}{max_words - 2}-{max_words} words, max {target_budget} chars):"
-        )
+        if abstract_mode:
+            system_prompt = (
+                "You write a short, descriptive filename title summarizing the core scientific content of a paper's abstract.\n"
+                "Rules:\n"
+                f"- Keep it VERY SHORT: {max_words - 2} to {max_words} words, STRICTLY under {target_budget} characters.\n"
+                "- Output ONLY the descriptive filename title on ONE line. No quotes, no labels, no trailing period.\n"
+                "- Base the title primarily on the ABSTRACT (capture the concrete topic, method, or main finding, even if the original title is vague or short).\n"
+                "- Stay STRICTLY faithful to the abstract. NEVER invent details.\n"
+                "- Use standard scientific abbreviations (e.g. CO2, VOCs, MRI, DLVO, AFM) when natural.\n"
+                f"{lang_rule}\n"
+                "- Never use characters invalid in filenames (: / \\ * ? \" < > |).\n"
+                "Example EN: Abstract describes how superparamagnetic beads arranged in rows move under rotating fields to mix microchannels -> Superparamagnetic bead rows for microfluidic mixing\n"
+                "Example DE: Abstract beschreibt Messung magnetischer Streufelder über künstlichen Domänen mittels MFM -> MFM-Messung magnetischer Streufelder über Domänen"
+            )
+            user_parts: list[str] = []
+            if title.strip():
+                user_parts.append(f"Original title (context only): {title}")
+            if keywords:
+                kw_str = ", ".join(k.strip() for k in keywords[:6] if k.strip())
+                if kw_str:
+                    user_parts.append(f"Keywords: {kw_str}")
+            user_parts.append(f"Abstract: {_truncate_abstract(abstract, 1100)}")
+            lang_reminder = "in GERMAN, " if is_german else ""
+            user_parts.append(
+                f"Descriptive filename title from abstract ({lang_reminder}{max_words - 2}-{max_words} words, max {target_budget} chars):"
+            )
+        else:
+            system_prompt = (
+                "You write very short, faithful filename titles for scientific papers and books.\n"
+                "Rules:\n"
+                f"- Keep it VERY SHORT: {max_words - 2} to {max_words} words, STRICTLY under {target_budget} characters.\n"
+                "- Output ONLY the short title on ONE line. No quotes, no labels, no trailing period.\n"
+                "- Stay STRICTLY faithful to the original title and abstract. NEVER invent details.\n"
+                "- Keep key terms/variables (use standard abbreviations like CO2, VOCs, MFL, MRI when natural).\n"
+                f"{lang_rule}\n"
+                "- Never use characters invalid in filenames (: / \\ * ? \" < > |).\n"
+                "Example EN: Do carbon dioxide, volatile organic compounds and atmospheric pressure affect cognitive performance in indoor environments? Results of a large-scale experiment with simulated flights -> CO2, VOCs and pressure effects on cognition in flights\n"
+                "Example DE: Über die von der molekularkinetischen Theorie der Wärme geforderte Bewegung von in ruhenden Flüssigkeiten suspendierten Teilchen -> Molekularkinetische Theorie suspendierter Teilchen in Flüssigkeiten"
+            )
+            user_parts = [f"Full title: {title}"]
+            if keywords:
+                kw_str = ", ".join(k.strip() for k in keywords[:6] if k.strip())
+                if kw_str:
+                    user_parts.append(f"Keywords: {kw_str}")
+            if use_abstract and abstract.strip():
+                user_parts.append(f"Abstract: {_truncate_abstract(abstract, 750)}")
+            lang_reminder = "in GERMAN, " if is_german else ""
+            user_parts.append(
+                f"Short filename title ({lang_reminder}{max_words - 2}-{max_words} words, max {target_budget} chars):"
+            )
         user_prompt = "\n".join(user_parts)
 
         acquired = cls._acquire_server(model_path)

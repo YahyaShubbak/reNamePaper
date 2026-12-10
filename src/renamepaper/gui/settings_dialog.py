@@ -278,11 +278,23 @@ class SettingsDialog(QDialog):
         self.pages_format_combo.setMaximumWidth(280)
         d_form.addRow(self._t("set_pages_format"), self.pages_format_combo)
 
+        title_len_row_widget = QWidget()
+        title_len_row = QHBoxLayout(title_len_row_widget)
+        title_len_row.setContentsMargins(0, 0, 0, 0)
+        title_len_row.setSpacing(12)
+
         self.max_title_spin = QSpinBox()
         self.max_title_spin.setRange(30, 160)
         self.max_title_spin.setMaximumWidth(140)
         self.max_title_spin.setSuffix(self._t("set_chars_suffix"))
-        d_form.addRow(self._t("set_max_title"), self.max_title_spin)
+
+        self.always_abstract_cb = QCheckBox(self._t("set_always_abstract_title"))
+        self.always_abstract_cb.setToolTip(self._t("set_always_abstract_title_tip"))
+
+        title_len_row.addWidget(self.max_title_spin)
+        title_len_row.addWidget(self.always_abstract_cb)
+        title_len_row.addStretch(1)
+        d_form.addRow(self._t("set_max_title"), title_len_row_widget)
 
         self.edition_format_combo = QComboBox()
         self.edition_format_combo.addItem(self._t("ed_auf"), "Auf.")
@@ -425,6 +437,7 @@ class SettingsDialog(QDialog):
         self._set_combo_by_data(self.pages_format_combo, s.pages_format)
         self._set_combo_by_data(self.edition_format_combo, s.edition_format)
         self.max_title_spin.setValue(s.max_title_length)
+        self.always_abstract_cb.setChecked(s.always_summarize_from_abstract)
         self.underscores_cb.setChecked(s.use_underscores)
         self.strip_dots_cb.setChecked(s.journal_strip_dots)
         self.inc_year_cb.setChecked(s.include_year)
@@ -459,6 +472,7 @@ class SettingsDialog(QDialog):
             self.inc_volume_cb,
             self.inc_pages_cb,
             self.inc_title_cb,
+            self.always_abstract_cb,
             self.underscores_cb,
             self.strip_dots_cb,
         ):
@@ -471,7 +485,9 @@ class SettingsDialog(QDialog):
     def _sync_format_controls(self) -> None:
         self.pages_format_combo.setEnabled(self.inc_pages_cb.isChecked())
         self.strip_dots_cb.setEnabled(self.inc_journal_cb.isChecked())
-        self.max_title_spin.setEnabled(self.inc_title_cb.isChecked())
+        title_on = self.inc_title_cb.isChecked()
+        self.max_title_spin.setEnabled(title_on)
+        self.always_abstract_cb.setEnabled(title_on and self.llm_enabled_cb.isChecked())
 
     def _build_draft_settings(self) -> AppSettings:
         draft = deepcopy(self.settings)
@@ -480,6 +496,7 @@ class SettingsDialog(QDialog):
         draft.pages_format = self.pages_format_combo.currentData() or "full"
         draft.edition_format = self.edition_format_combo.currentData() or "Auf."
         draft.max_title_length = int(self.max_title_spin.value())
+        draft.always_summarize_from_abstract = self.always_abstract_cb.isChecked()
         draft.use_underscores = self.underscores_cb.isChecked()
         draft.journal_strip_dots = self.strip_dots_cb.isChecked()
         draft.include_year = self.inc_year_cb.isChecked()
@@ -504,6 +521,7 @@ class SettingsDialog(QDialog):
         self._set_combo_by_data(self.pages_format_combo, defaults.pages_format)
         self._set_combo_by_data(self.edition_format_combo, defaults.edition_format)
         self.max_title_spin.setValue(defaults.max_title_length)
+        self.always_abstract_cb.setChecked(defaults.always_summarize_from_abstract)
         self.underscores_cb.setChecked(defaults.use_underscores)
         self.strip_dots_cb.setChecked(defaults.journal_strip_dots)
         self.inc_year_cb.setChecked(defaults.include_year)
@@ -518,6 +536,8 @@ class SettingsDialog(QDialog):
     def _sync_llm_controls(self, enabled: bool) -> None:
         self.llm_abstract_cb.setEnabled(enabled)
         self.llm_extract_cb.setEnabled(enabled)
+        if hasattr(self, "always_abstract_cb"):
+            self._sync_format_controls()
 
     def _refresh_model_status(self) -> None:
         model_path = resolve_model_path(self.settings.local_llm_model_path)

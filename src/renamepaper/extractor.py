@@ -1221,7 +1221,10 @@ def extract_fast_stage(
             or (is_book and not edition and not crossref_data)
         )
     )
-    needs_ai_title = ai_available and bool(full_title) and len(full_title) > settings.max_title_length
+    needs_ai_title = ai_available and (
+        (settings.always_summarize_from_abstract and bool(abstract.strip()))
+        or (bool(full_title) and len(full_title) > settings.max_title_length)
+    )
     front_text = _build_llm_front_matter_text(raw, is_book=is_book) if needs_ai_extract else ""
 
     return FastExtractionResult(
@@ -1306,15 +1309,19 @@ def enrich_with_ai_stage(
                     f"{meta.source} + Qwen3.5-2B" if fast_result.from_crossref else "Qwen3.5-2B (Lokal)"
                 )
 
-    if meta.full_title and (fast_result.needs_ai_title or len(meta.full_title) > settings.max_title_length):
+    wants_abstract_title = settings.always_summarize_from_abstract and bool(meta.abstract.strip())
+    if wants_abstract_title or (
+        meta.full_title and (fast_result.needs_ai_title or len(meta.full_title) > settings.max_title_length)
+    ):
         short_title, was_shortened, summarized_by = summarize_title_detailed(
             meta.full_title,
             max_length=settings.max_title_length,
             abstract=meta.abstract,
             keywords=meta.keywords,
             local_llm_enabled=True,
-            local_llm_use_abstract=settings.local_llm_use_abstract,
+            local_llm_use_abstract=settings.local_llm_use_abstract or wants_abstract_title,
             local_llm_model_path=settings.local_llm_model_path,
+            always_use_abstract=wants_abstract_title,
         )
         meta.title = short_title
         meta.title_was_shortened = was_shortened

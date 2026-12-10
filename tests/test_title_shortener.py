@@ -130,3 +130,51 @@ def test_no_dangling_preposition_on_hard_truncation():
     assert len(short) <= 55
     last_word = short.split()[-1].lower()
     assert last_word not in {"of", "for", "in", "by", "under", "within", "the", "and"}
+
+
+def test_always_use_abstract_overrides_short_title_and_falls_back_without_abstract(monkeypatch):
+    captured = {}
+
+    def fake_summarize(
+        cls,
+        title,
+        *,
+        abstract="",
+        keywords=None,
+        max_length=70,
+        use_abstract=True,
+        from_abstract_only=False,
+        custom_model_path="",
+    ):
+        captured["title"] = title
+        captured["abstract"] = abstract
+        captured["from_abstract_only"] = from_abstract_only
+        return "Rotating magnetic fields for microfluidic bead mixing"
+
+    monkeypatch.setattr(LocalTitleLLM, "summarize_title", classmethod(fake_summarize))
+
+    short, was_short, method = summarize_title_detailed(
+        "Shaken, not stirred",
+        max_length=70,
+        abstract="We demonstrate rotating magnetic fields driving superparamagnetic bead rows for rapid microfluidic mixing.",
+        local_llm_enabled=True,
+        always_use_abstract=True,
+    )
+    assert was_short is True
+    assert short == "Rotating magnetic fields for microfluidic bead mixing"
+    assert method.endswith("(Abstract)")
+    assert captured["from_abstract_only"] is True
+
+    # Ohne Abstract bleibt kurzer Titel unverändert (Fallback)
+    captured.clear()
+    short2, was_short2, method2 = summarize_title_detailed(
+        "Short title",
+        max_length=70,
+        abstract="",
+        local_llm_enabled=True,
+        always_use_abstract=True,
+    )
+    assert short2 == "Short title"
+    assert was_short2 is False
+    assert method2 == ""
+    assert captured == {}
