@@ -908,7 +908,14 @@ class MainWindow(QMainWindow):
             if item.status == RenameStatus.LOCKED_PENDING:
                 self._save_pending_renames()
             self._populate_row(row, item)
-            self._update_summary_and_buttons()
+            if remember_journal:
+                self._reformat_pending_items(
+                    resummarize_titles=False,
+                    exclude_ids={item.id},
+                    flash_changed=True,
+                )
+            else:
+                self._update_summary_and_buttons()
 
     def _show_context_menu(self, pos: QPoint) -> None:
         row = self.table.rowAt(pos.y())
@@ -1420,40 +1427,104 @@ class MainWindow(QMainWindow):
                 "QPushButton:hover { background: #f1f5f9; }"
             )
 
-    def _reformat_pending_items(self, *, resummarize_titles: bool = True) -> None:
-        """Aktualisiert Vorschau-Dateinamen aller noch nicht umbenannten Einträge nach Einstellungsänderung."""
+    def _reformat_pending_items(
+        self,
+        *,
+        resummarize_titles: bool = True,
+        exclude_ids: set[str] | None = None,
+        flash_changed: bool = True,
+    ) -> None:
+        """Aktualisiert Vorschau-Dateinamen aller noch nicht umbenannten Einträge nach Einstellungs- oder Journal-Änderung.
+
+        Wenn sich Vorschau-Dateinamen ändern und flash_changed=True ist, zeigen die betroffenen Zeilen kurz
+        sichtbar 'Analysiere… / Aktualisiere Vorschau…' an, bevor die neuen Namen übernommen werden.
+        """
+        skip_ids = exclude_ids or set()
+        pending_updates: list[tuple[str, str, str, bool, str, str]] = []
+
         for row, item in enumerate(self.items):
-            if item.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.UNCHANGED):
-                if (
-                    item.metadata.doc_type == DocumentType.PAPER
-                    and (item.metadata.journal_full or item.metadata.journal)
-                    and not item.metadata.custom_filename
-                ):
-                    j_key = item.metadata.journal_full or item.metadata.journal
-                    item.metadata.journal = abbreviate_journal(
-                        j_key,
-                        short_hint="" if item.metadata.journal_full else item.metadata.journal,
-                        custom_overrides=self.custom_journals,
-                    )
-                if resummarize_titles and item.metadata.full_title and not item.metadata.custom_filename:
-                    short, was_short, method = summarize_title_detailed(
-                        item.metadata.full_title,
-                        max_length=self.settings.max_title_length,
-                        abstract=item.metadata.abstract,
-                        keywords=item.metadata.keywords,
-                        local_llm_enabled=self.settings.local_llm_enabled,
-                        local_llm_use_abstract=self.settings.local_llm_use_abstract,
-                        local_llm_model_path=self.settings.local_llm_model_path,
-                    )
-                    item.metadata.title = short
-                    item.metadata.title_was_shortened = was_short
-                    item.metadata.title_summarized_by = method
-                item.target_filename = (
-                    build_filename(item.metadata, self.settings, parent_dir=item.current_path.parent)
-                    or item.current_path.name
+            if item.id in skip_ids:
+                continue
+            if item.status not in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.UNCHANGED):
+                continue
+
+            old_target = item.target_filename
+            new_journal = item.metadata.journal
+            if (
+                item.metadata.doc_type == DocumentType.PAPER
+                and (item.metadata.journal_full or item.metadata.journal)
+                and not item.metadata.custom_filename
+            ):
+                if not item.metadata.journal_full and item.metadata.journal:
+                    item.metadata.journal_full = item.metadata.journal
+                new_journal = abbreviate_journal(
+                    item.metadata.journal_full,
+                    short_hint="",
+                    custom_overrides=self.custom_journals,
                 )
+
+            new_title = item.metadata.title
+            new_was_short = item.metadata.title_was_shortened
+            new_method = item.metadata.title_summarized_by
+            if resummarize_titles and item.metadata.full_title and not item.metadata.custom_filename:
+                new_title, new_was_short, new_method = summarize_title_detailed(
+                    item.metadata.full_title,
+                    max_length=self.settings.max_title_length,
+                    abstract=item.metadata.abstract,
+                    keywords=item.metadata.keywords,
+                    local_llm_enabled=self.settings.local_llm_enabled,
+                    local_llm_use_abstract=self.settings.local_llm_use_abstract,
+                    local_llm_model_path=self.settings.local_llm_model_path,
+                )
+
+            # Neuen Zieldateinamen über eine temporäre Vorschau-Kopie berechnen
+            orig_j, orig_t = item.metadata.journal, item.metadata.title
+            item.metadata.journal = new_journal
+            item.metadata.title = new_title
+            new_target = (
+                build_filename(item.metadata, self.settings, parent_dir=item.current_path.parent)
+                or item.current_path.name
+            )
+
+            changed = (new_target != old_target) or (new_journal != orig_j) or (new_title != orig_t)
+            if flash_changed and changed:
+                # Kurz sichtbar als "in progress" anzeigen, dann sanft übernehmen
+                item.metadata.journal = orig_j
+                item.metadata.title = orig_t
+                item.status = RenameStatus.ANALYZING
+                item.status_message = self._t("updating_preview_msg")
+                self._populate_row(row, item)
+                pending_updates.append((item.id, new_journal, new_title, new_was_short, new_method, new_target))
+            else:
+                item.metadata.title_was_shortened = new_was_short
+                item.metadata.title_summarized_by = new_method
+                item.target_filename = new_target
                 self._recompute_item_status(item)
                 self._populate_row(row, item)
+
+        self._update_summary_and_buttons()
+
+        if pending_updates:
+            QTimer.singleShot(280, lambda batch=pending_updates: self._commit_reformat_batch(batch))
+
+    def _commit_reformat_batch(
+        self,
+        batch: list[tuple[str, str, str, bool, str, str]],
+    ) -> None:
+        """Schließt den kurzen 'Aktualisiere Vorschau…'-Übergang ab und übernimmt die neuen Vorschau-Namen."""
+        for item_id, new_journal, new_title, new_was_short, new_method, new_target in batch:
+            row, item = self._find_item(item_id)
+            if item is None or row is None:
+                continue
+            if item.status != RenameStatus.ANALYZING:
+                continue
+            item.metadata.journal = new_journal
+            item.metadata.title = new_title
+            item.metadata.title_was_shortened = new_was_short
+            item.metadata.title_summarized_by = new_method
+            item.target_filename = new_target
+            self._recompute_item_status(item)
+            self._populate_row(row, item)
         self._update_summary_and_buttons()
 
     def _update_summary_and_buttons(self) -> None:

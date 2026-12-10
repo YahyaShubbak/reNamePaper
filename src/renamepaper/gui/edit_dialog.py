@@ -50,6 +50,9 @@ class EditPaperDialog(QDialog):
         self.settings = settings
         self.lang = norm_lang(settings.language)
         self.edited_metadata: PaperMetadata = deepcopy(item.metadata)
+        self._initial_journal: str = self.edited_metadata.journal.strip()
+        self._journal_key: str = (self.edited_metadata.journal_full or self.edited_metadata.journal).strip()
+        self._user_toggled_remember: bool = False
         self.remember_journal_mapping: tuple[str, str] | None = None
 
         self.setWindowTitle(self._t("edit_title"))
@@ -253,6 +256,8 @@ class EditPaperDialog(QDialog):
         ):
             edit.textChanged.connect(self._on_field_changed)
 
+        self.journal_edit.textChanged.connect(self._on_journal_text_changed)
+        self.remember_journal_cb.clicked.connect(self._on_remember_clicked)
         self.direct_override_cb.toggled.connect(self._on_direct_override_toggled)
         self.preview_edit.textChanged.connect(self._on_preview_edited)
         self.use_full_title_btn.clicked.connect(self._on_use_full_title)
@@ -278,9 +283,12 @@ class EditPaperDialog(QDialog):
         if m.journal_full:
             self.journal_full_lbl.setText(self._t("edit_journal_detected", name=m.journal_full))
             self.journal_full_lbl.show()
-            self.remember_journal_cb.show()
         else:
             self.journal_full_lbl.hide()
+
+        if self._journal_key:
+            self.remember_journal_cb.show()
+        else:
             self.remember_journal_cb.hide()
 
         if m.full_title:
@@ -372,6 +380,14 @@ class EditPaperDialog(QDialog):
     def _on_field_changed(self) -> None:
         self._refresh_preview()
 
+    def _on_remember_clicked(self) -> None:
+        self._user_toggled_remember = True
+
+    def _on_journal_text_changed(self, text: str) -> None:
+        if not self._user_toggled_remember and self._journal_key:
+            changed = bool(text.strip()) and text.strip() != self._initial_journal
+            self.remember_journal_cb.setChecked(changed)
+
     def _on_direct_override_toggled(self, checked: bool) -> None:
         self.preview_edit.setReadOnly(not checked)
         if checked:
@@ -431,11 +447,13 @@ class EditPaperDialog(QDialog):
         if (
             self.edited_metadata.doc_type == DocumentType.PAPER
             and self.remember_journal_cb.isChecked()
-            and self.edited_metadata.journal_full
+            and self._journal_key
             and self.edited_metadata.journal
         ):
+            if not self.edited_metadata.journal_full:
+                self.edited_metadata.journal_full = self._journal_key
             self.remember_journal_mapping = (
-                self.edited_metadata.journal_full,
+                self._journal_key,
                 self.edited_metadata.journal,
             )
         self.accept()

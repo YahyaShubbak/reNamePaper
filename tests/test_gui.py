@@ -7,6 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
+from renamepaper import __version__
 from renamepaper.config import ConfigStore
 from renamepaper.gui.edit_dialog import EditPaperDialog
 from renamepaper.gui.main_window import MainWindow
@@ -140,9 +141,9 @@ def test_language_flag_toggle_switches_gui_between_de_and_en(tmp_path: Path):
     store = ConfigStore(config_dir=tmp_path / "cfg")
     win = MainWindow(config_store=store)
 
-    # Standardmäßig Deutsch + Version 0.7.4 sichtbar + schlichte rahmenlose Flagge
+    # Standardmäßig Deutsch + aktuelle Version sichtbar + schlichte rahmenlose Flagge
     assert win.lang == "de"
-    assert win.version_lbl.text() == "0.7.4"
+    assert win.version_lbl.text() == f"v{__version__}"
     assert "Umbenennen" in win.windowTitle()
     assert win.clear_all_btn.text() == "Liste leeren"
     assert win.settings_btn.text() == "Einstellungen"
@@ -279,3 +280,93 @@ def test_settings_dialog_formatting_personalizations_and_journal_filter():
     assert new_settings.journal_strip_dots is True
     assert len(new_journals) == 3
     dlg.close()
+
+
+def test_changing_journal_abbreviation_updates_all_loaded_papers_with_visible_flash(tmp_path: Path):
+    import time
+    from PySide6.QtCore import QCoreApplication
+
+    _ensure_qapp()
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    win = MainWindow(config_store=store)
+
+    # 10 Paper desselben Journals + 1 Paper eines anderen Journals laden
+    for i in range(10):
+        pdf = tmp_path / f"jcis_{i}.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        it = PaperItem(original_path=pdf)
+        m = PaperMetadata(
+            year="1981",
+            first_author=f"Author{i}",
+            journal="J. Colloid Interface Sci.",
+            journal_full="Journal of Colloid and Interface Science",
+            volume="83",
+            pages=f"{10 + i}-{20 + i}",
+            title=f"Study {i}",
+            full_title=f"Study {i}",
+            source="Crossref (DOI)",
+        )
+        win.items.append(it)
+        win.table.insertRow(i)
+        win._on_analysis_finished(
+            it.id,
+            m,
+            f"1981-Author{i}-J. Colloid Interface Sci.-83-{10 + i}-{20 + i}-Study {i}.pdf",
+        )
+
+    other_pdf = tmp_path / "langmuir.pdf"
+    other_pdf.write_bytes(b"%PDF-1.4")
+    other_it = PaperItem(original_path=other_pdf)
+    other_m = PaperMetadata(
+        year="1999",
+        first_author="Ito",
+        journal="Langmuir",
+        journal_full="Langmuir",
+        volume="15",
+        pages="2788-2793",
+        title="Silver binding",
+        full_title="Silver binding",
+        source="Crossref (DOI)",
+    )
+    win.items.append(other_it)
+    win.table.insertRow(10)
+    win._on_analysis_finished(other_it.id, other_m, "1999-Ito-Langmuir-15-2788-2793-Silver binding.pdf")
+
+    # 1) Im EditPaperDialog auf Paper #0 Journal-Abkürzung ändern -> Checkbox aktiviert sich automatisch!
+    dlg = EditPaperDialog(win.items[0], win.settings)
+    assert dlg.remember_journal_cb.isChecked() is False
+    dlg.journal_edit.setText("JCIS")
+    assert dlg.remember_journal_cb.isChecked() is True
+    dlg._on_accept()
+    meta0, new_name0, remember = dlg.get_result()
+    assert remember == ("Journal of Colloid and Interface Science", "JCIS")
+    dlg.close()
+
+    # 2) Übernahme simulieren (wie in _edit_row): Journal-Liste aktualisiert + übrige 9 Paper flackern "in progress"
+    win.items[0].metadata = meta0
+    win.items[0].target_filename = new_name0
+    win.custom_journals = win.config_store.set_custom_journal(*remember)
+    win._reformat_pending_items(resummarize_titles=False, exclude_ids={win.items[0].id}, flash_changed=True)
+
+    # Journal-Liste sofort gespeichert
+    assert store.load_custom_journals()["Journal of Colloid and Interface Science"] == "JCIS"
+    # Die anderen 9 JCIS-Paper sind kurz sichtbar im Status ANALYZING ("Aktualisiere Vorschau…")
+    for idx in range(1, 10):
+        assert win.items[idx].status == RenameStatus.ANALYZING
+        assert "Aktualisiere" in win.items[idx].status_message
+    # Das fremde Langmuir-Paper bleibt unberührt READY
+    assert win.items[10].status == RenameStatus.READY
+
+    # Nach ~300 ms Event-Loop-Durchlauf haben ALLE 10 JCIS-Paper die neue Abkürzung!
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        if all(win.items[idx].status == RenameStatus.READY for idx in range(1, 10)):
+            break
+        time.sleep(0.02)
+
+    for idx in range(10):
+        assert win.items[idx].status == RenameStatus.READY
+        assert "-JCIS-" in win.items[idx].target_filename
+    assert "-Langmuir-" in win.items[10].target_filename
+    win.close()
