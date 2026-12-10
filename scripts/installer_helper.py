@@ -1,4 +1,4 @@
-"""Helper script for install.bat / install.sh: conflict-free package updates & Qwen3.5-2B model download."""
+"""Helper script for install.bat / install.sh: conflict-free package updates & Qwen3.5-2B / 4B model download."""
 
 from __future__ import annotations
 
@@ -179,43 +179,62 @@ def cmd_apply_updates() -> int:
     return 0
 
 
+def _resolve_cli_model_key(raw: str | None) -> str:
+    val = (raw or "qwen3.5-2b").strip().lower()
+    if val in ("4b", "2", "qwen3.5-4b"):
+        return "qwen3.5-4b"
+    return "qwen3.5-2b"
+
+
 def cmd_model_status() -> int:
     sys.path.insert(0, str(REPO_ROOT / "src"))
+    from renamepaper.config import ConfigStore
     from renamepaper.local_llm import (
-        MODEL_DISPLAY_NAME,
+        MODEL_CATALOG,
         get_llama_server_path,
         get_model_size_mb,
         is_model_ready,
         is_runtime_ready,
+        normalize_model_key,
         resolve_model_path,
     )
 
-    path = resolve_model_path()
     rt_ok = is_runtime_ready()
-    mod_ok = is_model_ready()
-    if rt_ok and mod_ok:
-        size_gb = get_model_size_mb() / 1024.0
-        print(f"[OK] AI engine & model ready: {MODEL_DISPLAY_NAME} ({size_gb:.2f} GB)")
+    active_key = normalize_model_key(ConfigStore().load_settings().local_llm_model)
+    installed = []
+    for key, spec in MODEL_CATALOG.items():
+        if is_model_ready("", key):
+            installed.append((key, spec, resolve_model_path("", key), get_model_size_mb("", key) / 1024.0))
+
+    if rt_ok and installed:
+        print("[OK] AI engine & local model(s) ready:")
         print(f"     Engine: {get_llama_server_path()}")
-        print(f"     Model : {path}")
+        for key, spec, path, size_gb in installed:
+            tag = " [active]" if key == active_key else ""
+            print(f"     Model : {spec.display_name} ({size_gb:.2f} GB){tag} -> {path}")
         return 0
-    if mod_ok and not rt_ok:
-        print("[INFO] Model is present, but the official llama.cpp engine (~25 MB) is missing.")
+    if installed and not rt_ok:
+        print("[INFO] Model file is present, but the official llama.cpp engine (~25 MB) is missing.")
         return 1
-    print(f"[INFO] Local AI model not downloaded yet: {MODEL_DISPLAY_NAME}")
-    print(f"       Target path: {path}")
+    default_spec = MODEL_CATALOG["qwen3.5-2b"]
+    print(f"[INFO] Local AI model not downloaded yet (default: {default_spec.display_name}, optional: Qwen3.5-4B)")
+    print(f"       Target folder: {resolve_model_path('', default_spec.key).parent}")
     return 1
 
 
-def cmd_download_model() -> int:
+def cmd_download_model(model_arg: str = "qwen3.5-2b") -> int:
     sys.path.insert(0, str(REPO_ROOT / "src"))
+    from renamepaper.config import ConfigStore
     from renamepaper.local_llm import (
-        MODEL_DISPLAY_NAME,
         download_llama_runtime,
         download_model,
+        get_model_spec,
         is_runtime_ready,
         resolve_model_path,
     )
+
+    model_key = _resolve_cli_model_key(model_arg)
+    spec = get_model_spec(model_key)
 
     def _make_progress(label: str):
         last_pct = {"v": -1}
@@ -241,11 +260,20 @@ def cmd_download_model() -> int:
             exe = download_llama_runtime(progress_callback=_make_progress("Engine"))
             print(f"\n[OK] AI engine ready: {exe}")
 
-        dest = resolve_model_path()
-        print(f"2/2 Checking/downloading {MODEL_DISPLAY_NAME} -> {dest}")
-        download_model(target_path=dest, progress_callback=_make_progress("Model "))
+        dest = resolve_model_path("", spec.key)
+        print(f"2/2 Checking/downloading {spec.display_name} ({spec.size_hint_en}) -> {dest}")
+        download_model(target_path=dest, progress_callback=_make_progress("Model "), model_key=spec.key)
         print("")
-        print("[OK] AI engine and model are ready to use.")
+        try:
+            store = ConfigStore()
+            settings = store.load_settings()
+            settings.local_llm_enabled = True
+            settings.local_llm_model = spec.key
+            settings.local_llm_model_path = ""
+            store.save_settings(settings)
+        except OSError:
+            pass
+        print(f"[OK] AI engine and {spec.display_name} are ready and set as active model.")
         return 0
     except KeyboardInterrupt:
         print("\n[INFO] Download cancelled (progress saved in .part and can be resumed later).")
@@ -275,7 +303,7 @@ def cmd_is_newer(target_ver: str) -> int:
 
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
-        print("Usage: installer_helper.py [probe-python|is-newer|check-updates|apply-updates|model-status|download-model]")
+        print("Usage: installer_helper.py [probe-python|is-newer|check-updates|apply-updates|model-status|download-model [qwen3.5-2b|qwen3.5-4b]]")
         return 1
     cmd = argv[1].lower()
     if cmd == "probe-python":
@@ -289,7 +317,7 @@ def main(argv: list[str]) -> int:
     if cmd == "model-status":
         return cmd_model_status()
     if cmd == "download-model":
-        return cmd_download_model()
+        return cmd_download_model(argv[2] if len(argv) >= 3 else "qwen3.5-2b")
     print(f"Unknown command: {cmd}")
     return 1
 

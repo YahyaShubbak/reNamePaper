@@ -50,7 +50,13 @@ from ..file_lock import suggest_unique_target, try_rename_pdf
 from ..formatter import build_filename, format_pattern_summary, sanitize_filename
 from ..i18n import format_missing_warning, localize_source, make_flag_icon, norm_lang, status_label, tr
 from ..journals import abbreviate_journal
-from ..local_llm import MODEL_DISPLAY_NAME, MODEL_SHORT_NAME, LocalTitleLLM, is_llama_cpp_available, is_model_ready
+from ..local_llm import (
+    get_model_spec,
+    infer_model_short_name,
+    is_llama_cpp_available,
+    is_model_ready,
+    normalize_model_key,
+)
 from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, RenameStatus
 from ..resources import SystemResources
 from ..title_shortener import summarize_title_detailed
@@ -1745,6 +1751,7 @@ class MainWindow(QMainWindow):
             self.settings.always_summarize_from_abstract,
             self.settings.local_llm_enabled,
             self.settings.local_llm_use_abstract,
+            normalize_model_key(self.settings.local_llm_model),
             self.settings.local_llm_model_path,
         )
         dlg = SettingsDialog(self.settings, self.custom_journals, parent=self)
@@ -1766,6 +1773,7 @@ class MainWindow(QMainWindow):
                 self.settings.always_summarize_from_abstract,
                 self.settings.local_llm_enabled,
                 self.settings.local_llm_use_abstract,
+                normalize_model_key(self.settings.local_llm_model),
                 self.settings.local_llm_model_path,
             )
             title_cfg_changed = old_title_cfg != new_title_cfg
@@ -1793,6 +1801,10 @@ class MainWindow(QMainWindow):
 
     def _update_llm_badge(self) -> None:
         p = get_theme_palette(self.settings.theme)
+        model_key = normalize_model_key(self.settings.local_llm_model)
+        spec = get_model_spec(model_key)
+        short_name = infer_model_short_name(self.settings.local_llm_model_path, model_key)
+        display_name = short_name if self.settings.local_llm_model_path.strip() else spec.display_name
         if not self.settings.local_llm_enabled:
             self.llm_badge_btn.setText(self._t("llm_off"))
             self.llm_badge_btn.setToolTip(self._t("llm_off_tip"))
@@ -1801,13 +1813,13 @@ class MainWindow(QMainWindow):
                 "border-radius: 4px; padding: 4px 8px; font-size: 12px; }"
                 f"QPushButton:hover {{ background: {p['bg_hover']}; }}"
             )
-        elif is_llama_cpp_available() and is_model_ready(self.settings.local_llm_model_path):
+        elif is_llama_cpp_available() and is_model_ready(self.settings.local_llm_model_path, model_key):
             abs_hint = " + Abstract" if self.settings.local_llm_use_abstract else ""
-            self.llm_badge_btn.setText(self._t("llm_ready", model=MODEL_SHORT_NAME))
+            self.llm_badge_btn.setText(self._t("llm_ready", model=short_name))
             self.llm_badge_btn.setToolTip(
                 self._t(
                     "llm_ready_tip",
-                    display=MODEL_DISPLAY_NAME,
+                    display=display_name,
                     abs_hint=abs_hint,
                     max_len=self.settings.max_title_length,
                 )
@@ -1819,7 +1831,7 @@ class MainWindow(QMainWindow):
             )
         else:
             self.llm_badge_btn.setText(self._t("llm_missing"))
-            self.llm_badge_btn.setToolTip(self._t("llm_missing_tip", display=MODEL_DISPLAY_NAME))
+            self.llm_badge_btn.setToolTip(self._t("llm_missing_tip", display=display_name))
             self.llm_badge_btn.setStyleSheet(
                 f"QPushButton {{ background: transparent; color: {p['llm_missing_fg']}; border: 1px solid {p['border']}; "
                 "border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: 500; }"
@@ -1873,6 +1885,7 @@ class MainWindow(QMainWindow):
                     keywords=item.metadata.keywords,
                     local_llm_enabled=self.settings.local_llm_enabled,
                     local_llm_use_abstract=self.settings.local_llm_use_abstract,
+                    local_llm_model=self.settings.local_llm_model,
                     local_llm_model_path=self.settings.local_llm_model_path,
                     always_use_abstract=self.settings.always_summarize_from_abstract,
                 )

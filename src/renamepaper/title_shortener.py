@@ -6,10 +6,13 @@ import html
 import re
 
 from .local_llm import (
-    MODEL_SHORT_NAME,
+    DEFAULT_MODEL_KEY,
     LocalTitleLLM,
     _detect_incomplete_ending,
     compute_soft_title_limit,
+    get_default_model_path,
+    infer_model_short_name,
+    normalize_model_key,
 )
 
 # Generische Präfixe vor Doppelpunkt, die NICHT allein als Zusammenfassung stehen sollten
@@ -335,6 +338,7 @@ def summarize_title_detailed(
     local_llm_enabled: bool = True,
     local_llm_use_abstract: bool = True,
     local_llm_model_path: str = "",
+    local_llm_model: str = DEFAULT_MODEL_KEY,
     always_use_abstract: bool = False,
 ) -> tuple[str, bool, str]:
     """Kürzt einen langen Titel semantisch (weiches Limit) oder erzeugt ihn direkt aus dem Abstract.
@@ -344,6 +348,16 @@ def summarize_title_detailed(
     clean = clean_raw_title(raw_title)
     max_len = max(20, int(max_length))
     has_abstract = bool((abstract or "").strip())
+    effective_model_path = (
+        local_llm_model_path
+        if (local_llm_model_path and local_llm_model_path.strip())
+        else (
+            str(get_default_model_path(local_llm_model))
+            if normalize_model_key(local_llm_model) != DEFAULT_MODEL_KEY
+            else ""
+        )
+    )
+    model_label = infer_model_short_name(local_llm_model_path, local_llm_model)
 
     # Modus: "Always use summary of abstract as title" (ignoriert Länge des Originaltitels)
     if always_use_abstract and local_llm_enabled and has_abstract:
@@ -354,11 +368,11 @@ def summarize_title_detailed(
             max_length=max_len,
             use_abstract=True,
             from_abstract_only=True,
-            custom_model_path=local_llm_model_path,
+            custom_model_path=effective_model_path,
         )
         if llm_summary:
             llm_summary = _finalize_llm_title(llm_summary, "", max_len)
-            return llm_summary, True, f"{MODEL_SHORT_NAME} (Abstract)"
+            return llm_summary, True, f"{model_label} (Abstract)"
 
     if not clean:
         return "", False, ""
@@ -366,7 +380,7 @@ def summarize_title_detailed(
     if len(clean) <= max_len:
         return clean, False, ""
 
-    # 1. Integriertes lokales Sprachmodell (Qwen3.5-2B GGUF) mit weichem Limit
+    # 1. Integriertes lokales Sprachmodell (Qwen3.5-2B / 4B GGUF) mit weichem Limit
     if local_llm_enabled:
         llm_summary = LocalTitleLLM.summarize_title(
             clean,
@@ -374,11 +388,11 @@ def summarize_title_detailed(
             keywords=keywords,
             max_length=max_len,
             use_abstract=local_llm_use_abstract,
-            custom_model_path=local_llm_model_path,
+            custom_model_path=effective_model_path,
         )
         if llm_summary:
             llm_summary = _finalize_llm_title(llm_summary, clean, max_len)
-            return llm_summary, True, f"{MODEL_SHORT_NAME} (Lokal)"
+            return llm_summary, True, f"{model_label} (Lokal)"
 
     # 2. Verbesserter regelbasierter Offline-Fallback
     return _shorten_title_heuristic(clean, max_len), True, "Regeln (Offline)"
@@ -393,6 +407,7 @@ def shorten_title(
     local_llm_enabled: bool = False,
     local_llm_use_abstract: bool = True,
     local_llm_model_path: str = "",
+    local_llm_model: str = DEFAULT_MODEL_KEY,
 ) -> tuple[str, bool]:
     """Kompakte Wrapper-Funktion: gibt (ergebnis_titel, wurde_gekuerzt) zurück."""
     short, was_shortened, _ = summarize_title_detailed(
@@ -403,5 +418,6 @@ def shorten_title(
         local_llm_enabled=local_llm_enabled,
         local_llm_use_abstract=local_llm_use_abstract,
         local_llm_model_path=local_llm_model_path,
+        local_llm_model=local_llm_model,
     )
     return short, was_shortened

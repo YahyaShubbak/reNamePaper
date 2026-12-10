@@ -50,6 +50,47 @@ ask_no_default() {
     [[ "$resp" == "y" || "$resp" == "yes" ]]
 }
 
+choose_and_download_ai_model() {
+    if [[ "$CLI_MODE" == "--no-prompt" ]]; then
+        return 0
+    fi
+    echo ""
+    echo "For high-quality semantic summaries of long titles (including abstract)"
+    echo "and metadata fallback, ReNamePaper can download a local Qwen3.5 model (no Ollama):"
+    echo "  [1] Qwen3.5-2B (Default)  - ~1.3 GB download, ~2 GB RAM, fast (Recommended)"
+    echo "  [2] Qwen3.5-4B (Optional) - ~2.6 GB download, ~4-5 GB RAM, ~2x slower, higher accuracy"
+    echo "  [N] Skip                  - Use fast 0 MB offline rule-based shortener instead"
+    echo ""
+    echo "  Engine source: https://github.com/ggml-org/llama.cpp/releases (MIT, ~25 MB)"
+    echo "  Model sources: https://huggingface.co/unsloth/Qwen3.5-2B-GGUF (Apache-2.0)"
+    echo "                 https://huggingface.co/unsloth/Qwen3.5-4B-GGUF (Apache-2.0)"
+    echo "  (You can download, switch, or delete models anytime later in Settings.)"
+    echo ""
+    local mresp=""
+    while true; do
+        read -r -p "Choose AI model [1 = 2B / 2 = 4B / n = skip] (Enter = 1): " mresp || mresp="n"
+        mresp="${mresp,,}"
+        case "$mresp" in
+            ""|1|2b|y|yes)
+                "$VENV_PYTHON" "$HELPER" download-model qwen3.5-2b || true
+                return 0
+                ;;
+            2|4b)
+                echo "[NOTE] Qwen3.5-4B uses ~4-5 GB RAM during analysis and unloads automatically after 60 s idle."
+                "$VENV_PYTHON" "$HELPER" download-model qwen3.5-4b || true
+                return 0
+                ;;
+            n|no|skip)
+                echo "[INFO] Skipped AI model download (offline rule-based shortener active)."
+                return 0
+                ;;
+            *)
+                echo "Please enter 1 (or Enter) for Qwen3.5-2B, 2 for Qwen3.5-4B, or n to skip."
+                ;;
+        esac
+    done
+}
+
 probe_python_exe() {
     local cand="$1"
     [[ -x "$cand" ]] || return 0
@@ -193,8 +234,10 @@ do_fresh_install() {
     echo "     - PyMuPDF             (Local PDF text & abstract extraction)"
     echo "     - requests            (Crossref DOI lookup & local AI connector)"
     echo "  3. Verify package dependencies (pip check) and run a self-test."
-    echo "  4. Optional: Download the official llama.cpp engine (~25 MB) + Qwen3.5-2B (~1.3 GB)"
-    echo "     for semantic title summarization and metadata fallback (no Ollama needed)."
+    echo "  4. Optional: Download the official llama.cpp engine (~25 MB) + local AI model:"
+    echo "     - Qwen3.5-2B (~1.3 GB, ~2 GB RAM, fast - Default)"
+    echo "     - Qwen3.5-4B (~2.6 GB, ~4-5 GB RAM, ~2x slower, higher accuracy - Optional)"
+    echo "     for semantic title/abstract summarization and metadata fallback (no Ollama)."
     echo "  5. Optional: Create an application menu / Desktop launcher (.desktop)."
     echo ""
     echo "Note: Your system-wide Python packages will NOT be modified."
@@ -233,17 +276,7 @@ do_fresh_install() {
 
     echo ""
     if ! "$VENV_PYTHON" "$HELPER" model-status; then
-        echo ""
-        echo "For high-quality semantic summaries of long titles (including abstract)"
-        echo "and metadata fallback, ReNamePaper can use the local Qwen3.5-2B model (no Ollama)."
-        echo "  Engine source: https://github.com/ggml-org/llama.cpp/releases (MIT, ~25 MB)"
-        echo "  Model source:  https://huggingface.co/unsloth/Qwen3.5-2B-GGUF (Apache-2.0, ~1.3 GB)"
-        echo "If you decline, ReNamePaper uses its fast offline rule-based shortener instead"
-        echo "(you can download or select a GGUF file later anytime in Settings)."
-        echo ""
-        if [[ "$CLI_MODE" != "--no-prompt" ]] && ask_yes_no "Download local AI engine and Qwen3.5-2B (~1.3 GB) now?"; then
-            "$VENV_PYTHON" "$HELPER" download-model || true
-        fi
+        choose_and_download_ai_model
     fi
 
     echo ""
@@ -277,7 +310,7 @@ do_update() {
     echo "     upgraded safely without violating dependency constraints."
     echo "  2. After your confirmation, upgrades only those conflict-free packages,"
     echo "     refreshes ReNamePaper itself, and verifies consistency (pip check)."
-    echo "  3. Checks whether the local Qwen3.5-2B AI model is installed."
+    echo "  3. Checks whether a local Qwen3.5 AI model (2B or optional 4B) is installed."
     echo ""
 
     if [[ -n "$BEST_PY_VER" ]]; then
@@ -320,9 +353,7 @@ do_update() {
     if [[ "$CLI_MODE" != "--no-prompt" ]]; then
         echo ""
         if ! "$VENV_PYTHON" "$HELPER" model-status >/dev/null 2>&1; then
-            if ask_yes_no "The local Qwen3.5-2B model (~1.3 GB) is not installed yet. Download now?"; then
-                "$VENV_PYTHON" "$HELPER" download-model || true
-            fi
+            choose_and_download_ai_model
         fi
         echo ""
         if ask_yes_no "Launch ReNamePaper now?"; then
@@ -369,7 +400,7 @@ do_remove() {
     if [[ -d "$DATA_DIR" ]]; then
         echo ""
         echo "The folder \"$DATA_DIR\" contains saved settings,"
-        echo "custom journal abbreviations, and any downloaded AI model (~1.3 GB)."
+        echo "custom journal abbreviations, and any downloaded AI model (~1.3 - 2.6 GB)."
         if ask_no_default "Delete this folder as well?"; then
             rm -rf "$DATA_DIR"
             echo "[OK] \"$DATA_DIR\" deleted."

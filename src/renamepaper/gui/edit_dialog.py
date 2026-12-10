@@ -220,7 +220,7 @@ class EditPaperDialog(QDialog):
         llm_ready = (
             self.settings.local_llm_enabled
             and is_runtime_ready()
-            and is_model_ready(self.settings.local_llm_model_path)
+            and is_model_ready(self.settings.local_llm_model_path, self.settings.local_llm_model)
         )
         short_label = (
             self._t("edit_ai_shorten", max=self.settings.max_title_length)
@@ -452,6 +452,7 @@ class EditPaperDialog(QDialog):
                     keywords=self.edited_metadata.keywords,
                     local_llm_enabled=self.settings.local_llm_enabled,
                     local_llm_use_abstract=self.settings.local_llm_use_abstract,
+                    local_llm_model=self.settings.local_llm_model,
                     local_llm_model_path=self.settings.local_llm_model_path,
                     always_use_abstract=self.settings.always_summarize_from_abstract,
                 )

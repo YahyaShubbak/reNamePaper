@@ -55,8 +55,10 @@ echo      - PySide6-Essentials  (Desktop GUI)
 echo      - PyMuPDF             (Local PDF text ^& abstract extraction)
 echo      - requests            (Crossref DOI lookup ^& local AI connector)
 echo   3. Verify package dependencies (pip check) and run a self-test.
-echo   4. Optional: Download the official llama.cpp engine (~25 MB) + Qwen3.5-2B (~1.3 GB)
-echo      for semantic title summarization and metadata fallback (no Ollama needed).
+echo   4. Optional: Download the official llama.cpp engine (~25 MB) + local AI model:
+echo      - Qwen3.5-2B (~1.3 GB, ~2 GB RAM, fast - Default)
+echo      - Qwen3.5-4B (~2.6 GB, ~4-5 GB RAM, ~2x slower, higher accuracy - Optional)
+echo      for semantic title/abstract summarization and metadata fallback (no Ollama).
 echo   5. Optional: Create a Desktop shortcut for ReNamePaper.
 echo.
 echo Note: Your system-wide / Conda Python packages will NOT be modified.
@@ -117,22 +119,14 @@ if !errorlevel! neq 0 (
 )
 echo [OK] All modules loaded and ready.
 
-REM --- Optional: Download local AI model Qwen3.5-2B ---
+REM --- Optional: Download local AI model (Qwen3.5-2B or optional Qwen3.5-4B) ---
 echo.
 "%VENV_PYTHON%" "%HELPER%" model-status
 if !errorlevel! neq 0 (
-    echo.
-    echo For high-quality semantic summaries of long titles ^(including abstract^)
-    echo and metadata fallback, ReNamePaper can use the local Qwen3.5-2B model ^(no Ollama^).
-    echo   Engine source: https://github.com/ggml-org/llama.cpp/releases ^(MIT, ~25 MB^)
-    echo   Model source:  https://huggingface.co/unsloth/Qwen3.5-2B-GGUF ^(Apache-2.0, ~1.3 GB^)
-    echo If you decline, ReNamePaper uses its fast offline rule-based shortener instead
-    echo ^(you can download or select a GGUF file later anytime in Settings^).
-    echo.
     if /i not "%CLI_MODE%"=="--no-prompt" (
-        call :ask_yes_no "Download local AI engine and Qwen3.5-2B (~1.3 GB) now?"
-        if !ANSWER!==1 (
-            "%VENV_PYTHON%" "%HELPER%" download-model
+        call :ask_ai_model_choice
+        if not "!MODEL_CHOICE!"=="none" (
+            "%VENV_PYTHON%" "%HELPER%" download-model !MODEL_CHOICE!
         )
     )
 )
@@ -215,7 +209,7 @@ echo   1. Uses pip's dependency resolver (dry-run) to check which packages can b
 echo      upgraded safely without violating dependency constraints.
 echo   2. After your confirmation, upgrades only those conflict-free packages,
 echo      refreshes ReNamePaper itself, and verifies consistency (pip check).
-echo   3. Checks whether the local Qwen3.5-2B AI model is installed.
+echo   3. Checks whether a local Qwen3.5 AI model (2B or optional 4B) is installed.
 echo.
 
 REM Notify if a newer compatible Python version is available on the system
@@ -277,9 +271,9 @@ if /i not "%CLI_MODE%"=="--no-prompt" (
     echo.
     "%VENV_PYTHON%" "%HELPER%" model-status >nul 2>&1
     if !errorlevel! neq 0 (
-        call :ask_yes_no "The local Qwen3.5-2B model (~1.3 GB) is not installed yet. Download now?"
-        if !ANSWER!==1 (
-            "%VENV_PYTHON%" "%HELPER%" download-model
+        call :ask_ai_model_choice
+        if not "!MODEL_CHOICE!"=="none" (
+            "%VENV_PYTHON%" "%HELPER%" download-model !MODEL_CHOICE!
         )
     )
     echo.
@@ -331,7 +325,7 @@ REM Optional: Delete settings & local AI model (default: No to protect download)
 if exist "%APPDATA_RP%" (
     echo.
     echo The folder "%APPDATA_RP%" contains saved settings,
-    echo custom journal abbreviations, and any downloaded AI model ^(~1.3 GB^).
+    echo custom journal abbreviations, and any downloaded AI model ^(~1.3 - 2.6 GB^).
     set "DEL_DATA="
     set /p DEL_DATA="Delete this folder as well? [y/N] (Enter = No): "
     if /i "!DEL_DATA!"=="y" (
@@ -363,6 +357,47 @@ exit /b 0
 REM ====================================================================
 REM  HELPER FUNCTIONS
 REM ====================================================================
+
+:ask_ai_model_choice
+echo.
+echo For high-quality semantic summaries of long titles (including abstract)
+echo and metadata fallback, ReNamePaper can download a local Qwen3.5 model (no Ollama):
+echo   [1] Qwen3.5-2B (Default)  - ~1.3 GB download, ~2 GB RAM, fast (Recommended)
+echo   [2] Qwen3.5-4B (Optional) - ~2.6 GB download, ~4-5 GB RAM, ~2x slower, higher accuracy
+echo   [N] Skip                  - Use fast 0 MB offline rule-based shortener instead
+echo.
+echo   Engine source: https://github.com/ggml-org/llama.cpp/releases (MIT, ~25 MB)
+echo   Model sources: https://huggingface.co/unsloth/Qwen3.5-2B-GGUF (Apache-2.0)
+echo                  https://huggingface.co/unsloth/Qwen3.5-4B-GGUF (Apache-2.0)
+echo   (You can download, switch, or delete models anytime later in Settings.)
+echo.
+:ask_ai_model_loop
+set "_MRESP="
+set /p _MRESP="Choose AI model [1 = 2B / 2 = 4B / n = skip] (Enter = 1): "
+if not defined _MRESP (
+    set "MODEL_CHOICE=qwen3.5-2b"
+    exit /b 0
+)
+if /i "!_MRESP!"=="1" set "MODEL_CHOICE=qwen3.5-2b" & exit /b 0
+if /i "!_MRESP!"=="2b" set "MODEL_CHOICE=qwen3.5-2b" & exit /b 0
+if /i "!_MRESP!"=="y" set "MODEL_CHOICE=qwen3.5-2b" & exit /b 0
+if /i "!_MRESP!"=="yes" set "MODEL_CHOICE=qwen3.5-2b" & exit /b 0
+if /i "!_MRESP!"=="2" (
+    echo [NOTE] Qwen3.5-4B uses ~4-5 GB RAM during analysis and unloads automatically after 60 s idle.
+    set "MODEL_CHOICE=qwen3.5-4b"
+    exit /b 0
+)
+if /i "!_MRESP!"=="4b" (
+    echo [NOTE] Qwen3.5-4B uses ~4-5 GB RAM during analysis and unloads automatically after 60 s idle.
+    set "MODEL_CHOICE=qwen3.5-4b"
+    exit /b 0
+)
+if /i "!_MRESP!"=="n" set "MODEL_CHOICE=none" & exit /b 0
+if /i "!_MRESP!"=="no" set "MODEL_CHOICE=none" & exit /b 0
+if /i "!_MRESP!"=="skip" set "MODEL_CHOICE=none" & exit /b 0
+echo Please enter 1 (or Enter) for Qwen3.5-2B, 2 for Qwen3.5-4B, or n to skip.
+goto :ask_ai_model_loop
+
 
 :ask_yes_no
 REM Usage: call :ask_yes_no "Question?" -> sets ANSWER=1 (Yes) or ANSWER=0 (No)

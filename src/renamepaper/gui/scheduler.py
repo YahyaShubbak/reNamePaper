@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal
 from ..config import ConfigStore
 from ..extractor import FastExtractionResult
 from ..formatter import build_filename
-from ..local_llm import LocalTitleLLM
+from ..local_llm import DEFAULT_MODEL_KEY, LocalTitleLLM, get_model_spec
 from ..models import AppSettings, PaperMetadata
 from ..resources import ResourceMonitor, SchedulingBudget, SystemResources, compute_scheduling_budget
 from .workers import AiEnrichWorker, FastAnalyzeWorker
@@ -84,6 +84,7 @@ class AnalysisScheduler(QObject):
         self._paused: bool = False
         self._batch_total: int = 0
         self._batch_done: int = 0
+        self._active_model_key: str = DEFAULT_MODEL_KEY
 
         self._last_sample_ts: float = 0.0
         self._last_resources: SystemResources = self.resource_monitor.sample()
@@ -129,6 +130,7 @@ class AnalysisScheduler(QObject):
             self._cancelled_ids.clear()
 
         self._cancelled_ids.discard(item_id)
+        self._active_model_key = settings.local_llm_model
         self._fast_queue.append(
             _FastJob(
                 item_id=item_id,
@@ -154,6 +156,7 @@ class AnalysisScheduler(QObject):
             return
         snap_settings = deepcopy(settings)
         snap_journals = dict(custom_journals)
+        self._active_model_key = snap_settings.local_llm_model
         if not self.is_busy:
             self._batch_total = 0
             self._batch_done = 0
@@ -242,10 +245,12 @@ class AnalysisScheduler(QObject):
         if force or (now - self._last_sample_ts) >= 0.75:
             self._last_resources = self.resource_monitor.sample()
             self._last_sample_ts = now
+            spec = get_model_spec(self._active_model_key)
             self._last_budget = compute_scheduling_budget(
                 self._last_resources,
                 llm_loaded=LocalTitleLLM.is_loaded(),
-                max_ai_slots=LocalTitleLLM.get_parallel_slots(),
+                max_ai_slots=min(LocalTitleLLM.get_parallel_slots(), spec.max_parallel_slots),
+                min_free_ram_before_llm_mb=spec.min_free_ram_mb,
             )
         return self._last_budget
 

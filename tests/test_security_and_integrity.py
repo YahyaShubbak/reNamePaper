@@ -109,8 +109,12 @@ def test_safe_extract_tar_blocks_traversal_and_escaping_symlinks(tmp_path: Path)
 
 
 def test_download_url_allowlist_and_gguf_and_sha256_checks(tmp_path: Path):
+    from renamepaper.local_llm import MODEL_CATALOG
+
     _validate_download_url("https://github.com/ggml-org/llama.cpp/releases/download/b13099/test.zip")
-    _validate_download_url("https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf")
+    for spec in MODEL_CATALOG.values():
+        _validate_download_url(spec.download_url)
+        _validate_download_url(spec.repo_url)
 
     with pytest.raises(ValueError):
         _validate_download_url("http://github.com/ggml-org/llama.cpp/file.zip")

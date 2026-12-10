@@ -255,3 +255,37 @@ def test_soft_limit_preserves_final_noun_and_detects_incomplete_endings(monkeypa
     )
     assert not short3.lower().startswith("of ")
     assert "Mössbauer spectroscopy" in short3
+
+
+def test_model_catalog_and_4b_title_shortener_routing(monkeypatch):
+    from renamepaper.local_llm import MODEL_CATALOG, get_model_spec, infer_model_short_name, resolve_model_path
+
+    assert "qwen3.5-2b" in MODEL_CATALOG
+    assert "qwen3.5-4b" in MODEL_CATALOG
+    spec_4b = get_model_spec("qwen3.5-4b")
+    assert spec_4b.short_name == "Qwen3.5-4B"
+    assert spec_4b.max_parallel_slots == 1
+    assert spec_4b.min_free_ram_mb >= 3500.0
+    assert infer_model_short_name("", "qwen3.5-4b") == "Qwen3.5-4B"
+    assert infer_model_short_name("C:/models/Qwen3.5-4B-Q4_K_M.gguf", "qwen3.5-2b") == "Qwen3.5-4B"
+    assert resolve_model_path("", "qwen3.5-4b").name == "Qwen3.5-4B-Q4_K_M.gguf"
+
+    captured = {}
+
+    def fake_summarize(cls, *args, **kwargs):
+        captured["custom_model_path"] = kwargs.get("custom_model_path")
+        return "Magnetophoretic mobility and SQUID relaxometry"
+
+    monkeypatch.setattr(LocalTitleLLM, "summarize_title", classmethod(fake_summarize))
+    short, was_short, method = summarize_title_detailed(
+        "Magnetic susceptibility characterization of superparamagnetic microspheres for biomedical applications",
+        max_length=70,
+        abstract="Magnetophoretic mobility and SQUID relaxometry characterize magnetic beads.",
+        local_llm_enabled=True,
+        local_llm_model="qwen3.5-4b",
+        always_use_abstract=True,
+    )
+    assert was_short is True
+    assert short == "Magnetophoretic mobility and SQUID relaxometry"
+    assert method == "Qwen3.5-4B (Abstract)"
+    assert captured["custom_model_path"].endswith("Qwen3.5-4B-Q4_K_M.gguf")

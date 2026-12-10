@@ -32,15 +32,16 @@ from PySide6.QtWidgets import (
 from ..formatter import build_filename, format_si_suffix
 from ..i18n import norm_lang, tr
 from ..local_llm import (
-    MODEL_DISPLAY_NAME,
-    MODEL_SHORT_NAME,
-    MODEL_SIZE_HINT,
+    DEFAULT_MODEL_KEY,
     LocalTitleLLM,
     download_llama_runtime,
     download_model,
     get_model_size_mb,
+    get_model_spec,
+    infer_model_short_name,
     is_model_ready,
     is_runtime_ready,
+    normalize_model_key,
     resolve_model_path,
 )
 from ..models import AppSettings, DocumentType, PaperMetadata
@@ -93,9 +94,15 @@ class _ModelDownloadThread(QThread):
     completed = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, target_path: Path, lang: str = "de") -> None:
+    def __init__(
+        self,
+        target_path: Path,
+        model_key: str = DEFAULT_MODEL_KEY,
+        lang: str = "de",
+    ) -> None:
         super().__init__()
         self.target_path = target_path
+        self.model_key = normalize_model_key(model_key)
         self.lang = norm_lang(lang)
         self._cancelled = False
 
@@ -132,6 +139,7 @@ class _ModelDownloadThread(QThread):
                 target_path=self.target_path,
                 progress_callback=_on_progress,
                 cancel_check=lambda: self._cancelled,
+                model_key=self.model_key,
             )
             self.completed.emit(str(dest))
         except InterruptedError:
@@ -155,9 +163,13 @@ class SettingsDialog(QDialog):
         self.lang = norm_lang(settings.language)
         self.custom_journals = dict(custom_journals)
         self._download_thread: _ModelDownloadThread | None = None
+        self._initial_llm_cfg = (
+            normalize_model_key(settings.local_llm_model),
+            settings.local_llm_model_path.strip(),
+        )
 
         self.setWindowTitle(self._t("settings_title"))
-        self.setMinimumSize(660, 625)
+        self.setMinimumSize(660, 675)
         self.setModal(True)
         self._active_theme = normalize_theme(settings.theme)
 
@@ -227,14 +239,32 @@ class SettingsDialog(QDialog):
         ex_layout.addWidget(self.confirm_warn_cb)
         g_layout.addWidget(extraction_group)
 
-        llm_group = QGroupBox(self._t("grp_llm", model=MODEL_DISPLAY_NAME))
-        llm_layout = QVBoxLayout(llm_group)
+        initial_spec = get_model_spec(self.settings.local_llm_model)
+        self.llm_group = QGroupBox(self._t("grp_llm", model=initial_spec.display_name))
+        llm_layout = QVBoxLayout(self.llm_group)
         llm_layout.setSpacing(7)
 
-        self.llm_enabled_cb = QCheckBox(self._t("set_llm_enable", model=MODEL_SHORT_NAME))
+        self.llm_enabled_cb = QCheckBox(self._t("set_llm_enable", model=initial_spec.short_name))
         self.llm_abstract_cb = QCheckBox(self._t("set_llm_abstract"))
         self.llm_extract_cb = QCheckBox(self._t("set_llm_extract"))
         llm_layout.addWidget(self.llm_enabled_cb)
+
+        model_row = QHBoxLayout()
+        model_row.setSpacing(8)
+        model_lbl = QLabel(self._t("set_llm_model"))
+        self.model_preset_combo = QComboBox()
+        self.model_preset_combo.addItem(self._t("llm_model_2b"), "qwen3.5-2b")
+        self.model_preset_combo.addItem(self._t("llm_model_4b"), "qwen3.5-4b")
+        model_row.addWidget(model_lbl)
+        model_row.addWidget(self.model_preset_combo, 1)
+        llm_layout.addLayout(model_row)
+
+        self.model_ram_hint_lbl = QLabel(self._t("set_llm_4b_ram_notice"))
+        self.model_ram_hint_lbl.setWordWrap(True)
+        self.model_ram_hint_lbl.setObjectName("warningBanner")
+        self.model_ram_hint_lbl.hide()
+        llm_layout.addWidget(self.model_ram_hint_lbl)
+
         llm_layout.addWidget(self.llm_abstract_cb)
         llm_layout.addWidget(self.llm_extract_cb)
 
@@ -262,7 +292,8 @@ class SettingsDialog(QDialog):
         llm_layout.addWidget(self.download_status_lbl)
 
         llm_btns = QHBoxLayout()
-        self.download_btn = QPushButton(self._t("set_model_dl_btn", size=MODEL_SIZE_HINT))
+        size_hint = initial_spec.size_hint_en if self.lang == "en" else initial_spec.size_hint_de
+        self.download_btn = QPushButton(self._t("set_model_dl_btn", size=size_hint))
         self.cancel_dl_btn = QPushButton(self._t("btn_cancel"))
         self.cancel_dl_btn.hide()
         self.pick_gguf_btn = QPushButton(self._t("set_pick_gguf"))
@@ -274,7 +305,7 @@ class SettingsDialog(QDialog):
         llm_btns.addStretch(1)
         llm_layout.addLayout(llm_btns)
 
-        g_layout.addWidget(llm_group)
+        g_layout.addWidget(self.llm_group)
         g_layout.addStretch(1)
         self.tabs.addTab(general_tab, self._t("tab_general"))
 
@@ -525,6 +556,7 @@ class SettingsDialog(QDialog):
 
         self.theme_combo.currentIndexChanged.connect(self._on_theme_preview_changed)
         self.llm_enabled_cb.toggled.connect(self._sync_llm_controls)
+        self.model_preset_combo.currentIndexChanged.connect(self._on_model_preset_changed)
         self.download_btn.clicked.connect(self._on_download_model)
         self.cancel_dl_btn.clicked.connect(self._on_cancel_download)
         self.pick_gguf_btn.clicked.connect(self._on_pick_gguf)
@@ -545,9 +577,13 @@ class SettingsDialog(QDialog):
         self.online_cb.setChecked(s.online_doi_lookup)
         self.confirm_warn_cb.setChecked(s.confirm_on_warnings)
         self.llm_enabled_cb.setChecked(s.local_llm_enabled)
+        self.model_preset_combo.blockSignals(True)
+        self._set_combo_by_data(self.model_preset_combo, normalize_model_key(s.local_llm_model))
+        self.model_preset_combo.blockSignals(False)
         self.llm_abstract_cb.setChecked(s.local_llm_use_abstract)
         self.llm_extract_cb.setChecked(s.local_llm_extract_metadata)
         self._sync_llm_controls(s.local_llm_enabled)
+        self._update_llm_labels()
         self._refresh_model_status()
 
         self._set_combo_by_data(self.field_order_combo, s.field_order)
@@ -611,9 +647,30 @@ class SettingsDialog(QDialog):
         self.max_title_spin.setEnabled(title_on)
         self.always_abstract_cb.setEnabled(title_on and self.llm_enabled_cb.isChecked())
 
+    def _selected_model_key(self) -> str:
+        return normalize_model_key(self.model_preset_combo.currentData())
+
+    def _on_model_preset_changed(self) -> None:
+        # Beim Wechsel des Modell-Presets ggf. zuvor gewählten Custom-GGUF-Pfad zurücksetzen
+        self.settings.local_llm_model = self._selected_model_key()
+        self.settings.local_llm_model_path = ""
+        self._update_llm_labels()
+        self._refresh_model_status()
+
+    def _update_llm_labels(self) -> None:
+        model_key = self._selected_model_key()
+        spec = get_model_spec(model_key)
+        short_name = infer_model_short_name(self.settings.local_llm_model_path, model_key)
+        display_name = short_name if self.settings.local_llm_model_path.strip() else spec.display_name
+        self.llm_group.setTitle(self._t("grp_llm", model=display_name))
+        self.llm_enabled_cb.setText(self._t("set_llm_enable", model=short_name))
+        is_4b = (model_key == "qwen3.5-4b") or ("qwen3.5-4b" in self.settings.local_llm_model_path.lower())
+        self.model_ram_hint_lbl.setVisible(is_4b)
+
     def _build_draft_settings(self) -> AppSettings:
         draft = deepcopy(self.settings)
         draft.theme = normalize_theme(self.theme_combo.currentData())
+        draft.local_llm_model = self._selected_model_key()
         draft.field_order = self.field_order_combo.currentData() or "year_first"
         draft.field_separator = self.separator_combo.currentData() or "-"
         draft.pages_format = self.pages_format_combo.currentData() or "full"
@@ -665,19 +722,24 @@ class SettingsDialog(QDialog):
         self._update_format_preview()
 
     def _sync_llm_controls(self, enabled: bool) -> None:
+        dl_active = bool(self._download_thread and self._download_thread.isRunning())
+        self.model_preset_combo.setEnabled(enabled and not dl_active)
         self.llm_abstract_cb.setEnabled(enabled)
         self.llm_extract_cb.setEnabled(enabled)
         if hasattr(self, "always_abstract_cb"):
             self._sync_format_controls()
 
     def _refresh_model_status(self) -> None:
-        model_path = resolve_model_path(self.settings.local_llm_model_path)
+        model_key = self._selected_model_key()
+        spec = get_model_spec(model_key)
+        model_path = resolve_model_path(self.settings.local_llm_model_path, model_key)
         has_runtime = is_runtime_ready()
-        ready = is_model_ready(self.settings.local_llm_model_path)
+        ready = is_model_ready(self.settings.local_llm_model_path, model_key)
+        size_hint = spec.size_hint_en if self.lang == "en" else spec.size_hint_de
         p = get_theme_palette(self._active_theme)
 
         if has_runtime and ready:
-            size_gb = get_model_size_mb(self.settings.local_llm_model_path) / 1024.0
+            size_gb = get_model_size_mb(self.settings.local_llm_model_path, model_key) / 1024.0
             self.model_status_lbl.setText(self._t("set_model_ready", gb=size_gb, path=model_path))
             self.model_status_lbl.setStyleSheet(f"color: {p['llm_ready_fg']}; font-size: 12px;")
             self.download_btn.setEnabled(False)
@@ -693,14 +755,16 @@ class SettingsDialog(QDialog):
             self.model_status_lbl.setText(self._t("set_model_missing", path=model_path))
             self.model_status_lbl.setStyleSheet(f"color: {p['text_sub']}; font-size: 12px;")
             self.download_btn.setEnabled(True)
-            self.download_btn.setText(self._t("set_model_dl_btn", size=MODEL_SIZE_HINT))
+            self.download_btn.setText(self._t("set_model_dl_btn", size=size_hint))
             self.delete_model_btn.setEnabled(False)
 
     def _on_download_model(self) -> None:
         if self._download_thread and self._download_thread.isRunning():
             return
-        target = resolve_model_path(self.settings.local_llm_model_path)
+        model_key = self._selected_model_key()
+        target = resolve_model_path(self.settings.local_llm_model_path, model_key)
         self.download_btn.setEnabled(False)
+        self.model_preset_combo.setEnabled(False)
         self.pick_gguf_btn.setEnabled(False)
         self.delete_model_btn.setEnabled(False)
         self.save_btn.setEnabled(False)
@@ -710,7 +774,7 @@ class SettingsDialog(QDialog):
         self.download_status_lbl.setText(self._t("set_connecting"))
         self.download_status_lbl.show()
 
-        self._download_thread = _ModelDownloadThread(target, lang=self.lang)
+        self._download_thread = _ModelDownloadThread(target, model_key=model_key, lang=self.lang)
         self._download_thread.percent.connect(self._on_download_progress)
         self._download_thread.completed.connect(self._on_download_completed)
         self._download_thread.failed.connect(self._on_download_failed)
@@ -731,11 +795,13 @@ class SettingsDialog(QDialog):
         self.download_status_lbl.hide()
         self.pick_gguf_btn.setEnabled(True)
         self.save_btn.setEnabled(True)
+        self._sync_llm_controls(self.llm_enabled_cb.isChecked())
         self._refresh_model_status()
+        spec = get_model_spec(self._selected_model_key())
         QMessageBox.information(
             self,
             self._t("set_dl_done_title"),
-            self._t("set_dl_done_body", model=MODEL_DISPLAY_NAME, path=dest_path),
+            self._t("set_dl_done_body", model=spec.display_name, path=dest_path),
         )
 
     def _on_download_failed(self, msg: str) -> None:
@@ -744,23 +810,27 @@ class SettingsDialog(QDialog):
         self.download_status_lbl.hide()
         self.pick_gguf_btn.setEnabled(True)
         self.save_btn.setEnabled(True)
+        self._sync_llm_controls(self.llm_enabled_cb.isChecked())
         self._refresh_model_status()
         if "abgebrochen" not in msg.lower() and "cancelled" not in msg.lower():
             QMessageBox.warning(self, self._t("set_dl_fail_title"), msg)
 
     def _on_pick_gguf(self) -> None:
+        model_key = self._selected_model_key()
         file_path, _ = QFileDialog.getOpenFileName(
             self,
             self._t("set_pick_gguf_title"),
-            str(resolve_model_path(self.settings.local_llm_model_path).parent),
+            str(resolve_model_path(self.settings.local_llm_model_path, model_key).parent),
             "GGUF (*.gguf)",
         )
         if file_path:
             self.settings.local_llm_model_path = file_path
+            self._update_llm_labels()
             self._refresh_model_status()
 
     def _on_delete_model(self) -> None:
-        path = resolve_model_path(self.settings.local_llm_model_path)
+        model_key = self._selected_model_key()
+        path = resolve_model_path(self.settings.local_llm_model_path, model_key)
         if not path.is_file():
             self._refresh_model_status()
             return
@@ -778,6 +848,7 @@ class SettingsDialog(QDialog):
                 self.settings.local_llm_model_path = ""
             except OSError as exc:
                 QMessageBox.warning(self, self._t("set_del_err_title"), str(exc))
+            self._update_llm_labels()
             self._refresh_model_status()
 
     def _on_filter_journals(self, text: str) -> None:
@@ -823,11 +894,16 @@ class SettingsDialog(QDialog):
         updated.online_doi_lookup = self.online_cb.isChecked()
         updated.confirm_on_warnings = self.confirm_warn_cb.isChecked()
         updated.local_llm_enabled = self.llm_enabled_cb.isChecked()
+        updated.local_llm_model = self._selected_model_key()
         updated.local_llm_use_abstract = self.llm_abstract_cb.isChecked()
         updated.local_llm_extract_metadata = self.llm_extract_cb.isChecked()
         self.settings = updated
 
-        if not self.settings.local_llm_enabled:
+        new_llm_cfg = (
+            normalize_model_key(self.settings.local_llm_model),
+            self.settings.local_llm_model_path.strip(),
+        )
+        if not self.settings.local_llm_enabled or new_llm_cfg != self._initial_llm_cfg:
             LocalTitleLLM.unload()
 
         mapping: dict[str, str] = {}

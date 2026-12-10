@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 from collections.abc import Callable
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -53,27 +54,104 @@ _GGUF_MAGIC = b"GGUF"
 _LOCAL_SESSION = requests.Session()
 _LOCAL_SESSION.trust_env = False
 
-MODEL_SHORT_NAME = "Qwen3.5-2B"
-MODEL_DISPLAY_NAME = "Qwen3.5-2B (Q4_K_M)"
-MODEL_SIZE_HINT = "~1,3 GB"
-MODEL_FILENAME = "Qwen3.5-2B-Q4_K_M.gguf"
-MODEL_DOWNLOAD_URL = (
-    "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/"
-    "Qwen3.5-2B-Q4_K_M.gguf"
-)
-# Plausibilitätsgrenze (Qwen3.5-2B-Q4_K_M.gguf ist 1.280.835.840 Bytes ≈ 1,28 GB groß)
-MODEL_MIN_VALID_BYTES = 900_000_000
+@dataclass(frozen=True)
+class ModelSpec:
+    """Beschreibung eines unterstützten lokalen Qwen3.5-GGUF-Modells."""
+
+    key: str
+    short_name: str
+    display_name: str
+    filename: str
+    download_url: str
+    repo_url: str
+    size_hint_de: str
+    size_hint_en: str
+    ram_hint_de: str
+    ram_hint_en: str
+    min_valid_bytes: int
+    min_free_ram_mb: float
+    ctx_per_slot: int
+    max_parallel_slots: int
+
+
+DEFAULT_MODEL_KEY = "qwen3.5-2b"
+
+MODEL_CATALOG: dict[str, ModelSpec] = {
+    "qwen3.5-2b": ModelSpec(
+        key="qwen3.5-2b",
+        short_name="Qwen3.5-2B",
+        display_name="Qwen3.5-2B (Q4_K_M)",
+        filename="Qwen3.5-2B-Q4_K_M.gguf",
+        download_url="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
+        repo_url="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF",
+        size_hint_de="~1,3 GB",
+        size_hint_en="~1.3 GB",
+        ram_hint_de="~2,0–2,6 GB RAM",
+        ram_hint_en="~2.0–2.6 GB RAM",
+        min_valid_bytes=900_000_000,
+        min_free_ram_mb=2000.0,
+        ctx_per_slot=1536,
+        max_parallel_slots=2,
+    ),
+    "qwen3.5-4b": ModelSpec(
+        key="qwen3.5-4b",
+        short_name="Qwen3.5-4B",
+        display_name="Qwen3.5-4B (Q4_K_M)",
+        filename="Qwen3.5-4B-Q4_K_M.gguf",
+        download_url="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
+        repo_url="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF",
+        size_hint_de="~2,6 GB",
+        size_hint_en="~2.6 GB",
+        ram_hint_de="~4,0–5,0 GB RAM",
+        ram_hint_en="~4.0–5.0 GB RAM",
+        min_valid_bytes=2_000_000_000,
+        min_free_ram_mb=3800.0,
+        ctx_per_slot=1536,
+        max_parallel_slots=1,
+    ),
+}
+
+# Abwärtskompatible Standard-Konstanten (Qwen3.5-2B)
+MODEL_SHORT_NAME = MODEL_CATALOG[DEFAULT_MODEL_KEY].short_name
+MODEL_DISPLAY_NAME = MODEL_CATALOG[DEFAULT_MODEL_KEY].display_name
+MODEL_SIZE_HINT = MODEL_CATALOG[DEFAULT_MODEL_KEY].size_hint_de
+MODEL_FILENAME = MODEL_CATALOG[DEFAULT_MODEL_KEY].filename
+MODEL_DOWNLOAD_URL = MODEL_CATALOG[DEFAULT_MODEL_KEY].download_url
+MODEL_MIN_VALID_BYTES = MODEL_CATALOG[DEFAULT_MODEL_KEY].min_valid_bytes
 
 # Gepinnter Fallback-Release von ggml-org/llama.cpp (falls GitHub-API-Rate-Limit greift)
 _FALLBACK_LLAMA_TAG = "b13099"
 _LLAMA_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
 
 
-def get_default_model_path() -> Path:
-    """Standard-Speicherpfad für das lokale GGUF-Modell."""
+def normalize_model_key(model_key: str | None) -> str:
+    k = (model_key or DEFAULT_MODEL_KEY).strip().lower()
+    return k if k in MODEL_CATALOG else DEFAULT_MODEL_KEY
+
+
+def get_model_spec(model_key: str | None = None) -> ModelSpec:
+    return MODEL_CATALOG[normalize_model_key(model_key)]
+
+
+def infer_model_short_name(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY) -> str:
+    """Ermittelt einen kompakten Anzeigenamen für das aktuell aktive lokale KI-Modell."""
+    if custom_path and custom_path.strip():
+        stem = Path(custom_path.strip()).stem
+        low = stem.lower()
+        if "qwen3.5-4b" in low:
+            return "Qwen3.5-4B"
+        if "qwen3.5-2b" in low:
+            return "Qwen3.5-2B"
+        clean = re.sub(r"[-_]?Q\d[_A-Z0-9]*$", "", stem, flags=re.I).strip("-_ ")
+        return (clean[:22] or "Local LLM")
+    return get_model_spec(model_key).short_name
+
+
+def get_default_model_path(model_key: str = DEFAULT_MODEL_KEY) -> Path:
+    """Standard-Speicherpfad für das gewählte lokale GGUF-Modell."""
     models_dir = get_config_dir() / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
-    return models_dir / MODEL_FILENAME
+    return models_dir / get_model_spec(model_key).filename
 
 
 def get_runtime_dir() -> Path:
@@ -83,11 +161,11 @@ def get_runtime_dir() -> Path:
     return rt_dir
 
 
-def resolve_model_path(custom_path: str = "") -> Path:
-    """Gibt den aktiven Modellpfad zurück (nutzerdefiniert oder Standardpfad)."""
+def resolve_model_path(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY) -> Path:
+    """Gibt den aktiven Modellpfad zurück (nutzerdefinierte GGUF oder gewähltes Preset-Modell)."""
     if custom_path and custom_path.strip():
         return Path(custom_path.strip())
-    return get_default_model_path()
+    return get_default_model_path(model_key)
 
 
 def get_llama_server_path() -> Path | None:
@@ -131,17 +209,18 @@ def _has_gguf_magic(path: Path) -> bool:
         return False
 
 
-def is_model_ready(custom_path: str = "") -> bool:
+def is_model_ready(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY) -> bool:
     """Prüft, ob die GGUF-Modelldatei vorhanden, groß genug und eine gültige GGUF-Datei ist."""
-    path = resolve_model_path(custom_path)
+    path = resolve_model_path(custom_path, model_key)
+    min_bytes = MODEL_MIN_VALID_BYTES if (custom_path and custom_path.strip()) else get_model_spec(model_key).min_valid_bytes
     try:
-        return path.is_file() and path.stat().st_size >= MODEL_MIN_VALID_BYTES and _has_gguf_magic(path)
+        return path.is_file() and path.stat().st_size >= min_bytes and _has_gguf_magic(path)
     except OSError:
         return False
 
 
-def get_model_size_mb(custom_path: str = "") -> float:
-    path = resolve_model_path(custom_path)
+def get_model_size_mb(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY) -> float:
+    path = resolve_model_path(custom_path, model_key)
     try:
         if path.is_file():
             return path.stat().st_size / (1024 * 1024)
@@ -390,20 +469,24 @@ def download_model(
     target_path: Path | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
-    url: str = MODEL_DOWNLOAD_URL,
+    url: str | None = None,
+    model_key: str = DEFAULT_MODEL_KEY,
 ) -> Path:
-    """Lädt das Qwen3.5-2B GGUF-Modell sicher (HTTPS + GGUF-Signaturprüfung + Resume) herunter."""
-    dest = Path(target_path) if target_path else get_default_model_path()
+    """Lädt das gewählte Qwen3.5 GGUF-Modell sicher (HTTPS + GGUF-Signaturprüfung + Resume) herunter."""
+    spec = get_model_spec(model_key)
+    dl_url = url if url is not None else spec.download_url
+    min_bytes = MODEL_MIN_VALID_BYTES if url is not None else spec.min_valid_bytes
+    dest = Path(target_path) if target_path else get_default_model_path(spec.key)
     dest.parent.mkdir(parents=True, exist_ok=True)
 
-    if dest.is_file() and dest.stat().st_size >= MODEL_MIN_VALID_BYTES and _has_gguf_magic(dest):
+    if dest.is_file() and dest.stat().st_size >= min_bytes and _has_gguf_magic(dest):
         size = dest.stat().st_size
         if progress_callback:
             progress_callback(size, size)
         return dest
 
     _stream_download(
-        url,
+        dl_url,
         dest,
         progress_callback=progress_callback,
         cancel_check=cancel_check,
@@ -411,7 +494,7 @@ def download_model(
     )
 
     final_size = dest.stat().st_size
-    if final_size < MODEL_MIN_VALID_BYTES or not _has_gguf_magic(dest):
+    if final_size < min_bytes or not _has_gguf_magic(dest):
         dest.unlink(missing_ok=True)
         raise RuntimeError(
             f"Heruntergeladene Datei ist unvollständig oder keine gültige GGUF-Datei "
@@ -696,8 +779,15 @@ class LocalTitleLLM:
         cpu_count = os.cpu_count() or 4
         # Nicht alle Kerne voll auslasten, damit das System beim Batch-Scannen flüssig bleibt
         n_threads = max(2, min(max(2, cpu_count - 2), 8))
-        parallel_slots = recommended_llama_parallel_slots(cpu_count=cpu_count)
-        ctx_total = 2048 * parallel_slots
+        # Größere Modelle (>= ~2 GB wie Qwen3.5-4B) auf 1 Slot + schlanken 1536er Kontext begrenzen,
+        # um den RAM-Bedarf deutlich zu reduzieren (~4 GB statt > 7 GB)
+        try:
+            is_large_model = model_path.stat().st_size >= 1_900_000_000 or "4b" in model_path.name.lower()
+        except OSError:
+            is_large_model = "4b" in model_path.name.lower()
+        parallel_slots = 1 if is_large_model else recommended_llama_parallel_slots(cpu_count=cpu_count)
+        ctx_per_slot = 1536
+        ctx_total = ctx_per_slot * parallel_slots
 
         cmd = [
             str(server_exe),
@@ -825,10 +915,11 @@ class LocalTitleLLM:
         use_abstract: bool = True,
         from_abstract_only: bool = False,
         custom_model_path: str = "",
+        model_key: str = DEFAULT_MODEL_KEY,
     ) -> str | None:
-        """Fasst einen Titel oder (bei from_abstract_only=True) direkt das Abstract auf <= max_length Zeichen zusammen."""
-        model_path = resolve_model_path(custom_model_path)
-        if not is_runtime_ready() or not is_model_ready(str(model_path)):
+        """Fasst einen Titel oder (bei from_abstract_only=True) direkt das Abstract zusammen."""
+        model_path = resolve_model_path(custom_model_path, model_key)
+        if not is_runtime_ready() or not is_model_ready(custom_model_path, model_key):
             return None
 
         target_budget = max(24, int(max_length))
@@ -898,7 +989,7 @@ class LocalTitleLLM:
                     user_parts.append(f"Keywords: {kw_str}")
             if use_abstract and abstract.strip():
                 user_parts.append(
-                    f"Abstract (for clarifying terms only — keep the title's topic): {_truncate_abstract(abstract, 360)}"
+                    f"Abstract (for clarifying terms and context — keep the title's core topic): {_truncate_abstract(abstract, 500)}"
                 )
             lang_reminder = "in GERMAN, " if is_german else ""
             user_parts.append(
@@ -999,12 +1090,13 @@ class LocalTitleLLM:
         page_count: int = 0,
         hint_doc_type: str = "",
         custom_model_path: str = "",
+        model_key: str = DEFAULT_MODEL_KEY,
     ) -> dict[str, str] | None:
-        """Extrahiert fehlende Metadaten (Paper oder Buch) lokal via Qwen3.5-2B als strukturiertes JSON."""
-        model_path = resolve_model_path(custom_model_path)
+        """Extrahiert fehlende Metadaten (Paper oder Buch) lokal via Qwen3.5 als strukturiertes JSON."""
+        model_path = resolve_model_path(custom_model_path, model_key)
         if not front_text or not front_text.strip():
             return None
-        if not is_runtime_ready() or not is_model_ready(str(model_path)):
+        if not is_runtime_ready() or not is_model_ready(custom_model_path, model_key):
             return None
 
         excerpt = front_text.strip()[:2800]

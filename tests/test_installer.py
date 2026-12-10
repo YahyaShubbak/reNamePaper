@@ -57,3 +57,14 @@ def test_plan_safe_updates_identifies_safe_and_held_back(monkeypatch):
     assert err == ""
     assert safe == [("requests", "2.31.0", "2.34.2")]
     assert held_back == [("numpy", "2.5.0", "3.0.0")]
+
+
+def test_installer_helper_resolves_2b_and_4b_cli_model_keys():
+    helper = _load_helper()
+    assert helper._resolve_cli_model_key(None) == "qwen3.5-2b"
+    assert helper._resolve_cli_model_key("1") == "qwen3.5-2b"
+    assert helper._resolve_cli_model_key("2b") == "qwen3.5-2b"
+    assert helper._resolve_cli_model_key("qwen3.5-2b") == "qwen3.5-2b"
+    assert helper._resolve_cli_model_key("2") == "qwen3.5-4b"
+    assert helper._resolve_cli_model_key("4b") == "qwen3.5-4b"
+    assert helper._resolve_cli_model_key("qwen3.5-4b") == "qwen3.5-4b"

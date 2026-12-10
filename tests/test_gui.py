@@ -614,3 +614,38 @@ def test_supplemental_info_settings_and_live_pair_sync(tmp_path: Path):
     assert si_item.metadata.is_supplemental is True
     assert si_item.target_filename == "2013-Li-Lab Chip-13-4400-Flow enhanced nonlinear separation of beads_SI.pdf"
     win.close()
+
+
+def test_optional_qwen4b_model_selector_ram_notice_and_badge(tmp_path: Path, monkeypatch):
+    import renamepaper.gui.main_window as mw_mod
+
+    _ensure_qapp()
+
+    # 1) SettingsDialog: Standard 2B versteckt RAM-Hinweis; Auswahl von 4B zeigt RAM-Hinweis & speichert "qwen3.5-4b"
+    dlg = SettingsDialog(AppSettings(language="de", local_llm_model="qwen3.5-2b"), {})
+    assert dlg.model_preset_combo.currentData() == "qwen3.5-2b"
+    assert dlg.model_ram_hint_lbl.isHidden() is True
+    assert "Qwen3.5-2B" in dlg.llm_group.title()
+
+    idx_4b = dlg.model_preset_combo.findData("qwen3.5-4b")
+    assert idx_4b >= 0
+    dlg.model_preset_combo.setCurrentIndex(idx_4b)
+    assert dlg.model_ram_hint_lbl.isHidden() is False
+    assert "RAM" in dlg.model_ram_hint_lbl.text()
+    assert "Qwen3.5-4B" in dlg.llm_group.title()
+
+    dlg._on_save()
+    saved, _ = dlg.get_results()
+    assert saved.local_llm_model == "qwen3.5-4b"
+    dlg.close()
+
+    # 2) MainWindow zeigt im Badge "Qwen3.5-4B", sobald Runtime + 4B-Modell bereit sind
+    monkeypatch.setattr(mw_mod, "is_llama_cpp_available", lambda: True)
+    monkeypatch.setattr(mw_mod, "is_model_ready", lambda custom_path="", model_key="qwen3.5-2b": model_key == "qwen3.5-4b")
+
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    store.save_settings(saved)
+    win = MainWindow(config_store=store)
+    assert "Qwen3.5-4B" in win.llm_badge_btn.text()
+    assert "Qwen3.5-4B" in win.llm_badge_btn.toolTip()
+    win.close()

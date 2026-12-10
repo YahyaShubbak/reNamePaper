@@ -229,6 +229,7 @@ def compute_scheduling_budget(
     *,
     llm_loaded: bool = False,
     max_ai_slots: int = 2,
+    min_free_ram_before_llm_mb: float = LOW_RAM_BEFORE_LLM_MB,
 ) -> SchedulingBudget:
     """Berechnet dynamisch Worker-Anzahlen und Pacing anhand von CPU-Last und freiem RAM."""
     cpu = resources.cpu_percent
@@ -236,7 +237,7 @@ def compute_scheduling_budget(
     cores = max(1, resources.cpu_count)
 
     # 1. Kritisch wenig RAM -> OOM / Swapping aktiv verhindern!
-    ram_threshold = LOW_RAM_WHILE_LOADED_MB if llm_loaded else LOW_RAM_BEFORE_LLM_MB
+    ram_threshold = LOW_RAM_WHILE_LOADED_MB if llm_loaded else min_free_ram_before_llm_mb
     if avail < ram_threshold:
         return SchedulingBudget(
             mode="low_ram",

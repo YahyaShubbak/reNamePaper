@@ -23,7 +23,15 @@ from . import __version__
 from .config import ConfigStore
 from .formatter import detect_document_language
 from .journals import abbreviate_journal
-from .local_llm import LocalTitleLLM, is_model_ready, is_runtime_ready
+from .local_llm import (
+    DEFAULT_MODEL_KEY,
+    LocalTitleLLM,
+    get_default_model_path,
+    infer_model_short_name,
+    is_model_ready,
+    is_runtime_ready,
+    normalize_model_key,
+)
 from .models import AppSettings, DocumentType, PaperMetadata, normalize_edition
 from .title_shortener import clean_raw_title, summarize_title_detailed
 
@@ -2499,11 +2507,13 @@ def extract_fast_stage(
     )
     meta.rebuild_warnings(settings=settings)
 
-    ai_available = (
-        settings.local_llm_enabled
-        and is_runtime_ready()
-        and is_model_ready(settings.local_llm_model_path)
+    model_key = normalize_model_key(settings.local_llm_model)
+    model_ready = (
+        is_model_ready(settings.local_llm_model_path)
+        if (settings.local_llm_model_path.strip() or model_key == DEFAULT_MODEL_KEY)
+        else is_model_ready(settings.local_llm_model_path, model_key)
     )
+    ai_available = settings.local_llm_enabled and is_runtime_ready() and model_ready
     is_arxiv_paper = (not is_book) and (journal.strip().lower() == "arxiv" or journal_full.strip().lower() == "arxiv")
     unpaired_headless_si = bool(
         is_supplemental
@@ -2555,13 +2565,23 @@ def enrich_with_ai_stage(
 
     is_book = meta.doc_type == DocumentType.BOOK
     allow_book_override = is_book and not fast_result.from_verified_online
+    model_short = infer_model_short_name(settings.local_llm_model_path, settings.local_llm_model)
+    effective_model_path = (
+        settings.local_llm_model_path
+        if (settings.local_llm_model_path and settings.local_llm_model_path.strip())
+        else (
+            str(get_default_model_path(settings.local_llm_model))
+            if normalize_model_key(settings.local_llm_model) != DEFAULT_MODEL_KEY
+            else ""
+        )
+    )
 
     if fast_result.needs_ai_metadata and fast_result.front_matter_text:
         ai_meta = LocalTitleLLM.extract_metadata_from_text(
             fast_result.front_matter_text,
             page_count=meta.page_count,
             hint_doc_type="book" if is_book else "paper",
-            custom_model_path=settings.local_llm_model_path,
+            custom_model_path=effective_model_path,
         )
         if ai_meta:
             filled_by_ai = False
@@ -2622,7 +2642,7 @@ def enrich_with_ai_stage(
                     filled_by_ai = True
             if filled_by_ai:
                 meta.source = (
-                    f"{meta.source} + Qwen3.5-2B" if fast_result.from_verified_online else "Qwen3.5-2B (Lokal)"
+                    f"{meta.source} + {model_short}" if fast_result.from_verified_online else f"{model_short} (Lokal)"
                 )
 
     wants_abstract_title = settings.always_summarize_from_abstract and bool(meta.abstract.strip())
@@ -2637,6 +2657,7 @@ def enrich_with_ai_stage(
             local_llm_enabled=True,
             local_llm_use_abstract=settings.local_llm_use_abstract or wants_abstract_title,
             local_llm_model_path=settings.local_llm_model_path,
+            local_llm_model=settings.local_llm_model,
             always_use_abstract=wants_abstract_title,
         )
         meta.title = short_title

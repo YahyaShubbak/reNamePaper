@@ -281,12 +281,22 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_reset_format": "Standard wiederherstellen",
         "set_confirm_warn": "Vor Umbenennen nachfragen, falls Angaben fehlen",
         "grp_llm": "Lokales KI-Modell ({model})",
+        "set_llm_model": "Modell:",
+        "llm_model_2b": "Qwen3.5-2B (Standard · ~1,3 GB · schnell, ~2 GB RAM)",
+        "llm_model_4b": "Qwen3.5-4B (Optional · ~2,6 GB · präziser, ~4–5 GB RAM)",
+        "set_llm_4b_ram_notice": (
+            "Hinweis: Qwen3.5-4B benötigt ca. 4–5 GB freien RAM (statt ~2 GB bei 2B) und arbeitet "
+            "auf CPU etwa doppelt so langsam — liefert dafür präzisere Titel- und Abstract-Zusammenfassungen. "
+            "Nach 60 s Leerlauf wird das Modell automatisch aus dem RAM entladen."
+        ),
         "set_llm_enable": "Lange Titel lokal mit {model} zusammenfassen (ohne Ollama)",
         "set_llm_abstract": "Abstract und Keywords aus der PDF für bessere Zusammenfassungen einbeziehen",
         "set_llm_extract": "Fehlende Metadaten per KI auslesen (falls keine DOI gefunden oder bei Büchern)",
         "set_llm_sources": (
             'Quellen: <a style="color:{link_color};" href="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF">'
-            "Qwen3.5-2B (Hugging Face, Apache-2.0)</a> · "
+            "Qwen3.5-2B</a> · "
+            '<a style="color:{link_color};" href="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF">'
+            "Qwen3.5-4B</a> (Hugging Face, Apache-2.0) · "
             '<a style="color:{link_color};" href="https://github.com/ggml-org/llama.cpp/releases">'
             "llama.cpp (GitHub, MIT)</a>"
         ),
@@ -597,12 +607,22 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_reset_format": "Reset to Defaults",
         "set_confirm_warn": "Ask before renaming when metadata fields are missing",
         "grp_llm": "Local AI Model ({model})",
+        "set_llm_model": "Model:",
+        "llm_model_2b": "Qwen3.5-2B (Default · ~1.3 GB · fast, ~2 GB RAM)",
+        "llm_model_4b": "Qwen3.5-4B (Optional · ~2.6 GB · more accurate, ~4–5 GB RAM)",
+        "set_llm_4b_ram_notice": (
+            "Note: Qwen3.5-4B requires approx. 4–5 GB of free RAM (vs. ~2 GB for 2B) and runs "
+            "roughly 2× slower on CPU, in exchange for noticeably better title and abstract summaries. "
+            "The model is automatically unloaded from RAM after 60 s of inactivity."
+        ),
         "set_llm_enable": "Summarize long titles locally with {model} (no Ollama needed)",
         "set_llm_abstract": "Include PDF abstract and keywords for better summaries",
         "set_llm_extract": "Use AI to extract missing metadata (when no DOI is found or for books)",
         "set_llm_sources": (
             'Sources: <a style="color:{link_color};" href="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF">'
-            "Qwen3.5-2B (Hugging Face, Apache-2.0)</a> · "
+            "Qwen3.5-2B</a> · "
+            '<a style="color:{link_color};" href="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF">'
+            "Qwen3.5-4B</a> (Hugging Face, Apache-2.0) · "
             '<a style="color:{link_color};" href="https://github.com/ggml-org/llama.cpp/releases">'
             "llama.cpp (GitHub, MIT)</a>"
         ),
