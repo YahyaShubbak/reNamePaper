@@ -2,7 +2,13 @@
 
 from pathlib import Path
 
-from renamepaper.formatter import build_filename, format_pages, format_pattern_summary, sanitize_filename
+from renamepaper.formatter import (
+    build_filename,
+    detect_document_language,
+    format_pages,
+    format_pattern_summary,
+    sanitize_filename,
+)
 from renamepaper.models import AppSettings, DocumentType, PaperMetadata
 
 
@@ -150,3 +156,39 @@ def test_book_edition_format_personalizations():
         build_filename(book, AppSettings(field_order="author_first", edition_format="Ed."))
         == "Bergmann-Schaefer-2003-Lehrbuch der Experimentalphysik 4-Ed.2.pdf"
     )
+
+
+def test_bilingual_book_edition_auto_language_detection():
+    # Sprache aus Titel (Umlaut im Autor wie "Hans-Jürgen Butt" darf englisches Buch NICHT zu Deutsch machen)
+    assert detect_document_language("Lehrbuch der Experimentalphysik 4") == "de"
+    assert detect_document_language("Grundlagen der Strömungsmechanik") == "de"
+    assert detect_document_language("Surface and Interfacial Forces") == "en"
+    assert detect_document_language("Handbook of Thin Film Deposition") == "en"
+    # Neutraler Ein-Wort-Titel nutzt Front-Text
+    assert detect_document_language("Magnetism", front_text="All rights reserved. Second Edition. Contents.") == "en"
+    assert detect_document_language("Optik", front_text="Alle Rechte vorbehalten. 4. Auflage. Inhaltsverzeichnis.") == "de"
+
+    de_book = PaperMetadata(
+        doc_type=DocumentType.BOOK,
+        year="2003",
+        first_author="Bergmann-Schaefer",
+        title="Lehrbuch der Experimentalphysik 4",
+        edition="Auf.2",
+    )
+    en_book = PaperMetadata(
+        doc_type=DocumentType.BOOK,
+        year="2018",
+        first_author="Butt-Kappl",
+        title="Surface and Interfacial Forces",
+        edition="Auf.2",
+    )
+
+    # Standard-Defaults: DE -> Auf.2, EN -> Ed.2
+    defaults = AppSettings()
+    assert build_filename(de_book, defaults) == "2003-Bergmann-Schaefer-Lehrbuch der Experimentalphysik 4-Auf.2.pdf"
+    assert build_filename(en_book, defaults) == "2018-Butt-Kappl-Surface and Interfacial Forces-Ed.2.pdf"
+
+    # Individuelle DE/EN-Kombination (z. B. DE Aufl.2, EN weglassen)
+    custom = AppSettings(edition_format="Aufl.", edition_format_en="omit")
+    assert build_filename(de_book, custom) == "2003-Bergmann-Schaefer-Lehrbuch der Experimentalphysik 4-Aufl.2.pdf"
+    assert build_filename(en_book, custom) == "2018-Butt-Kappl-Surface and Interfacial Forces.pdf"

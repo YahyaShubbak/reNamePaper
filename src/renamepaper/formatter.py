@@ -106,6 +106,77 @@ def format_journal(raw_journal: str, *, strip_dots: bool = False, use_underscore
     return sanitize_segment(text, use_underscores=use_underscores)
 
 
+_GERMAN_TITLE_WORDS: set[str] = {
+    "der", "die", "das", "den", "dem", "des", "und", "für", "fuer", "über", "ueber",
+    "von", "vom", "zur", "zum", "mit", "bei", "aus", "ein", "eine", "einer", "eines",
+    "lehrbuch", "handbuch", "einführung", "einfuehrung", "grundlagen", "physik",
+    "chemie", "experimentalphysik", "theoretische", "mechanik", "elektrodynamik",
+    "quantenmechanik", "thermodynamik", "festkörperphysik", "werkstoffkunde",
+    "strömungsmechanik", "teilchen", "auflage", "band", "arbeitsbuch", "übungsbuch",
+    "kompendium", "optik", "wärmelehre", "magnetismus", "oberflächen", "grenzflächen",
+    "anwendungen", "methoden", "verfahren", "technik", "ingenieure", "naturwissenschaftler",
+}
+
+_ENGLISH_TITLE_WORDS: set[str] = {
+    "the", "of", "and", "for", "on", "to", "with", "from", "by", "an", "into",
+    "introduction", "handbook", "textbook", "principles", "fundamentals", "basics",
+    "physics", "chemistry", "mechanics", "electrodynamics", "quantum", "thermodynamics",
+    "magnetism", "magnetic", "surface", "surfaces", "interfacial", "intermolecular",
+    "forces", "deposition", "thin", "film", "films", "theory", "methods", "techniques",
+    "applications", "processes", "equipment", "modern", "advanced", "applied", "edition",
+    "materials", "science", "engineering", "properties", "structures", "optics", "fluid",
+}
+
+
+def detect_document_language(
+    title: str = "",
+    *,
+    raw_edition: str = "",
+    front_text: str = "",
+) -> str:
+    """Erkennt automatisch, ob ein Buch/Dokument deutsch ('de') oder englisch ('en') ist."""
+    t = (title or "").strip()
+    if t:
+        low_t = t.lower()
+        de_score = 0
+        en_score = 0
+        if any(ch in low_t for ch in ("ä", "ö", "ü", "ß")):
+            de_score += 3
+        words = re.findall(r"[a-zäöüß]+", low_t)
+        for w in words:
+            if w in _GERMAN_TITLE_WORDS:
+                de_score += 2
+            if w in _ENGLISH_TITLE_WORDS:
+                en_score += 2
+        if de_score != en_score:
+            return "de" if de_score > en_score else "en"
+
+    # Bei sprachneutralen Titeln (z. B. Einzelwort "Magnetism" oder "Optik") Front-Text prüfen
+    if front_text:
+        sample = front_text[:3000].lower()
+        de_text = 0
+        en_text = 0
+        de_text += 3 * len(
+            re.findall(r"\b(?:auflage|inhaltsverzeichnis|vorwort|kapitel|herausgegeben|alle\s+rechte\s+vorbehalten)\b", sample)
+        )
+        en_text += 3 * len(
+            re.findall(r"\b(?:edition|contents|preface|chapter|edited\s+by|all\s+rights\s+reserved)\b", sample)
+        )
+        de_text += len(re.findall(r"\b(?:der|die|das|und|für|über|von|mit|zur|zum|eine|einer)\b", sample))
+        en_text += len(re.findall(r"\b(?:the|and|of|for|with|this|from|that|are|which)\b", sample))
+        if de_text != en_text:
+            return "de" if de_text > en_text else "en"
+
+    if raw_edition:
+        low_e = raw_edition.lower()
+        if "aufl" in low_e or re.search(r"\b(?:zweite|dritte|vierte|fünfte)\b", low_e):
+            return "de"
+        if "edition" in low_e or "ed." in low_e or re.search(r"\b\d+(?:st|nd|rd|th)\b", low_e):
+            return "en"
+
+    return "en"
+
+
 def format_edition(raw_edition: str, edition_format: str = "Auf.") -> str:
     """Formatiert Buch-Auflagen gemäß Nutzerpräferenz ('Auf.2', 'Aufl.2', 'Ed.2' oder 'omit')."""
     if edition_format == "omit" or not raw_edition or not raw_edition.strip():
@@ -193,7 +264,16 @@ def build_filename(
     title = sanitize_segment(metadata.title, use_underscores=use_us) if settings.include_title else ""
 
     if metadata.doc_type == DocumentType.BOOK:
-        edition = format_edition(metadata.edition, settings.edition_format)
+        book_lang = (
+            metadata.language
+            if metadata.language in ("de", "en")
+            else detect_document_language(
+                metadata.full_title or metadata.title,
+                raw_edition=metadata.edition,
+            )
+        )
+        ed_fmt = settings.edition_format if book_lang == "de" else settings.edition_format_en
+        edition = format_edition(metadata.edition, ed_fmt)
         field_values = {
             "year": year,
             "first_author": author,

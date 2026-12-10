@@ -61,6 +61,15 @@ _SAMPLE_BOOK = PaperMetadata(
     first_author="Bergmann-Schaefer",
     title="Lehrbuch der Experimentalphysik 4",
     edition="Auf.2",
+    language="de",
+)
+_SAMPLE_BOOK_EN = PaperMetadata(
+    doc_type=DocumentType.BOOK,
+    year="2018",
+    first_author="Butt-Kappl",
+    title="Surface and Interfacial Forces",
+    edition="Auf.2",
+    language="en",
 )
 
 
@@ -133,7 +142,7 @@ class SettingsDialog(QDialog):
         self._download_thread: _ModelDownloadThread | None = None
 
         self.setWindowTitle(self._t("settings_title"))
-        self.setMinimumSize(650, 540)
+        self.setMinimumSize(660, 595)
         self.setModal(True)
         self.setStyleSheet(get_app_stylesheet())
 
@@ -296,13 +305,47 @@ class SettingsDialog(QDialog):
         title_len_row.addStretch(1)
         d_form.addRow(self._t("set_max_title"), title_len_row_widget)
 
+        edition_row_widget = QWidget()
+        edition_row = QHBoxLayout(edition_row_widget)
+        edition_row.setContentsMargins(0, 0, 0, 0)
+        edition_row.setSpacing(8)
+        edition_tip = self._t("set_edition_auto_tip")
+
+        ed_de_lbl = QLabel(self._t("set_edition_de"))
+        ed_de_lbl.setStyleSheet("color: #475569; font-weight: 600;")
         self.edition_format_combo = QComboBox()
         self.edition_format_combo.addItem(self._t("ed_auf"), "Auf.")
         self.edition_format_combo.addItem(self._t("ed_aufl"), "Aufl.")
         self.edition_format_combo.addItem(self._t("ed_ed"), "Ed.")
         self.edition_format_combo.addItem(self._t("ed_omit"), "omit")
-        self.edition_format_combo.setMaximumWidth(200)
-        d_form.addRow(self._t("set_edition_format"), self.edition_format_combo)
+        self.edition_format_combo.setMinimumWidth(105)
+        self.edition_format_combo.setMaximumWidth(125)
+        self.edition_format_combo.setToolTip(edition_tip)
+
+        ed_en_lbl = QLabel(self._t("set_edition_en"))
+        ed_en_lbl.setStyleSheet("color: #475569; font-weight: 600;")
+        self.edition_format_en_combo = QComboBox()
+        self.edition_format_en_combo.addItem(self._t("ed_ed"), "Ed.")
+        self.edition_format_en_combo.addItem(self._t("ed_auf"), "Auf.")
+        self.edition_format_en_combo.addItem(self._t("ed_aufl"), "Aufl.")
+        self.edition_format_en_combo.addItem(self._t("ed_omit"), "omit")
+        self.edition_format_en_combo.setMinimumWidth(105)
+        self.edition_format_en_combo.setMaximumWidth(125)
+        self.edition_format_en_combo.setToolTip(edition_tip)
+
+        ed_auto_lbl = QLabel(self._t("set_edition_auto_hint"))
+        ed_auto_lbl.setStyleSheet("color: #64748b; font-size: 11px;")
+        ed_auto_lbl.setToolTip(edition_tip)
+
+        edition_row.addWidget(ed_de_lbl)
+        edition_row.addWidget(self.edition_format_combo)
+        edition_row.addSpacing(8)
+        edition_row.addWidget(ed_en_lbl)
+        edition_row.addWidget(self.edition_format_en_combo)
+        edition_row.addSpacing(4)
+        edition_row.addWidget(ed_auto_lbl)
+        edition_row.addStretch(1)
+        d_form.addRow(self._t("set_edition_format"), edition_row_widget)
 
         self.underscores_cb = QCheckBox(self._t("set_underscores"))
         d_form.addRow("", self.underscores_cb)
@@ -334,12 +377,20 @@ class SettingsDialog(QDialog):
         self.preview_book_lbl.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
         self.preview_book_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
+        self.preview_book_en_lbl = QLabel()
+        self.preview_book_en_lbl.setWordWrap(True)
+        self.preview_book_en_lbl.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
+        self.preview_book_en_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
         p_lbl = QLabel(self._t("prev_paper"))
         p_lbl.setStyleSheet("color: #64748b; font-size: 12px;")
         b_lbl = QLabel(self._t("prev_book"))
         b_lbl.setStyleSheet("color: #64748b; font-size: 12px;")
+        b_en_lbl = QLabel(self._t("prev_book_en"))
+        b_en_lbl.setStyleSheet("color: #64748b; font-size: 12px;")
         pb_form.addRow(p_lbl, self.preview_paper_lbl)
         pb_form.addRow(b_lbl, self.preview_book_lbl)
+        pb_form.addRow(b_en_lbl, self.preview_book_en_lbl)
         p_layout.addWidget(preview_box)
 
         reset_row = QHBoxLayout()
@@ -436,6 +487,7 @@ class SettingsDialog(QDialog):
         self._set_combo_by_data(self.separator_combo, s.field_separator)
         self._set_combo_by_data(self.pages_format_combo, s.pages_format)
         self._set_combo_by_data(self.edition_format_combo, s.edition_format)
+        self._set_combo_by_data(self.edition_format_en_combo, s.edition_format_en)
         self.max_title_spin.setValue(s.max_title_length)
         self.always_abstract_cb.setChecked(s.always_summarize_from_abstract)
         self.underscores_cb.setChecked(s.use_underscores)
@@ -462,6 +514,7 @@ class SettingsDialog(QDialog):
             self.separator_combo,
             self.pages_format_combo,
             self.edition_format_combo,
+            self.edition_format_en_combo,
         ):
             combo.currentIndexChanged.connect(self._update_format_preview)
         self.max_title_spin.valueChanged.connect(self._update_format_preview)
@@ -495,6 +548,7 @@ class SettingsDialog(QDialog):
         draft.field_separator = self.separator_combo.currentData() or "-"
         draft.pages_format = self.pages_format_combo.currentData() or "full"
         draft.edition_format = self.edition_format_combo.currentData() or "Auf."
+        draft.edition_format_en = self.edition_format_en_combo.currentData() or "Ed."
         draft.max_title_length = int(self.max_title_spin.value())
         draft.always_summarize_from_abstract = self.always_abstract_cb.isChecked()
         draft.use_underscores = self.underscores_cb.isChecked()
@@ -510,9 +564,11 @@ class SettingsDialog(QDialog):
     def _update_format_preview(self) -> None:
         draft = self._build_draft_settings()
         paper_prev = build_filename(_SAMPLE_PAPER, draft) or "—"
-        book_prev = build_filename(_SAMPLE_BOOK, draft) or "—"
+        book_de_prev = build_filename(_SAMPLE_BOOK, draft) or "—"
+        book_en_prev = build_filename(_SAMPLE_BOOK_EN, draft) or "—"
         self.preview_paper_lbl.setText(paper_prev)
-        self.preview_book_lbl.setText(book_prev)
+        self.preview_book_lbl.setText(book_de_prev)
+        self.preview_book_en_lbl.setText(book_en_prev)
 
     def _on_reset_formatting(self) -> None:
         defaults = AppSettings()
@@ -520,6 +576,7 @@ class SettingsDialog(QDialog):
         self._set_combo_by_data(self.separator_combo, defaults.field_separator)
         self._set_combo_by_data(self.pages_format_combo, defaults.pages_format)
         self._set_combo_by_data(self.edition_format_combo, defaults.edition_format)
+        self._set_combo_by_data(self.edition_format_en_combo, defaults.edition_format_en)
         self.max_title_spin.setValue(defaults.max_title_length)
         self.always_abstract_cb.setChecked(defaults.always_summarize_from_abstract)
         self.underscores_cb.setChecked(defaults.use_underscores)

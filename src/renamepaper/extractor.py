@@ -20,6 +20,7 @@ import requests
 
 from . import __version__
 from .config import ConfigStore
+from .formatter import detect_document_language
 from .journals import abbreviate_journal
 from .local_llm import LocalTitleLLM, is_model_ready, is_runtime_ready
 from .models import AppSettings, DocumentType, PaperMetadata, normalize_edition
@@ -1779,6 +1780,12 @@ def extract_fast_stage(
         local_llm_enabled=False,
     )
 
+    doc_language = detect_document_language(
+        full_title,
+        raw_edition=edition,
+        front_text="\n".join(raw.page_texts[:6]),
+    )
+
     meta = PaperMetadata(
         doc_type=DocumentType.BOOK if is_book else DocumentType.PAPER,
         year=year,
@@ -1789,6 +1796,7 @@ def extract_fast_stage(
         pages=pages,
         edition=edition,
         isbn=local_data["isbn"],
+        language=doc_language,
         page_count=raw.page_count,
         no_text_layer=no_text_layer,
         title=rule_title,
@@ -1885,6 +1893,11 @@ def enrich_with_ai_stage(
                 if cand_title and _is_plausible_title(cand_title):
                     meta.full_title = cand_title
                     meta.title = cand_title
+                    meta.language = detect_document_language(
+                        cand_title,
+                        raw_edition=meta.edition,
+                        front_text=fast_result.front_matter_text,
+                    )
                     meta.title_was_shortened = False
                     meta.title_summarized_by = ""
                     filled_by_ai = True

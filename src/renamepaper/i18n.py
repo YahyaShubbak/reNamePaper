@@ -236,7 +236,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "per lokalem KI-Modell aus dem Abstract (falls vorhanden; sonst normaler Titel)."
         ),
         "set_edition_format": "Buch-Auflage:",
-        "ed_auf": "Auf.2 (Standard)",
+        "set_edition_de": "DE:",
+        "set_edition_en": "EN:",
+        "set_edition_auto_hint": "(Sprache automatisch)",
+        "set_edition_auto_tip": (
+            "Die Sprache des Buches wird automatisch erkannt und das passende Kürzel "
+            "(Deutsch oder Englisch) verwendet."
+        ),
+        "ed_auf": "Auf.2",
         "ed_aufl": "Aufl.2",
         "ed_ed": "Ed.2",
         "ed_omit": "Weglassen",
@@ -244,7 +251,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_strip_dots": "Punkte in Journal-Abkürzungen entfernen (z. B. J Appl Phys)",
         "grp_preview": "Live-Vorschau",
         "prev_paper": "Paper:",
-        "prev_book": "Buch:",
+        "prev_book": "Buch (DE):",
+        "prev_book_en": "Buch (EN):",
         "btn_reset_format": "Standard wiederherstellen",
         "set_confirm_warn": "Vor Umbenennen nachfragen, falls Angaben fehlen",
         "grp_llm": "Lokales KI-Modell ({model})",
@@ -520,7 +528,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "the PDF abstract as the filename title (falls back to original title if no abstract exists)."
         ),
         "set_edition_format": "Book edition:",
-        "ed_auf": "Auf.2 (Default)",
+        "set_edition_de": "DE:",
+        "set_edition_en": "EN:",
+        "set_edition_auto_hint": "(auto-detected)",
+        "set_edition_auto_tip": (
+            "Book language is detected automatically to select the matching German or English edition prefix."
+        ),
+        "ed_auf": "Auf.2",
         "ed_aufl": "Aufl.2",
         "ed_ed": "Ed.2",
         "ed_omit": "Omit",
@@ -528,7 +542,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_strip_dots": "Remove dots in journal abbreviations (e.g. J Appl Phys)",
         "grp_preview": "Live Preview",
         "prev_paper": "Paper:",
-        "prev_book": "Book:",
+        "prev_book": "Book (DE):",
+        "prev_book_en": "Book (EN):",
         "btn_reset_format": "Reset to Defaults",
         "set_confirm_warn": "Ask before renaming when metadata fields are missing",
         "grp_llm": "Local AI Model ({model})",

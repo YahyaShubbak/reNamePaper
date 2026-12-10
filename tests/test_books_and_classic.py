@@ -125,6 +125,7 @@ def test_book_detection_and_local_llm_metadata_fallback(tmp_path: Path, monkeypa
     meta = extract_paper_metadata(pdf, settings)
 
     assert meta.doc_type == DocumentType.BOOK
+    assert meta.language == "de"
     assert meta.year == "2003"
     assert meta.first_author == "Bergmann-Schaefer"
     assert meta.edition == "Auf.2"
@@ -282,16 +283,18 @@ def test_isbn_cascade_uses_dnb_and_openlibrary_with_cache_and_skips_ai(tmp_path:
     m_seshan = extract_paper_metadata(seshan_pdf, settings, config_store=store)
 
     assert m_butt.source == "DNB (ISBN)"
+    assert m_butt.language == "en"
     assert m_butt.first_author == "Butt-Kappl"
     assert m_butt.edition == "Auf.2"
-    assert build_filename(m_butt, settings) == "2018-Butt-Kappl-Surface and interfacial forces-Auf.2.pdf"
+    assert build_filename(m_butt, settings) == "2018-Butt-Kappl-Surface and interfacial forces-Ed.2.pdf"
     assert m_butt_cached.first_author == "Butt-Kappl"
     assert calls["dnb"] == 1  # Zweiter Aufruf kam aus dem Cache
 
     assert m_seshan.source == "Open Library (ISBN)"
+    assert m_seshan.language == "en"
     assert m_seshan.first_author == "Seshan"
     assert m_seshan.edition == "Auf.3"
-    assert build_filename(m_seshan, settings) == "2012-Seshan-Handbook of Thin Film Deposition-Auf.3.pdf"
+    assert build_filename(m_seshan, settings) == "2012-Seshan-Handbook of Thin Film Deposition-Ed.3.pdf"
     assert calls["ol"] == 1
     assert calls["ai"] == 0  # Kein einziger KI-Aufruf nötig!
 

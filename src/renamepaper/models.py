@@ -124,6 +124,7 @@ class PaperMetadata:
     pages: str = ""
     edition: str = ""
     isbn: str = ""
+    language: str = ""  # "de" | "en" | "" (automatisch erkannt)
     page_count: int = 0
     no_text_layer: bool = False
     title: str = ""
@@ -204,7 +205,8 @@ class AppSettings:
     field_order: str = "year_first"  # "year_first" | "author_first" | "title_before_journal"
     pages_format: str = "full"  # "full" (16525-16528) | "first" (16525)
     journal_strip_dots: bool = False
-    edition_format: str = "Auf."  # "Auf." | "Aufl." | "Ed." | "omit"
+    edition_format: str = "Auf."  # Deutsch: "Auf." | "Aufl." | "Ed." | "omit"
+    edition_format_en: str = "Ed."  # Englisch: "Ed." | "Auf." | "Aufl." | "omit"
     include_year: bool = True
     include_author: bool = True
     include_journal: bool = True
@@ -229,7 +231,7 @@ class AppSettings:
             return self.include_title
         if doc_type == DocumentType.BOOK:
             if field_key == "edition":
-                return self.edition_format != "omit"
+                return self.edition_format != "omit" or self.edition_format_en != "omit"
             return False
         if field_key == "journal":
             return self.include_journal

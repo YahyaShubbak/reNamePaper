@@ -269,6 +269,15 @@ def test_settings_dialog_formatting_personalizations_and_journal_filter():
     dlg.strip_dots_cb.setChecked(True)
     assert "J Appl Phys" in dlg.preview_paper_lbl.text()
 
+    # Zweisprachige Buch-Auflagen: DE- und EN-Vorschau unabhängig prüfen
+    assert "-Auf.2.pdf" in dlg.preview_book_lbl.text()
+    assert "-Ed.2.pdf" in dlg.preview_book_en_lbl.text()
+    dlg.edition_format_combo.setCurrentIndex(dlg.edition_format_combo.findData("Aufl."))
+    dlg.edition_format_en_combo.setCurrentIndex(dlg.edition_format_en_combo.findData("omit"))
+    assert "-Aufl.2.pdf" in dlg.preview_book_lbl.text()
+    assert "-Ed.2.pdf" not in dlg.preview_book_en_lbl.text()
+    assert "-Auf.2.pdf" not in dlg.preview_book_en_lbl.text()
+
     # Always-abstract-Checkbox reagiert auf KI-Aktivierung und wird sauber gespeichert
     assert dlg.always_abstract_cb.isEnabled() is True
     dlg.always_abstract_cb.setChecked(True)
@@ -286,6 +295,8 @@ def test_settings_dialog_formatting_personalizations_and_journal_filter():
     new_settings, new_journals = dlg.get_results()
     assert new_settings.pages_format == "first"
     assert new_settings.journal_strip_dots is True
+    assert new_settings.edition_format == "Aufl."
+    assert new_settings.edition_format_en == "omit"
     assert new_settings.always_summarize_from_abstract is True
     assert len(new_journals) == 3
     dlg.close()
