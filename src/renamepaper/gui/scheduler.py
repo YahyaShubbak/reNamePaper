@@ -127,6 +127,7 @@ class AnalysisScheduler(QObject):
         if not self.is_busy:
             self._batch_total = 0
             self._batch_done = 0
+            self._paused = False
             self._cancelled_ids.clear()
 
         self._cancelled_ids.discard(item_id)
@@ -160,6 +161,7 @@ class AnalysisScheduler(QObject):
         if not self.is_busy:
             self._batch_total = 0
             self._batch_done = 0
+            self._paused = False
             self._cancelled_ids.clear()
         for item_id, pdf_path in jobs:
             self._cancelled_ids.discard(item_id)

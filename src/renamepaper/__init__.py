@@ -1,3 +1,3 @@
 """ReNamePaper - Lokales Tool zum Umbenennen wissenschaftlicher PDF-Paper."""
 
-__version__ = "0.9.3"
+__version__ = "0.9.4"

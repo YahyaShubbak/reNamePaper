@@ -763,3 +763,59 @@ def test_multiselect_and_delete_from_disk_with_confirmation(tmp_path: Path, monk
     assert len(win.items) == 0
     assert pdfs[1].exists() and pdfs[3].exists()
     win.close()
+
+
+def test_rename_ready_files_while_scheduler_paused(tmp_path: Path):
+    _ensure_qapp()
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    store.save_settings(AppSettings(language="en", local_llm_enabled=False))
+    win = MainWindow(config_store=store)
+
+    p_ready = tmp_path / "raw_ready.pdf"
+    p_warn = tmp_path / "raw_warn.pdf"
+    p_analyzing = tmp_path / "raw_analyzing.pdf"
+    for p in (p_ready, p_warn, p_analyzing):
+        p.write_bytes(b"%PDF-1.4")
+
+    it_ready = PaperItem(original_path=p_ready)
+    it_ready.status = RenameStatus.READY
+    it_ready.target_filename = "2024-Doe-Nature-10-12-Ready Paper.pdf"
+
+    it_warn = PaperItem(original_path=p_warn)
+    it_warn.status = RenameStatus.WARNING
+    it_warn.metadata.missing_fields = ["volume"]
+    it_warn.metadata.warnings = ["Fehlt: Volume"]
+    it_warn.target_filename = "2024-Smith-Science-Warn Paper.pdf"
+
+    it_analyzing = PaperItem(original_path=p_analyzing)
+    it_analyzing.status = RenameStatus.ANALYZING
+    it_analyzing.status_message = "Analyzing PDF…"
+
+    for idx, it in enumerate((it_ready, it_warn, it_analyzing)):
+        win.items.append(it)
+        win.table.insertRow(idx)
+        win._populate_row(idx, it)
+    win._update_summary_and_buttons()
+
+    # Während aktiver Analyse bleibt der Hauptbutton gesperrt
+    assert win.accept_all_btn.isEnabled() is False
+
+    # Nach Klick auf Pause wird der Button für alle "Ready"-Dateien freigegeben
+    win._on_pause_resume_clicked()
+    assert win.scheduler.is_paused is True
+    assert win.accept_all_btn.isEnabled() is True
+    assert win.accept_all_btn.text() == "Rename Ready (1)"
+
+    # Umbenennen im Pause-Modus benennt NUR die Ready-Datei um; Warning & Analyzing bleiben unberührt
+    win._rename_all_selected()
+    assert not p_ready.exists()
+    assert (tmp_path / "2024-Doe-Nature-10-12-Ready Paper.pdf").exists()
+    assert it_ready.status == RenameStatus.RENAMED
+    assert p_warn.exists() and it_warn.status == RenameStatus.WARNING
+    assert p_analyzing.exists() and it_analyzing.status == RenameStatus.ANALYZING
+    assert win.accept_all_btn.isEnabled() is False
+
+    # Nach Fortsetzen bleibt alles konsistent
+    win._on_pause_resume_clicked()
+    assert win.scheduler.is_paused is False
+    win.close()

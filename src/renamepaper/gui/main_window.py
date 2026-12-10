@@ -1048,11 +1048,13 @@ class MainWindow(QMainWindow):
         self._last_sched_state = (done, total, ai_pending, mode, resources, paused)
         if total <= 0 or (done >= total and not self.scheduler.is_busy):
             self.sched_bar.hide()
+            self._update_summary_and_buttons()
             return
         self.sched_progress.setRange(0, max(1, total))
         self.sched_progress.setValue(min(done, total))
         self._refresh_scheduler_bar_labels()
         self.sched_bar.show()
+        self._update_summary_and_buttons()
 
     def _refresh_scheduler_bar_labels(self) -> None:
         done, total, ai_pending, mode, resources, paused = self._last_sched_state
@@ -1076,6 +1078,7 @@ class MainWindow(QMainWindow):
             self.scheduler.resume()
         else:
             self.scheduler.pause()
+        self._update_summary_and_buttons()
 
     def _on_cancel_analysis_clicked(self) -> None:
         unstarted_ids, stage1_settled = self.scheduler.cancel_all()
@@ -1694,11 +1697,18 @@ class MainWindow(QMainWindow):
             self._execute_rename_batch([self.items[row]])
 
     def _rename_all_selected(self) -> None:
-        candidates = [
-            it for it in self.items
-            if it.selected
-            and it.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.LOCKED_PENDING, RenameStatus.ERROR)
-        ]
+        analyzing = any(it.status == RenameStatus.ANALYZING for it in self.items)
+        if self.scheduler.is_paused and analyzing:
+            candidates = [
+                it for it in self.items
+                if it.selected and it.status == RenameStatus.READY
+            ]
+        else:
+            candidates = [
+                it for it in self.items
+                if it.selected
+                and it.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.LOCKED_PENDING, RenameStatus.ERROR)
+            ]
         if not candidates:
             return
         self._confirm_and_rename_candidates(candidates)
@@ -2294,10 +2304,21 @@ class MainWindow(QMainWindow):
         else:
             self.lock_banner.hide()
 
-        self.accept_all_btn.setEnabled(actionable > 0 and analyzing == 0)
-        self.accept_all_btn.setText(
-            self._t("accept_all_n", n=actionable) if actionable > 0 else self._t("accept_all")
-        )
+        paused_partial = self.scheduler.is_paused and analyzing > 0
+        if paused_partial:
+            ready_selected = sum(
+                1 for it in self.items
+                if it.selected and it.status == RenameStatus.READY
+            )
+            self.accept_all_btn.setEnabled(ready_selected > 0)
+            self.accept_all_btn.setText(
+                self._t("accept_ready_n", n=ready_selected) if ready_selected > 0 else self._t("accept_all")
+            )
+        else:
+            self.accept_all_btn.setEnabled(actionable > 0 and analyzing == 0)
+            self.accept_all_btn.setText(
+                self._t("accept_all_n", n=actionable) if actionable > 0 else self._t("accept_all")
+            )
         self.clear_done_btn.setEnabled(
             any(it.status in (RenameStatus.RENAMED, RenameStatus.UNCHANGED) for it in self.items)
         )
