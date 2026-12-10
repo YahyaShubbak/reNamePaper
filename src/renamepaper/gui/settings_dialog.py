@@ -345,6 +345,7 @@ class SettingsDialog(QDialog):
         self.max_title_spin.setRange(30, 160)
         self.max_title_spin.setMaximumWidth(140)
         self.max_title_spin.setSuffix(self._t("set_chars_suffix"))
+        self.max_title_spin.setToolTip(self._t("set_max_title_tip"))
 
         self.always_abstract_cb = QCheckBox(self._t("set_always_abstract_title"))
         self.always_abstract_cb.setToolTip(self._t("set_always_abstract_title_tip"))

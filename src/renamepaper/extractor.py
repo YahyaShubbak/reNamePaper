@@ -156,10 +156,11 @@ _BOOK_EDITOR_LINE_RE = re.compile(
     re.I,
 )
 
-# Ungültige Platzhalter-Titel in alten PDF-Metadaten (inkl. arXiv-Randstempel & Verlags-Templates!)
+# Ungültige Platzhalter-Titel in alten PDF-Metadaten (inkl. arXiv-Randstempel, ResearchGate- & Verlags-Templates!)
 _JUNK_PDF_TITLE_RE = re.compile(
     r"^(?:pii\s*:.*|doi\s*:.*|arxiv\s*[:.].*|untitled.*|no\s+job\s+name.*|microsoft\s+word.*|document\d*|"
     r"main|1-s2\.0-.*|layout-.*|slide\s*\d*|powerpoint.*|\d{5,}|.*\.(?:tif|tiff|dvi|doc|docx|ps|tex|pdf)|"
+    r"(?:author\s+)?accepted\s+manuscript(?:\s+for\b.*)?|manuscript\s+for\s+(?:rg|researchgate|review).*|"
     r".*(?:article|manuscript|journal|paper)\s+template.*|.*template\s*\(version.*|"
     r"(?:electronic\s+)?(?:supplement(?:ary|al)|supporting)\s+"
     r"(?:information|material(?:s)?|data|file(?:s)?|appendix|text|note(?:s)?)\s*)$",

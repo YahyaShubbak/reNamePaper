@@ -244,6 +244,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "pages_full": "Vollständig (z. B. 16525-16528)",
         "pages_first": "Nur Startseite (z. B. 16525)",
         "set_max_title": "Titel kürzen ab:",
+        "set_max_title_tip": (
+            "Weicher Richtwert: Titel über dieser Länge werden sinngemäß gekürzt. "
+            "Einige Zeichen mehr sind erlaubt, damit das letzte Substantiv nie abgeschnitten wird."
+        ),
         "set_chars_suffix": " Zeichen",
         "set_always_abstract_title": "Immer Abstract-Zusammenfassung als Titel",
         "set_always_abstract_title_tip": (
@@ -557,6 +561,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "pages_full": "Full range (e.g. 16525-16528)",
         "pages_first": "Start page only (e.g. 16525)",
         "set_max_title": "Shorten titles above:",
+        "set_max_title_tip": (
+            "Soft guideline: titles longer than this are condensed semantically. "
+            "A few extra characters are allowed so the final noun is never cut off mid-phrase."
+        ),
         "set_chars_suffix": " chars",
         "set_always_abstract_title": "Always use summary of abstract as title",
         "set_always_abstract_title_tip": (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 
 # Häufige wissenschaftliche Journals (Physik, Materialwissenschaften, Chemie, Biologie, Medizin, Technik, CS)
@@ -123,6 +124,9 @@ KNOWN_JOURNALS: dict[str, str] = {
     "annalen der physik": "Ann. Phys.",
     "journal de physique": "J. Phys. France",
     "journal of materials science research": "J. Mater. Sci. Res.",
+    "particle & particle systems characterization": "Part. Part. Syst. Charact.",
+    "particle and particle systems characterization": "Part. Part. Syst. Charact.",
+    "part & part syst charact": "Part. Part. Syst. Charact.",
     "molecules": "Molecules",
     # Nature / Science / Multidisziplinär
     "nature": "Nature",
@@ -438,14 +442,25 @@ _ISO4_WORDS: dict[str, str] = {
 }
 
 
+def _unescape_html(text: str) -> str:
+    s = text or ""
+    for _ in range(2):
+        nxt = html.unescape(s)
+        if nxt == s:
+            break
+        s = nxt
+    return s
+
+
 def _normalize_key(name: str) -> str:
-    cleaned = re.sub(r"[\s]+", " ", name.strip().lower())
-    cleaned = cleaned.replace("&amp;", "&")
+    cleaned = _unescape_html(name)
+    cleaned = re.sub(r"[\s]+", " ", cleaned.strip().lower())
     return cleaned
 
 
 def _strip_dots_key(name: str) -> str:
-    cleaned = re.sub(r"[.:,;()]", " ", name.strip().lower())
+    cleaned = _unescape_html(name)
+    cleaned = re.sub(r"[.:,;()]", " ", cleaned.strip().lower())
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
@@ -462,8 +477,8 @@ def abbreviate_journal(
     3. Crossref short-container-title (falls vorhanden und bereits abgekürzt)
     4. Regelbasierte ISO-4-Abkürzung (LTWA-Wortliste)
     """
-    full = re.sub(r"\s+", " ", (journal_name or "").strip())
-    hint = re.sub(r"\s+", " ", (short_hint or "").strip())
+    full = re.sub(r"\s+", " ", _unescape_html(journal_name or "").strip())
+    hint = re.sub(r"\s+", " ", _unescape_html(short_hint or "").strip())
 
     # 1. Custom Overrides prüfen (case-insensitive)
     if custom_overrides:

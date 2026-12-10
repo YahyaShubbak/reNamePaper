@@ -471,17 +471,129 @@ def _build_qwen3_non_thinking_prompt(messages: list[dict[str, str]]) -> str:
     return "".join(parts)
 
 
-def _looks_german(text: str) -> bool:
-    """Einfache Heuristik zur Erkennung deutschsprachiger Titel (verhindert Übersetzung ins Englische)."""
+_GERMAN_LANG_WORDS: set[str] = {
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einer", "eines", "einem", "einen",
+    "und", "oder", "für", "fuer", "über", "ueber", "von", "vom", "zur", "zum", "mit", "bei",
+    "aus", "durch", "zwischen", "gegen", "auf", "ohne", "unter", "nach", "sowie", "mittels",
+    "bewegung", "untersuchung", "bestimmung", "eigenschaften", "verfahren", "einfluss",
+    "wirkung", "messung", "messungen", "teilchen", "flüssigkeit", "flüssigkeiten", "oberflächen",
+    "magnetische", "magnetischen", "magnetischer", "starren", "zäher", "ebenen", "wänden",
+    "widerstand", "theorie", "modellierung", "charakterisierung", "anwendung", "anwendungen",
+}
+
+_ENGLISH_LANG_WORDS: set[str] = {
+    "the", "of", "and", "for", "on", "to", "with", "from", "by", "an", "into", "using", "via",
+    "based", "between", "under", "through", "above", "below", "without", "within", "towards",
+    "study", "analysis", "characterization", "characterisation", "measurement", "measurements",
+    "spectroscopy", "magnetic", "superparamagnetic", "particles", "beads", "microspheres",
+    "nanoparticles", "dynamics", "transport", "separation", "properties", "layers", "films",
+    "surface", "surfaces", "fields", "field", "model", "modeling", "modelling", "effect",
+    "effects", "method", "methods", "device", "devices", "controlled", "induced", "novel",
+    "microfluidic", "exchange", "bias", "hysteresis", "susceptibility", "review", "detection",
+}
+
+_INCOMPLETE_END_WORDS: set[str] = {
+    # Artikel, Präpositionen & Konjunktionen (EN + DE)
+    "a", "an", "the", "of", "for", "in", "on", "by", "to", "with", "from", "at", "as",
+    "and", "or", "but", "via", "using", "into", "over", "above", "under", "between",
+    "through", "during", "within", "without", "towards", "toward", "based", "set",
+    "und", "oder", "für", "von", "mit", "zu", "zum", "zur", "bei", "aus", "durch",
+    "über", "unter", "zwischen", "gegen", "auf", "an", "ohne", "um",
+    "der", "die", "das", "ein", "eine", "einer", "eines", "des", "dem", "den",
+    # Typische hängende Adjektive/Modifizierer (dürfen keinen Titel beenden)
+    "superparamagnetic", "polycrystalline", "magnetic", "hemispherical", "in-plane",
+    "out-of-plane", "dynamic", "biological", "single", "static", "concentric", "elliptical",
+    "microfluid", "microfluidic", "non-ionic", "primary", "immune", "double", "traveling",
+    "travelling", "individual", "continuous", "artificial", "perpendicular", "exchange-bias",
+    "controlled", "induced", "driven", "different", "various", "novel", "new", "high", "low",
+    "large", "small", "rotating", "alternating", "uniform", "external", "local", "global",
+    "thermal", "optical", "electrical", "chemical", "physical", "mechanical", "structural",
+    "topographic", "patterned", "exchange", "magnetically",
+    "two-dimensional", "three-dimensional", "close-to-substrate", "self-assembled",
+    "magnetischen", "magnetischer", "magnetische", "starrer", "zäher", "parallelen", "ebenen",
+}
+
+_PREPOSITION_OR_CONJ: set[str] = {
+    "in", "on", "of", "for", "by", "with", "via", "using", "from", "to", "at", "as",
+    "and", "or", "under", "over", "above", "below", "between", "through", "during",
+    "within", "without", "into", "towards", "toward", "versus", "vs",
+    "und", "oder", "für", "von", "mit", "zu", "bei", "aus", "durch", "über", "unter",
+    "zwischen", "gegen", "auf", "an", "ohne", "um", "im", "am", "vom", "zum", "zur",
+}
+
+
+def compute_soft_title_limit(max_length: int) -> int:
+    """Weiche Obergrenze (+~22 %, mind. +14 Zeichen), damit vollständige, sinnvolle Titel nie am Ende abgehackt werden."""
+    base = max(20, int(max_length))
+    return base + max(14, int(round(base * 0.22)))
+
+
+def _detect_incomplete_ending(candidate: str, original_title: str = "") -> str | None:
+    """Prüft, ob ein gekürzter Titel mitten in einer Phrase abbricht oder das abschließende Substantiv verloren hat."""
+    text = (candidate or "").strip()
     if not text:
+        return "empty"
+    # Abgebrochener Bindestrich-Stamm (z. B. "Magnetisierungs-")
+    if text.endswith(("-", "–", "—", "/", ",")):
+        return text.split()[-1]
+
+    words = [w.strip(".,;:()[]{}\"'").lower() for w in text.split() if w.strip(".,;:()[]{}\"'")]
+    if not words:
+        return "empty"
+    last = words[-1]
+    if last in _INCOMPLETE_END_WORDS:
+        return last
+
+    # Dynamischer Präfix-Abgleich gegen den Originaltitel:
+    # Wenn die letzten 2 Wörter im Original direkt vor einem Inhaltswort (Substantiv) stehen, wurde das Kopf-Nomen gekappt!
+    if original_title and len(words) >= 2:
+        orig_words = [
+            w.strip(".,;:()[]{}\"'").lower()
+            for w in original_title.split()
+            if w.strip(".,;:()[]{}\"'")
+        ]
+        if len(orig_words) >= 3:
+            tail2 = words[-2:]
+            for idx in range(len(orig_words) - 2):
+                if orig_words[idx : idx + 2] == tail2:
+                    nxt = orig_words[idx + 2]
+                    if nxt and nxt not in _PREPOSITION_OR_CONJ and len(nxt) >= 3:
+                        return f"{last} (missing '{nxt}')"
+    return None
+
+
+def _looks_german(title: str, abstract: str = "") -> bool:
+    """Erkennt deutschsprachige Texte über Wort-Scoring (Umlaute in Eigennamen wie 'Mössbauer' lösen kein Deutsch aus)."""
+    sample = (title or "").strip()
+    if not sample and abstract:
+        sample = abstract[:800].strip()
+    if not sample:
         return False
-    low = text.lower()
-    if any(ch in low for ch in ("ä", "ö", "ü", "ß")):
-        return True
-    german_hits = len(
-        re.findall(r"\b(?:der|die|das|den|dem|des|ein|eine|einer|eines|und|für|über|von|zur|zum|mit|bei|im|am)\b", low)
-    )
-    return german_hits >= 2
+
+    def _score(txt: str) -> tuple[int, int]:
+        low = txt.lower()
+        de = 0
+        en = 0
+        if "ß" in low:
+            de += 2
+        if any(ch in low for ch in ("ä", "ö", "ü")):
+            de += 1  # Nur schwaches Indiz (Mössbauer / Schrödinger / Häfeli in englischen Papern!)
+        for w in re.findall(r"[a-zäöüß]+", low):
+            if w in _GERMAN_LANG_WORDS:
+                de += 2
+            if w in _ENGLISH_LANG_WORDS:
+                en += 2
+        return de, en
+
+    de_t, en_t = _score(sample)
+    if de_t != en_t:
+        return de_t > en_t and de_t >= 3
+
+    if abstract and abstract.strip():
+        de_a, en_a = _score(abstract[:1000])
+        return de_a > en_a and de_a >= 4
+
+    return False
 def _find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -720,22 +832,26 @@ class LocalTitleLLM:
             return None
 
         target_budget = max(24, int(max_length))
-        max_words = max(5, min(11, target_budget // 8))
+        soft_cap = compute_soft_title_limit(target_budget)
+        # Physik-/Fachwörter sind im Schnitt 9-11 Zeichen lang -> lieber ~15 % Puffer + Wortziel angeben!
+        aim_chars = max(24, int(round(target_budget * 0.85)))
+        max_words = max(4, min(8, target_budget // 10))
+        min_words = max(3, max_words - 2)
         abstract_mode = bool(from_abstract_only and abstract.strip())
-        lang_probe = abstract if abstract_mode else (title or abstract)
-        is_german = _looks_german(lang_probe)
+        is_german = _looks_german(abstract if abstract_mode else title, "" if abstract_mode else abstract)
         lang_rule = (
             "- LANGUAGE: The source text is GERMAN. Write the output STRICTLY in GERMAN. NEVER translate to English!"
             if is_german
-            else "- Keep the exact original language of the paper (NEVER translate)."
+            else "- LANGUAGE: Keep the EXACT original language of the paper (NEVER translate, even if German names like Mössbauer or Schrödinger appear)."
         )
 
         if abstract_mode:
             system_prompt = (
-                "You write a short, descriptive filename title summarizing the core scientific content of a paper's abstract.\n"
+                "You write a concise, complete, descriptive filename title summarizing the core scientific content of a paper's abstract.\n"
                 "Rules:\n"
-                f"- Keep it VERY SHORT: {max_words - 2} to {max_words} words, STRICTLY under {target_budget} characters.\n"
-                "- Output ONLY the descriptive filename title on ONE line. No quotes, no labels, no trailing period.\n"
+                f"- Aim for {min_words} to {max_words} words (around {aim_chars} chars, soft limit {target_budget} chars).\n"
+                "- Output ONLY the filename title on ONE line. No quotes, no labels, no trailing period.\n"
+                "- GRAMMAR: Always write a COMPLETE, meaningful noun phrase. NEVER cut off the end or end on an adjective, modifier, or preposition.\n"
                 "- Base the title primarily on the ABSTRACT (capture the concrete topic, method, or main finding, even if the original title is vague or short).\n"
                 "- Stay STRICTLY faithful to the abstract. NEVER invent details.\n"
                 "- Use standard scientific abbreviations (e.g. CO2, VOCs, MRI, DLVO, AFM) when natural.\n"
@@ -754,31 +870,39 @@ class LocalTitleLLM:
             user_parts.append(f"Abstract: {_truncate_abstract(abstract, 1100)}")
             lang_reminder = "in GERMAN, " if is_german else ""
             user_parts.append(
-                f"Descriptive filename title from abstract ({lang_reminder}{max_words - 2}-{max_words} words, max {target_budget} chars):"
+                f"Complete filename title from abstract ({lang_reminder}{min_words}-{max_words} words, ~{aim_chars} chars):"
             )
         else:
             system_prompt = (
-                "You write very short, faithful filename titles for scientific papers and books.\n"
+                "You compress long scientific paper titles into concise, complete, meaningful filename titles.\n"
                 "Rules:\n"
-                f"- Keep it VERY SHORT: {max_words - 2} to {max_words} words, STRICTLY under {target_budget} characters.\n"
-                "- Output ONLY the short title on ONE line. No quotes, no labels, no trailing period.\n"
-                "- Stay STRICTLY faithful to the original title and abstract. NEVER invent details.\n"
-                "- Keep key terms/variables (use standard abbreviations like CO2, VOCs, MFL, MRI when natural).\n"
+                f"- Aim for {min_words} to {max_words} words (around {aim_chars} chars, target <= {target_budget} chars).\n"
+                "- Output ONLY the shortened title on ONE line. No quotes, no labels, no trailing period.\n"
+                "- GRAMMAR: Output MUST be a COMPLETE, self-contained noun phrase. NEVER truncate mid-phrase and NEVER drop the final noun or end on an adjective/preposition.\n"
+                "- HOW TO SHORTEN: Compress the MIDDLE by dropping filler words (e.g. 'On the origin of', 'Characterization of', 'A novel', 'Controlled', 'Study of', 'Modifications in') while KEEPING the core subject AND the final head noun.\n"
+                "- Stay STRICTLY faithful to the ORIGINAL TITLE. Never replace the title's subject with unrelated details from the abstract.\n"
+                "- Use standard scientific abbreviations (e.g. CO2, VOCs, MRI, AFM) when natural.\n"
                 f"{lang_rule}\n"
                 "- Never use characters invalid in filenames (: / \\ * ? \" < > |).\n"
-                "Example EN: Do carbon dioxide, volatile organic compounds and atmospheric pressure affect cognitive performance in indoor environments? Results of a large-scale experiment with simulated flights -> CO2, VOCs and pressure effects on cognition in flights\n"
-                "Example DE: Über die von der molekularkinetischen Theorie der Wärme geforderte Bewegung von in ruhenden Flüssigkeiten suspendierten Teilchen -> Molekularkinetische Theorie suspendierter Teilchen in Flüssigkeiten"
+                "Examples:\n"
+                "- 'Experimental characterization of thermal conductivity in nanoporous silicon membranes' -> Thermal conductivity of nanoporous silicon membranes\n"
+                "- 'On the origin of strain-induced bandgap modifications in epitaxial semiconductor heterostructures' -> Strain-induced bandgap shifts in epitaxial heterostructures\n"
+                "- 'A novel microfluidic platform for optical trapping and sorting of individual fluorescent polymer droplets' -> Microfluidic optical trapping and sorting of polymer droplets\n"
+                "- 'Do carbon dioxide, volatile organic compounds and atmospheric pressure affect cognitive performance in indoor environments? Results of a large-scale experiment with simulated flights' -> CO2, VOCs and pressure effects on cognition in flights\n"
+                "- 'Über die von der molekularkinetischen Theorie der Wärme geforderte Bewegung von in ruhenden Flüssigkeiten suspendierten Teilchen' -> Molekularkinetische Theorie suspendierter Teilchen in Flüssigkeiten"
             )
-            user_parts = [f"Full title: {title}"]
+            user_parts = [f"Full title ({len(title)} chars): {title}"]
             if keywords:
-                kw_str = ", ".join(k.strip() for k in keywords[:6] if k.strip())
+                kw_str = ", ".join(k.strip() for k in keywords[:5] if k.strip())
                 if kw_str:
                     user_parts.append(f"Keywords: {kw_str}")
             if use_abstract and abstract.strip():
-                user_parts.append(f"Abstract: {_truncate_abstract(abstract, 750)}")
+                user_parts.append(
+                    f"Abstract (for clarifying terms only — keep the title's topic): {_truncate_abstract(abstract, 360)}"
+                )
             lang_reminder = "in GERMAN, " if is_german else ""
             user_parts.append(
-                f"Short filename title ({lang_reminder}{max_words - 2}-{max_words} words, max {target_budget} chars):"
+                f"Complete shortened title ({lang_reminder}{min_words}-{max_words} words, ~{aim_chars} chars, keep the final noun):"
             )
         user_prompt = "\n".join(user_parts)
 
@@ -792,28 +916,74 @@ class LocalTitleLLM:
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ]
-                raw = cls._chat_completion(base_url, messages, max_tokens=44, api_key=api_key)
-                result = _clean_llm_output(raw)
+                orig_ref = "" if abstract_mode else title
+                best_complete: str = ""
+                best_any: str = ""
 
-                if result and len(result) > target_budget:
-                    messages.append({"role": "assistant", "content": result})
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                f"That was {len(result)} characters, which exceeds the limit. "
-                                f"Rewrite it shorter so it is STRICTLY <= {target_budget} characters. "
-                                "Output ONLY the shortened title."
-                            ),
-                        }
+                for attempt in range(3):
+                    raw = cls._chat_completion(
+                        base_url,
+                        messages,
+                        max_tokens=48 if attempt == 0 else 40,
+                        api_key=api_key,
                     )
-                    raw2 = cls._chat_completion(base_url, messages, max_tokens=36, api_key=api_key)
-                    result2 = _clean_llm_output(raw2)
-                    if result2 and len(result2) < len(result):
-                        result = result2
+                    cand = _clean_llm_output(raw)
+                    if not cand or len(cand) < 8:
+                        break
 
-                if result and len(result) >= 8:
-                    return result
+                    trunc_issue = _detect_incomplete_ending(cand, orig_ref)
+                    too_long = len(cand) > target_budget
+                    verbatim_over = (not abstract_mode) and cand.lower() == title.strip().lower() and too_long
+
+                    if not trunc_issue:
+                        if not best_complete:
+                            best_complete = cand
+                        else:
+                            # Bevorzuge vollständigen Titel <= target_budget; sonst kürzesten vollständigen <= soft_cap
+                            cur_in = len(cand) <= target_budget
+                            best_in = len(best_complete) <= target_budget
+                            if (cur_in and not best_in) or (cur_in == best_in and len(cand) < len(best_complete)):
+                                best_complete = cand
+                    elif not best_any or len(cand) < len(best_any):
+                        best_any = cand
+
+                    # Perfekter Treffer: vollständig, grammatisch sauber und im Zielbudget!
+                    if not trunc_issue and not too_long:
+                        return cand
+
+                    if attempt == 2:
+                        break
+
+                    # Gezieltes Feedback für den nächsten Versuch (Wortzahl statt nur Zeichen!)
+                    messages.append({"role": "assistant", "content": cand})
+                    cur_words = len(cand.split())
+                    if trunc_issue:
+                        feedback = (
+                            f"That ended mid-phrase on '{trunc_issue}'. "
+                            f"Rewrite as a COMPLETE, self-contained noun phrase in {min_words}-{max_words} words "
+                            f"(around {aim_chars} chars) that keeps the final noun. Output ONLY the title."
+                        )
+                    elif verbatim_over or too_long:
+                        over_by = len(cand) - target_budget
+                        drop_words = max(1, (over_by // 9) + 1)
+                        target_w = max(3, min(max_words, cur_words - drop_words))
+                        feedback = (
+                            f"That was {len(cand)} characters ({cur_words} words), slightly over the {target_budget}-char goal. "
+                            f"Compress the MIDDLE by dropping filler words (e.g. characterization, study, novel, controlled, modifications, measurements) "
+                            f"and rewrite as a COMPLETE noun phrase in at most {target_w} words while KEEPING the final noun. "
+                            "Output ONLY the title."
+                        )
+                    else:
+                        break
+                    messages.append({"role": "user", "content": feedback})
+
+                # Auswahl: lieber vollständiger, sinnvoller Titel (auch bis soft_cap) als ein abgehackter!
+                if best_complete and len(best_complete) <= soft_cap:
+                    return best_complete
+                if best_complete:
+                    return best_complete
+                if best_any:
+                    return best_any
         except Exception:
             return None
         finally:

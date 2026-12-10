@@ -5,7 +5,12 @@ from __future__ import annotations
 import html
 import re
 
-from .local_llm import MODEL_SHORT_NAME, LocalTitleLLM
+from .local_llm import (
+    MODEL_SHORT_NAME,
+    LocalTitleLLM,
+    _detect_incomplete_ending,
+    compute_soft_title_limit,
+)
 
 # Generische Präfixe vor Doppelpunkt, die NICHT allein als Zusammenfassung stehen sollten
 _WEAK_COLON_PREFIXES: set[str] = {
@@ -72,6 +77,24 @@ _MIDDLE_CLAUSE_RE = re.compile(
     re.I,
 )
 
+# Nicht-destruktive Mittel-Kompressionen (streicht Füllwörter IN DER MITTE statt das End-Substantiv zu kappen!)
+_MID_FILLER_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^(?:characteri[sz]ation|investigation|determination|evaluation|measurements?)\s+of\s+", re.I), ""),
+    (re.compile(r"\bon\s+the\s+origin\s+of\s+", re.I), ""),
+    (re.compile(r"(?<=\s)characteri[sz]ation\s+of\b", re.I), "of"),
+    (re.compile(r"(?<=\s)investigation\s+of\b", re.I), "of"),
+    (re.compile(r"(?<=\s)determination\s+of\b", re.I), "of"),
+    (re.compile(r"(?<=\s)evaluation\s+of\b", re.I), "of"),
+    (re.compile(r"(?<=\s)measurements?\s+of\b", re.I), "of"),
+    (re.compile(r"\bmeasurements?\s+and\b", re.I), "and"),
+    (re.compile(r"\bmodifications?\s+in\b", re.I), "in"),
+    (re.compile(r"\ba\s+novel\s+", re.I), ""),
+    (re.compile(r"\bindividual\s+", re.I), ""),
+    (re.compile(r"\bprototype\s+", re.I), ""),
+    (re.compile(r"\bcontinuous\s+", re.I), ""),
+    (re.compile(r"\bcontrolled\s+", re.I), ""),
+)
+
 # Schwache Füll-Adjektive/-Adverbien, die bei Überlänge schrittweise entfernt werden können
 _FILLER_MODIFIERS: tuple[str, ...] = (
     "individually", "specifically", "deliberately", "systematically",
@@ -80,16 +103,26 @@ _FILLER_MODIFIERS: tuple[str, ...] = (
     "respectively", "corresponding", "associated", "particular",
     "enhanced", "improved", "efficient", "versatile", "robust",
     "facile", "simple", "novel", "highly", "directly", "rapidly",
-    "controlled", "various", "different", "certain",
+    "controlled", "various", "different", "certain", "individual",
+    "topographic", "ebenen", "zwei",
 )
 
-# Wörter, auf denen ein gekürzter Titel nicht enden sollte
+# Wörter, auf denen ein gekürzter Titel nicht enden sollte (EN + DE Präpositionen, Artikel & hängende Adjektive)
 _DANGLING_END_WORDS: set[str] = {
     "a", "an", "the", "of", "for", "in", "on", "by", "to", "with", "from",
     "at", "as", "and", "or", "but", "via", "using", "into", "over", "above",
     "under", "between", "through", "during", "within", "without", "towards",
     "toward", "based", "set", "und", "oder", "für", "von", "mit", "zu",
-    "der", "die", "das", "ein", "eine", "des", "dem", "den",
+    "zum", "zur", "bei", "aus", "durch", "über", "unter", "zwischen", "gegen",
+    "auf", "an", "ohne", "um",
+    "der", "die", "das", "ein", "eine", "einer", "eines", "des", "dem", "den",
+    "superparamagnetic", "polycrystalline", "magnetic", "hemispherical", "in-plane",
+    "out-of-plane", "dynamic", "biological", "single", "static", "concentric",
+    "elliptical", "microfluid", "microfluidic", "non-ionic", "primary", "immune",
+    "double", "traveling", "travelling", "individual", "continuous", "artificial",
+    "perpendicular", "exchange-bias", "controlled", "induced", "driven",
+    "topographic", "patterned", "exchange", "magnetically",
+    "parallelen", "ebenen", "magnetischen", "magnetischer", "magnetische", "starrer", "zäher",
 }
 
 
@@ -98,9 +131,13 @@ def clean_raw_title(raw_title: str) -> str:
     if not raw_title:
         return ""
     text = raw_title
-    # HTML/XML-Tags (z. B. <i>, <sub>, <mml:...>) entfernen
+    # HTML/XML-Tags (z. B. <i>, <sub>, <mml:...>) entfernen und Entities (auch doppelt kodiertes &amp;amp;) dekodieren
     text = re.sub(r"<[^>]+>", "", text)
-    text = html.unescape(text)
+    for _ in range(2):
+        unescaped = html.unescape(text)
+        if unescaped == text:
+            break
+        text = unescaped
     # Zeilenumbrüche, Tabs, geschützte Leerzeichen normalisieren
     text = text.replace("\u00a0", " ").replace("\r", " ").replace("\n", " ").replace("\t", " ")
     # Typografische Anführungszeichen / Gedankenstriche bereinigen
@@ -119,8 +156,28 @@ def _capitalize_first(text: str) -> str:
     return text[0].upper() + text[1:]
 
 
-def _word_boundary_trim(text: str, max_length: int) -> str:
-    """Kürzt sauber an Wortgrenzen und entfernt hängende Präpositionen/Artikel am Ende."""
+def _strip_incomplete_tail(text: str, original_title: str = "") -> str:
+    """Entfernt hängende Präpositionen/Adjektive am Ende, auch wenn der Text bereits im Zeichenlimit liegt."""
+    words = text.split()
+    ref = original_title or text
+    while len(words) > 3:
+        last = words[-1].rstrip(",;:-").lower()
+        cur_str = " ".join(words)
+        if last in _DANGLING_END_WORDS or (len(cur_str) >= 28 and _detect_incomplete_ending(cur_str, ref) is not None):
+            words.pop()
+        else:
+            break
+    while len(words) > 2:
+        last = words[-1].rstrip(",;:-").lower()
+        if last in _DANGLING_END_WORDS:
+            words.pop()
+        else:
+            break
+    return " ".join(words).rstrip(" ,;:-") or text.rstrip(" ,;:-")
+
+
+def _word_boundary_trim(text: str, max_length: int, *, original_title: str = "") -> str:
+    """Kürzt sauber an Wortgrenzen und entfernt hängende Präpositionen, Artikel und abgebrochene Nominalphrasen."""
     if len(text) <= max_length:
         return text
     cut = text[: max_length + 1]
@@ -128,16 +185,31 @@ def _word_boundary_trim(text: str, max_length: int) -> str:
         cut = cut.rsplit(" ", 1)[0]
     else:
         cut = text[:max_length]
-
-    words = cut.split()
-    while len(words) > 2:
-        last = words[-1].rstrip(",;:-").lower()
-        if last in _DANGLING_END_WORDS:
-            words.pop()
-        else:
-            break
-    result = " ".join(words).rstrip(" ,;:-")
+    result = _strip_incomplete_tail(cut, original_title=original_title or text)
     return result or text[:max_length].rstrip(" ,;:-")
+
+
+def _compress_middle_non_destructive(text: str, max_len: int) -> str:
+    """Verkürzt gezielt Füllwörter IN DER MITTE eines Titels, ohne jemals das End-Substantiv abzuschneiden."""
+    candidate = text
+    if len(candidate) <= max_len:
+        return candidate
+    for pattern, repl in _MID_FILLER_REPLACEMENTS:
+        updated = pattern.sub(repl, candidate)
+        updated = re.sub(r"\bof\s+of\b", "of", updated, flags=re.I)
+        updated = re.sub(r"\s+", " ", updated).strip()
+        if updated and len(updated) >= 20 and updated != candidate:
+            candidate = _capitalize_first(updated)
+            if len(candidate) <= max_len:
+                return candidate
+    for pattern, repl in _PHRASE_REPLACEMENTS:
+        updated = pattern.sub(repl, candidate)
+        updated = re.sub(r"\s+", " ", updated).strip()
+        if updated and len(updated) >= 20 and updated != candidate:
+            candidate = _capitalize_first(updated)
+            if len(candidate) <= max_len:
+                return candidate
+    return candidate
 
 
 def _shorten_title_heuristic(clean: str, max_len: int) -> str:
@@ -184,6 +256,13 @@ def _shorten_title_heuristic(clean: str, max_len: int) -> str:
             if len(candidate) <= max_len:
                 return candidate
 
+    # Stufe 5b: Füll-Phrasen in der Mitte kürzen (z. B. "characterization of" -> "of"), End-Substantiv erhalten!
+    mid_comp = _compress_middle_non_destructive(candidate, max_len)
+    if mid_comp != candidate:
+        candidate = mid_comp
+        if len(candidate) <= max_len:
+            return candidate
+
     # Stufe 6: Mittleren Methoden-Nebensatz vor Ziel-Klausel ("... by ... for ...") kürzen
     m = _MIDDLE_CLAUSE_RE.match(candidate)
     if m:
@@ -216,8 +295,35 @@ def _shorten_title_heuristic(clean: str, max_len: int) -> str:
     if len(candidate) <= max_len:
         return candidate
 
-    # Stufe 9: Saubere Wortgrenzen-Kürzung als letzter Fallback
-    return _word_boundary_trim(candidate, max_len)
+    # Stufe 9: Saubere Wortgrenzen-Kürzung als letzter Fallback (zieht abgebrochene End-Phrasen zurück)
+    return _word_boundary_trim(candidate, max_len, original_title=clean)
+
+
+def _finalize_llm_title(llm_summary: str, original_title: str, max_len: int) -> str:
+    """Wendet das weiche Limit auf LLM-Titel an: Mittel-Kompression ja, blindes End-Abhacken nein!"""
+    soft_cap = compute_soft_title_limit(max_len)
+    if len(llm_summary) <= max_len:
+        if _detect_incomplete_ending(llm_summary, original_title):
+            return _strip_incomplete_tail(llm_summary, original_title)
+        return llm_summary
+
+    # Zuerst versuchen, durch reine Mittel-Kompression (ohne das End-Nomen anzufassen!) unter max_len zu kommen
+    compressed = _compress_middle_non_destructive(llm_summary, max_len)
+    if len(compressed) <= max_len and not _detect_incomplete_ending(compressed, original_title):
+        return compressed
+
+    # Weiches Limit: Ein vollständiger, sinnvoller Titel bis soft_cap (+~22 %) wird NICHT abgehackt!
+    best = compressed if (len(compressed) < len(llm_summary) and not _detect_incomplete_ending(compressed, original_title)) else llm_summary
+    if len(best) <= soft_cap:
+        if _detect_incomplete_ending(best, original_title):
+            return _strip_incomplete_tail(best, original_title)
+        return best
+
+    # Erst oberhalb der weichen Obergrenze greift die mehrstufige Heuristik (ebenfalls mit soft_cap!)
+    result = _shorten_title_heuristic(best, soft_cap)
+    if _detect_incomplete_ending(result, original_title):
+        return _strip_incomplete_tail(result, original_title)
+    return result
 
 
 def summarize_title_detailed(
@@ -231,7 +337,7 @@ def summarize_title_detailed(
     local_llm_model_path: str = "",
     always_use_abstract: bool = False,
 ) -> tuple[str, bool, str]:
-    """Kürzt einen langen Titel semantisch oder erzeugt (bei always_use_abstract=True) den Titel direkt aus dem Abstract.
+    """Kürzt einen langen Titel semantisch (weiches Limit) oder erzeugt ihn direkt aus dem Abstract.
 
     Gibt (ergebnis_titel, wurde_gekuerzt_oder_zusammengefasst, methode) zurück.
     """
@@ -251,8 +357,7 @@ def summarize_title_detailed(
             custom_model_path=local_llm_model_path,
         )
         if llm_summary:
-            if len(llm_summary) > max_len:
-                llm_summary = _word_boundary_trim(llm_summary, max_len)
+            llm_summary = _finalize_llm_title(llm_summary, "", max_len)
             return llm_summary, True, f"{MODEL_SHORT_NAME} (Abstract)"
 
     if not clean:
@@ -261,7 +366,7 @@ def summarize_title_detailed(
     if len(clean) <= max_len:
         return clean, False, ""
 
-    # 1. Integriertes lokales Sprachmodell (Qwen3.5-2B GGUF)
+    # 1. Integriertes lokales Sprachmodell (Qwen3.5-2B GGUF) mit weichem Limit
     if local_llm_enabled:
         llm_summary = LocalTitleLLM.summarize_title(
             clean,
@@ -272,8 +377,7 @@ def summarize_title_detailed(
             custom_model_path=local_llm_model_path,
         )
         if llm_summary:
-            if len(llm_summary) > max_len:
-                llm_summary = _word_boundary_trim(llm_summary, max_len)
+            llm_summary = _finalize_llm_title(llm_summary, clean, max_len)
             return llm_summary, True, f"{MODEL_SHORT_NAME} (Lokal)"
 
     # 2. Verbesserter regelbasierter Offline-Fallback

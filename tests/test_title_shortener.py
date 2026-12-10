@@ -178,3 +178,80 @@ def test_always_use_abstract_overrides_short_title_and_falls_back_without_abstra
     assert was_short2 is False
     assert method2 == ""
     assert captured == {}
+
+
+def test_looks_german_ignores_umlauts_in_english_names():
+    from renamepaper.local_llm import _looks_german
+
+    # Englische Paper mit deutschen Eigennamen (Mössbauer, Schrödinger, Häfeli) dürfen NICHT als Deutsch erkannt werden!
+    assert _looks_german("Characterisation of Dynabeads by magnetization measurements and Mössbauer spectroscopy") is False
+    assert _looks_german("Numerical solution of the time-dependent Schrödinger equation for quantum wells") is False
+    # Echte deutsche Titel bleiben Deutsch
+    assert _looks_german("Der Widerstand gegen die Bewegung einer starren Kugel in einer zähen Flüssigkeit") is True
+    assert _looks_german("Über die von der molekularkinetischen Theorie der Wärme geforderte Bewegung") is True
+
+
+def test_soft_limit_preserves_final_noun_and_detects_incomplete_endings(monkeypatch):
+    from renamepaper.local_llm import _detect_incomplete_ending
+
+    # 1) Erkennung abgeschnittener Nominalphrasen (Adjektive, deutsche Präpositionen, dynamischer Original-Abgleich)
+    assert _detect_incomplete_ending("Magnetic susceptibility characterization of superparamagnetic") is not None
+    assert _detect_incomplete_ending("Ion bombardment induces exchange bias modifications in polycrystalline") is not None
+    assert _detect_incomplete_ending("Widerstand Bewegung starrer Kugel in zäher Flüssigkeit zwischen") is not None
+    assert (
+        _detect_incomplete_ending(
+            "Controlled movement of beads for microfluid",
+            "Controlled movement of superparamagnetic bead rows for microfluid mixing",
+        )
+        is not None
+    )
+    assert (
+        _detect_incomplete_ending(
+            "Magnetic susceptibility of superparamagnetic microspheres",
+            "Magnetic susceptibility characterisation of superparamagnetic microspheres",
+        )
+        is None
+    )
+
+    # 2) Mittel-Kompression: 74-Zeichen-LLM-Antwort mit Füllwort "characterization" wird in der Mitte gekürzt statt "microspheres" zu kappen!
+    monkeypatch.setattr(
+        LocalTitleLLM,
+        "summarize_title",
+        classmethod(lambda cls, *a, **kw: "Magnetic susceptibility characterization of superparamagnetic microspheres"),
+    )
+    short, was_short, _ = summarize_title_detailed(
+        "Magnetic susceptibility characterisation of superparamagnetic microspheres",
+        max_length=70,
+        local_llm_enabled=True,
+    )
+    assert was_short is True
+    assert short == "Magnetic susceptibility of superparamagnetic microspheres"
+    assert len(short) <= 70
+
+    # 3) Weiches Limit: Vollständiger, sinnvoller 76-Zeichen-Titel ohne Füllwörter wird NICHT am Ende abgeschnitten!
+    complete_76 = "Ion bombardment induces exchange bias shifts in polycrystalline NiO bilayers"
+    assert 70 < len(complete_76) <= 85
+    monkeypatch.setattr(LocalTitleLLM, "summarize_title", classmethod(lambda cls, *a, **kw: complete_76))
+    short2, _, _ = summarize_title_detailed(
+        "On the origin of ion bombardment induced exchange bias modifications in polycrystalline NiO bilayers",
+        max_length=70,
+        local_llm_enabled=True,
+    )
+    assert short2 == complete_76
+    assert short2.endswith("bilayers")
+
+    # 4) Führendes "Characterization of ..." darf kein führendes "Of ..." übrig lassen
+    monkeypatch.setattr(
+        LocalTitleLLM,
+        "summarize_title",
+        classmethod(
+            lambda cls, *a, **kw: "Characterization of magnetic beads by magnetization measurements and Mössbauer spectroscopy"
+        ),
+    )
+    short3, _, _ = summarize_title_detailed(
+        "Characterisation of Dynabeads by magnetization measurements and Mössbauer spectroscopy",
+        max_length=70,
+        local_llm_enabled=True,
+    )
+    assert not short3.lower().startswith("of ")
+    assert "Mössbauer spectroscopy" in short3

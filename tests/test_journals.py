@@ -35,3 +35,11 @@ def test_custom_override_takes_priority():
         abbreviate_journal("Journal of Magnetism and Magnetic Materials", custom_overrides=overrides)
         == "JMMM"
     )
+
+
+def test_html_entities_in_journal_names_unescaped():
+    assert abbreviate_journal("Particle &amp; Particle Systems Characterization", short_hint="Part &amp; Part Syst Charact") == (
+        "Part. Part. Syst. Charact."
+    )
+    assert abbreviate_journal("", short_hint="Part &amp;amp; Part Syst Charact") == "Part. Part. Syst. Charact."
+    assert "&amp;" not in abbreviate_journal("Sensors &amp; Actuators B: Chemical")
