@@ -485,3 +485,132 @@ def test_drag_and_drop_accepts_many_pdfs_and_windows_shell_idlist_fallback(tmp_p
         assert ev_win_enter.isAccepted() is True
 
     win.close()
+
+
+def test_orange_accent_and_dark_theme_setting_roundtrip(tmp_path: Path):
+    from renamepaper.gui.styles import ACCENT_HEX, get_app_stylesheet, get_theme_palette
+
+    _ensure_qapp()
+    assert ACCENT_HEX == "#ff7f0e"
+
+    light_css = get_app_stylesheet("light")
+    dark_css = get_app_stylesheet("dark")
+    assert "#ff7f0e" in light_css
+    assert "#ff7f0e" in dark_css
+    assert "#2563eb" not in light_css
+    assert "#2563eb" not in dark_css
+    assert "#181a1f" in dark_css
+    assert "chevron-down-dark.svg" in dark_css
+
+    # SettingsDialog: Wechsel auf Dark Theme aktualisiert Live-Vorschau und speichert "dark"
+    settings = AppSettings(language="en", theme="light")
+    dlg = SettingsDialog(settings, {})
+    assert "#ffffff" in dlg.styleSheet()
+    dark_idx = dlg.theme_combo.findData("dark")
+    assert dark_idx >= 0
+    dlg.theme_combo.setCurrentIndex(dark_idx)
+    assert "#181a1f" in dlg.styleSheet()
+    assert "#ff7f0e" in dlg.styleSheet()
+    dlg._on_save()
+    saved_settings, _ = dlg.get_results()
+    assert saved_settings.theme == "dark"
+    dlg.close()
+
+    # MainWindow + EditPaperDialog laden & rendern im Dark Theme inkl. Tabellen-Farben
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    store.save_settings(saved_settings)
+    win = MainWindow(config_store=store)
+    assert win.settings.theme == "dark"
+    assert "#181a1f" in win.styleSheet()
+    assert "#ff7f0e" in win.drop_zone._idle_style
+
+    pdf = tmp_path / "sample.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    item = PaperItem(original_path=pdf)
+    item.status = RenameStatus.READY
+    item.target_filename = "2024-Doe-Nature-1-10-Test.pdf"
+    item.status_message = "Crossref (DOI)"
+    win.items.append(item)
+    win.table.insertRow(0)
+    win._populate_row(0, item)
+    dark_palette = get_theme_palette("dark")
+    expected_ready_bg = dark_palette["status_colors"][RenameStatus.READY][1]
+    assert win.table.item(0, 1).background().color().name() == expected_ready_bg
+
+    edit_dlg = EditPaperDialog(item, win.settings)
+    assert "#181a1f" in edit_dlg.styleSheet()
+    assert "#ff7f0e" in edit_dlg.styleSheet()
+    edit_dlg.close()
+    win.close()
+
+
+def test_supplemental_info_settings_and_live_pair_sync(tmp_path: Path):
+    _ensure_qapp()
+
+    # 1) SettingsDialog: SI-Suffix ist frei anpassbar mit Live-Vorschau (Standard: _SI)
+    dlg = SettingsDialog(AppSettings(language="en"), {})
+    assert dlg.si_suffix_combo.currentText() == "_SI"
+    assert dlg.preview_si_lbl.text().endswith("_SI.pdf")
+    dlg.si_suffix_combo.setCurrentText("-Supp")
+    assert dlg.preview_si_lbl.text().endswith("-Supp.pdf")
+    dlg._on_save()
+    saved_cfg, _ = dlg.get_results()
+    assert saved_cfg.si_suffix == "-Supp"
+    dlg.close()
+
+    # 2) MainWindow: Verknüpftes SI übernimmt automatisch Titel/Metadaten vom Hauptpaper
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    store.save_settings(AppSettings(language="en", si_suffix="_SI", local_llm_enabled=False))
+    win = MainWindow(config_store=store)
+
+    main_pdf = tmp_path / "paper.pdf"
+    si_pdf = tmp_path / "paper_supl.pdf"
+    main_pdf.write_bytes(b"%PDF-1.4")
+    si_pdf.write_bytes(b"%PDF-1.4")
+
+    main_item = PaperItem(original_path=main_pdf)
+    si_item = PaperItem(original_path=si_pdf)
+    win.items.extend([main_item, si_item])
+    win.table.insertRow(0)
+    win.table.insertRow(1)
+
+    si_meta = PaperMetadata(
+        year="2013",
+        first_author="Li",
+        journal="Lab Chip",
+        volume="13",
+        pages="4400",
+        title="Rule shortened title",
+        is_supplemental=True,
+        paired_main_path=str(main_pdf),
+        source="Crossref (DOI)",
+    )
+    win._on_analysis_finished(si_item.id, si_meta, "2013-Li-Lab Chip-13-4400-Rule shortened title_SI.pdf")
+
+    # Hauptpaper wird mit finalem AI-Titel fertig -> verknüpftes SI zieht sofort mit identischem Titel nach!
+    main_meta = PaperMetadata(
+        year="2013",
+        first_author="Li",
+        journal="Lab Chip",
+        journal_full="Lab on a Chip",
+        volume="13",
+        pages="4400",
+        title="Flow enhanced nonlinear separation of beads",
+        source="Crossref (DOI)",
+    )
+    win._on_analysis_finished(
+        main_item.id,
+        main_meta,
+        "2013-Li-Lab Chip-13-4400-Flow enhanced nonlinear separation of beads.pdf",
+    )
+    assert si_item.target_filename == "2013-Li-Lab Chip-13-4400-Flow enhanced nonlinear separation of beads_SI.pdf"
+    assert "SI" in si_item.status_message
+
+    # Manuelles Umschalten im Kontextmenü entfernt/ergänzt _SI-Suffix
+    win._toggle_supplemental(1)
+    assert si_item.metadata.is_supplemental is False
+    assert not si_item.target_filename.endswith("_SI.pdf")
+    win._link_si_to_loaded_item(1, main_item.id)
+    assert si_item.metadata.is_supplemental is True
+    assert si_item.target_filename == "2013-Li-Lab Chip-13-4400-Flow enhanced nonlinear separation of beads_SI.pdf"
+    win.close()

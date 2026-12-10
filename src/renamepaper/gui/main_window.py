@@ -25,6 +25,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QFileDialog,
     QFrame,
@@ -44,6 +45,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import ConfigStore
+from ..extractor import copy_main_metadata_to_si, extract_paper_metadata
 from ..file_lock import suggest_unique_target, try_rename_pdf
 from ..formatter import build_filename, format_pattern_summary, sanitize_filename
 from ..i18n import format_missing_warning, localize_source, make_flag_icon, norm_lang, status_label, tr
@@ -55,7 +57,13 @@ from ..title_shortener import summarize_title_detailed
 from .edit_dialog import EditPaperDialog
 from .scheduler import AnalysisScheduler
 from .settings_dialog import SettingsDialog
-from .styles import get_app_stylesheet, load_app_icon
+from .styles import (
+    apply_window_titlebar_theme,
+    get_app_stylesheet,
+    get_theme_palette,
+    load_app_icon,
+    normalize_theme,
+)
 
 
 COL_CHECK = 0
@@ -63,16 +71,6 @@ COL_STATUS = 1
 COL_ORIGINAL = 2
 COL_TARGET = 3
 COL_INFO = 4
-
-_STATUS_COLORS: dict[RenameStatus, tuple[str, str]] = {
-    RenameStatus.ANALYZING: ("#1d4ed8", "#eff6ff"),
-    RenameStatus.READY: ("#15803d", "#f0fdf4"),
-    RenameStatus.WARNING: ("#b45309", "#fffbeb"),
-    RenameStatus.LOCKED_PENDING: ("#c2410c", "#fff7ed"),
-    RenameStatus.RENAMED: ("#047857", "#ecfdf5"),
-    RenameStatus.UNCHANGED: ("#475569", "#f8fafc"),
-    RenameStatus.ERROR: ("#b91c1c", "#fef2f2"),
-}
 
 
 _SKIP_SCAN_DIRS: set[str] = {
@@ -309,33 +307,15 @@ class DropZoneWidget(QFrame):
     files_dropped = Signal(list)
     clicked = Signal()
 
-    _IDLE_STYLE = (
-        "DropZoneWidget {"
-        "  background-color: #fafbfc;"
-        "  border: 1.5px dashed #94a3b8;"
-        "  border-radius: 4px;"
-        "}"
-        "DropZoneWidget:hover {"
-        "  background-color: #f1f5f9;"
-        "  border-color: #2563eb;"
-        "}"
-    )
-    _ACTIVE_STYLE = (
-        "DropZoneWidget {"
-        "  background-color: #eff6ff;"
-        "  border: 1.5px dashed #2563eb;"
-        "  border-radius: 4px;"
-        "}"
-    )
-
-    def __init__(self, lang: str = "de", parent: QWidget | None = None) -> None:
+    def __init__(self, lang: str = "de", theme: str = "light", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._drag_accepted = False
+        self._idle_style = ""
+        self._active_style = ""
         self.setAcceptDrops(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumHeight(74)
         self.setMaximumHeight(86)
-        self.setStyleSheet(self._IDLE_STYLE)
 
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -343,19 +323,42 @@ class DropZoneWidget(QFrame):
 
         self.title_lbl = QLabel()
         self.title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.title_lbl.setStyleSheet(
-            "font-size: 14px; font-weight: 600; color: #1e293b; background: transparent; border: none;"
-        )
 
         self.sub_lbl = QLabel()
         self.sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.sub_lbl.setStyleSheet(
-            "font-size: 12px; color: #64748b; background: transparent; border: none;"
-        )
 
         layout.addWidget(self.title_lbl)
         layout.addWidget(self.sub_lbl)
+        self.set_theme(theme)
         self.set_language(lang)
+
+    def set_theme(self, theme: str) -> None:
+        p = get_theme_palette(theme)
+        self._idle_style = (
+            "DropZoneWidget {"
+            f"  background-color: {p['drop_bg']};"
+            f"  border: 1.5px dashed {p['border_strong']};"
+            "  border-radius: 4px;"
+            "}"
+            "DropZoneWidget:hover {"
+            f"  background-color: {p['drop_hover_bg']};"
+            f"  border-color: {p['accent']};"
+            "}"
+        )
+        self._active_style = (
+            "DropZoneWidget {"
+            f"  background-color: {p['drop_active_bg']};"
+            f"  border: 1.5px dashed {p['accent']};"
+            "  border-radius: 4px;"
+            "}"
+        )
+        self.setStyleSheet(self._active_style if self._drag_accepted else self._idle_style)
+        self.title_lbl.setStyleSheet(
+            f"font-size: 14px; font-weight: 600; color: {p['text_body']}; background: transparent; border: none;"
+        )
+        self.sub_lbl.setStyleSheet(
+            f"font-size: 12px; color: {p['text_muted']}; background: transparent; border: none;"
+        )
 
     def set_language(self, lang: str) -> None:
         self.title_lbl.setText(tr(lang, "drop_title"))
@@ -365,7 +368,7 @@ class DropZoneWidget(QFrame):
         paths = _extract_dropped_paths(event.mimeData())
         self._drag_accepted = _has_any_pdf(paths)
         if self._drag_accepted:
-            self.setStyleSheet(self._ACTIVE_STYLE)
+            self.setStyleSheet(self._active_style)
             event.acceptProposedAction()
             return
         event.ignore()
@@ -378,12 +381,12 @@ class DropZoneWidget(QFrame):
 
     def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
         self._drag_accepted = False
-        self.setStyleSheet(self._IDLE_STYLE)
+        self.setStyleSheet(self._idle_style)
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event: QDropEvent) -> None:
         self._drag_accepted = False
-        self.setStyleSheet(self._IDLE_STYLE)
+        self.setStyleSheet(self._idle_style)
         paths = _extract_dropped_paths(event.mimeData())
         if _has_any_pdf(paths):
             self.files_dropped.emit(paths)
@@ -409,6 +412,7 @@ class MainWindow(QMainWindow):
         self.config_store = config_store or ConfigStore()
         self.settings: AppSettings = self.config_store.load_settings()
         self.settings.language = norm_lang(self.settings.language)
+        self.settings.theme = normalize_theme(self.settings.theme)
         self.custom_journals: dict[str, str] = self.config_store.load_custom_journals()
 
         self.items: list[PaperItem] = []
@@ -456,7 +460,25 @@ class MainWindow(QMainWindow):
         return tr(self.lang, key, **kwargs)
 
     def _apply_global_style(self) -> None:
-        self.setStyleSheet(get_app_stylesheet())
+        theme = normalize_theme(self.settings.theme)
+        self.settings.theme = theme
+        css = get_app_stylesheet(theme)
+        self.setStyleSheet(css)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(css)
+        apply_window_titlebar_theme(self, theme)
+        if hasattr(self, "drop_zone"):
+            self.drop_zone.set_theme(theme)
+        if hasattr(self, "llm_badge_btn"):
+            self._update_llm_badge()
+        if hasattr(self, "table") and self.items:
+            for row, item in enumerate(self.items):
+                self._populate_row(row, item)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_window_titlebar_theme(self, self.settings.theme)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -472,9 +494,9 @@ class MainWindow(QMainWindow):
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
         app_lbl = QLabel("ReNamePaper")
-        app_lbl.setStyleSheet("font-size: 17px; font-weight: 700; color: #0f172a;")
+        app_lbl.setObjectName("appTitle")
         self.fmt_lbl = QLabel()
-        self.fmt_lbl.setStyleSheet("font-size: 11px; color: #64748b;")
+        self.fmt_lbl.setObjectName("mutedSmall")
         title_col.addWidget(app_lbl)
         title_col.addWidget(self.fmt_lbl)
         top_bar.addLayout(title_col, 1)
@@ -510,7 +532,7 @@ class MainWindow(QMainWindow):
         root.addLayout(top_bar)
 
         # --- Drag & Drop Zone ---
-        self.drop_zone = DropZoneWidget(lang=self.lang)
+        self.drop_zone = DropZoneWidget(lang=self.lang, theme=self.settings.theme)
         self.drop_zone.files_dropped.connect(self.handle_dropped_paths)
         self.drop_zone.clicked.connect(self._open_file_dialog)
         root.addWidget(self.drop_zone)
@@ -518,9 +540,6 @@ class MainWindow(QMainWindow):
         # --- Adaptiver Analyse-Fortschritt & Steuerung (nur bei aktiver Analyse sichtbar) ---
         self.sched_bar = QFrame()
         self.sched_bar.setObjectName("schedBar")
-        self.sched_bar.setStyleSheet(
-            "QFrame#schedBar { background-color: #f8fafc; border: 1px solid #d5dbe3; border-radius: 4px; }"
-        )
         sb_root = QVBoxLayout(self.sched_bar)
         sb_root.setContentsMargins(10, 7, 10, 8)
         sb_root.setSpacing(6)
@@ -528,7 +547,7 @@ class MainWindow(QMainWindow):
         sb_top = QHBoxLayout()
         sb_top.setSpacing(8)
         self.sched_status_lbl = QLabel()
-        self.sched_status_lbl.setStyleSheet("color: #334155; font-size: 12px; font-weight: 500;")
+        self.sched_status_lbl.setObjectName("schedStatus")
         self.sched_pause_btn = QPushButton()
         self.sched_pause_btn.setFixedHeight(24)
         self.sched_pause_btn.clicked.connect(self._on_pause_resume_clicked)
@@ -550,16 +569,12 @@ class MainWindow(QMainWindow):
 
         # --- Kontextuelles Banner für gesperrte PDFs ---
         self.lock_banner = QFrame()
-        self.lock_banner.setStyleSheet(
-            "QFrame { background-color: #fff7ed; border: 1px solid #fdba74; border-radius: 4px; }"
-        )
+        self.lock_banner.setObjectName("lockBanner")
         lb_layout = QHBoxLayout(self.lock_banner)
         lb_layout.setContentsMargins(12, 7, 10, 7)
         self.lock_banner_lbl = QLabel()
         self.lock_banner_lbl.setWordWrap(True)
-        self.lock_banner_lbl.setStyleSheet(
-            "color: #9a3412; font-size: 12px; font-weight: 500; border: none; background: transparent;"
-        )
+        self.lock_banner_lbl.setObjectName("lockBannerLbl")
         self.retry_now_btn = QPushButton()
         self.retry_now_btn.setFixedHeight(26)
         self.retry_now_btn.clicked.connect(self._process_pending_locks)
@@ -571,9 +586,9 @@ class MainWindow(QMainWindow):
         # --- Hinweiszeile über der Tabelle ---
         table_hdr = QHBoxLayout()
         self.lbl_list = QLabel()
-        self.lbl_list.setStyleSheet("font-weight: 600; color: #334155;")
+        self.lbl_list.setObjectName("sectionHeading")
         self.lbl_tip = QLabel()
-        self.lbl_tip.setStyleSheet("font-size: 11px; color: #64748b;")
+        self.lbl_tip.setObjectName("mutedSmall")
         table_hdr.addWidget(self.lbl_list)
         table_hdr.addStretch(1)
         table_hdr.addWidget(self.lbl_tip)
@@ -609,11 +624,11 @@ class MainWindow(QMainWindow):
         bottom_bar.setSpacing(8)
 
         self.version_lbl = QLabel(f"v{__version__}")
-        self.version_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: 600;")
+        self.version_lbl.setObjectName("versionLabel")
         bottom_bar.addWidget(self.version_lbl)
 
         self.summary_lbl = QLabel()
-        self.summary_lbl.setStyleSheet("color: #475569; font-size: 12px;")
+        self.summary_lbl.setObjectName("subText")
         bottom_bar.addWidget(self.summary_lbl)
         bottom_bar.addStretch(1)
 
@@ -860,12 +875,66 @@ class MainWindow(QMainWindow):
                     self.custom_journals = updated_map
         item.metadata = metadata
         item.target_filename = target_filename or item.current_path.name
+        # Falls SI mit einem bereits geladenen & fertigen Hauptpaper verknüpft ist, exakt dessen Titel/Metadaten übernehmen
+        if item.metadata.is_supplemental and item.metadata.paired_main_path and not item.metadata.custom_filename:
+            for other in self.items:
+                if other.id == item.id or other.metadata.is_supplemental:
+                    continue
+                if other.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.UNCHANGED, RenameStatus.RENAMED) and (
+                    self._same_path(item.metadata.paired_main_path, other.original_path)
+                    or self._same_path(item.metadata.paired_main_path, other.current_path)
+                ):
+                    item.metadata = copy_main_metadata_to_si(
+                        other.metadata,
+                        main_path=other.original_path,
+                        si_page_count=item.metadata.page_count,
+                    )
+                    item.target_filename = (
+                        build_filename(item.metadata, self.settings, parent_dir=item.current_path.parent)
+                        or item.current_path.name
+                    )
+                    break
         self._recompute_item_status(item)
         if low_ram_fallback:
             tag = self._t("low_ram_fallback_tag")
             item.status_message = f"{item.status_message} · {tag}" if item.status_message else tag
         self._populate_row(row, item)
+        if not item.metadata.is_supplemental:
+            self._sync_paired_si_items(item)
         self._update_summary_and_buttons()
+
+    @staticmethod
+    def _same_path(a: Path | str, b: Path | str) -> bool:
+        if not a or not b:
+            return False
+        try:
+            return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
+        except OSError:
+            return os.path.normcase(str(a)) == os.path.normcase(str(b))
+
+    def _sync_paired_si_items(self, main_item: PaperItem) -> None:
+        """Hält bereits geladene, mit diesem Hauptpaper verknüpfte SI-Dateien automatisch synchron."""
+        for row, si_item in enumerate(self.items):
+            if si_item.id == main_item.id or not si_item.metadata.is_supplemental:
+                continue
+            if si_item.status in (RenameStatus.RENAMED, RenameStatus.LOCKED_PENDING, RenameStatus.ANALYZING):
+                continue
+            if si_item.metadata.custom_filename or not si_item.metadata.paired_main_path:
+                continue
+            if self._same_path(si_item.metadata.paired_main_path, main_item.original_path) or self._same_path(
+                si_item.metadata.paired_main_path, main_item.current_path
+            ):
+                si_item.metadata = copy_main_metadata_to_si(
+                    main_item.metadata,
+                    main_path=main_item.original_path,
+                    si_page_count=si_item.metadata.page_count,
+                )
+                si_item.target_filename = (
+                    build_filename(si_item.metadata, self.settings, parent_dir=si_item.current_path.parent)
+                    or si_item.current_path.name
+                )
+                self._recompute_item_status(si_item)
+                self._populate_row(row, si_item)
 
     def _on_analysis_failed(self, item_id: str, error_msg: str) -> None:
         row, item = self._find_item(item_id)
@@ -951,7 +1020,11 @@ class MainWindow(QMainWindow):
         elif item.metadata.has_unresolved_warnings:
             item.status = RenameStatus.WARNING
             warn_parts: list[str] = []
-            if item.metadata.doc_type == DocumentType.BOOK:
+            if item.metadata.is_supplemental:
+                warn_parts.append(self._t("si_badge"))
+                if not item.metadata.paired_main_path:
+                    warn_parts.append(self._t("si_unpaired_warn"))
+            elif item.metadata.doc_type == DocumentType.BOOK:
                 warn_parts.append(self._t("book_badge"))
             if item.metadata.no_text_layer:
                 warn_parts.append(self._t("no_text_layer_warn"))
@@ -962,7 +1035,9 @@ class MainWindow(QMainWindow):
         else:
             item.status = RenameStatus.READY
             parts = []
-            if item.metadata.doc_type == DocumentType.BOOK:
+            if item.metadata.is_supplemental:
+                parts.append(self._t("si_badge"))
+            elif item.metadata.doc_type == DocumentType.BOOK:
                 parts.append(self._t("book_badge"))
             if item.metadata.source:
                 parts.append(localize_source(self.lang, item.metadata.source))
@@ -1003,7 +1078,8 @@ class MainWindow(QMainWindow):
             )
             self.table.setItem(row, COL_CHECK, chk_item)
 
-            fg_hex, bg_hex = _STATUS_COLORS[item.status]
+            palette = get_theme_palette(self.settings.theme)
+            fg_hex, bg_hex = palette["status_colors"][item.status]
             status_item = QTableWidgetItem(status_label(self.lang, item.status))
             status_item.setForeground(QBrush(QColor(fg_hex)))
             status_item.setBackground(QBrush(QColor(bg_hex)))
@@ -1015,7 +1091,7 @@ class MainWindow(QMainWindow):
 
             orig_item = QTableWidgetItem(item.current_path.name)
             orig_item.setToolTip(str(item.current_path))
-            orig_item.setForeground(QBrush(QColor("#475569")))
+            orig_item.setForeground(QBrush(QColor(palette["text_sub"])))
             self.table.setItem(row, COL_ORIGINAL, orig_item)
 
             target_display = item.target_filename or "…"
@@ -1033,14 +1109,9 @@ class MainWindow(QMainWindow):
 
             info_item = QTableWidgetItem(item.status_message)
             info_item.setToolTip(item.status_message)
-            if item.status == RenameStatus.WARNING:
-                info_item.setForeground(QBrush(QColor("#b45309")))
-            elif item.status == RenameStatus.LOCKED_PENDING:
-                info_item.setForeground(QBrush(QColor("#c2410c")))
-            elif item.status == RenameStatus.ERROR:
-                info_item.setForeground(QBrush(QColor("#b91c1c")))
-            else:
-                info_item.setForeground(QBrush(QColor("#64748b")))
+            info_colors = palette["info_colors"]
+            info_fg = info_colors.get(item.status, info_colors["default"])
+            info_item.setForeground(QBrush(QColor(info_fg)))
             self.table.setItem(row, COL_INFO, info_item)
 
             self.table.setRowHeight(row, 34)
@@ -1092,6 +1163,8 @@ class MainWindow(QMainWindow):
             if item.status == RenameStatus.LOCKED_PENDING:
                 self._save_pending_renames()
             self._populate_row(row, item)
+            if not item.metadata.is_supplemental:
+                self._sync_paired_si_items(item)
             if remember_journal:
                 self._reformat_pending_items(
                     resummarize_titles=False,
@@ -1147,6 +1220,38 @@ class MainWindow(QMainWindow):
             switch_type_action.triggered.connect(lambda: self._toggle_doc_type(row))
             menu.addAction(switch_type_action)
 
+            si_lbl = self._t("ctx_unmark_si") if item.metadata.is_supplemental else self._t("ctx_mark_si")
+            si_toggle_action = QAction(si_lbl, self)
+            si_toggle_action.triggered.connect(lambda: self._toggle_supplemental(row))
+            menu.addAction(si_toggle_action)
+
+            other_papers = [
+                other
+                for other in self.items
+                if other.id != item.id
+                and not other.metadata.is_supplemental
+                and other.status != RenameStatus.ANALYZING
+            ]
+            if other_papers:
+                link_menu = menu.addMenu(self._t("ctx_link_main"))
+                for cand in other_papers[:12]:
+                    label = cand.target_filename or cand.current_path.name
+                    if len(label) > 64:
+                        label = label[:61] + "…"
+                    act = QAction(label, link_menu)
+                    act.triggered.connect(
+                        lambda _checked=False, r=row, cid=cand.id: self._link_si_to_loaded_item(r, cid)
+                    )
+                    link_menu.addAction(act)
+                link_menu.addSeparator()
+                pick_act = QAction(self._t("ctx_link_main_pick"), link_menu)
+                pick_act.triggered.connect(lambda: self._link_si_to_file_dialog(row))
+                link_menu.addAction(pick_act)
+            else:
+                link_action = QAction(self._t("ctx_link_main"), self)
+                link_action.triggered.connect(lambda: self._link_si_to_file_dialog(row))
+                menu.addAction(link_action)
+
             reanalyze_action = QAction(self._t("ctx_reanalyze"), self)
             reanalyze_action.triggered.connect(lambda: self._start_analysis(item))
             menu.addAction(reanalyze_action)
@@ -1189,6 +1294,87 @@ class MainWindow(QMainWindow):
         )
         self._recompute_item_status(item)
         self._populate_row(row, item)
+        self._update_summary_and_buttons()
+
+    def _toggle_supplemental(self, row: int) -> None:
+        item = self.items[row]
+        item.metadata.is_supplemental = not item.metadata.is_supplemental
+        if not item.metadata.is_supplemental:
+            item.metadata.paired_main_path = ""
+        item.metadata.custom_filename = ""
+        item.target_filename = (
+            build_filename(item.metadata, self.settings, parent_dir=item.current_path.parent)
+            or item.current_path.name
+        )
+        self._recompute_item_status(item)
+        self._populate_row(row, item)
+        self._update_summary_and_buttons()
+
+    def _link_si_to_loaded_item(self, row: int, main_item_id: str) -> None:
+        if row < 0 or row >= len(self.items):
+            return
+        _, main_item = self._find_item(main_item_id)
+        if main_item is None:
+            return
+        si_item = self.items[row]
+        si_item.metadata = copy_main_metadata_to_si(
+            main_item.metadata,
+            main_path=main_item.original_path,
+            si_page_count=si_item.metadata.page_count,
+        )
+        si_item.target_filename = (
+            build_filename(si_item.metadata, self.settings, parent_dir=si_item.current_path.parent)
+            or si_item.current_path.name
+        )
+        self._recompute_item_status(si_item)
+        self._populate_row(row, si_item)
+        self._update_summary_and_buttons()
+
+    def _link_si_to_file_dialog(self, row: int) -> None:
+        if row < 0 or row >= len(self.items):
+            return
+        si_item = self.items[row]
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            self._t("link_main_dialog_title"),
+            str(si_item.current_path.parent),
+            self._t("pdf_filter"),
+        )
+        if not chosen:
+            return
+        main_path = Path(chosen)
+        if self._same_path(main_path, si_item.current_path) or self._same_path(main_path, si_item.original_path):
+            QMessageBox.warning(self, self._t("link_main_dialog_title"), self._t("link_main_self_warn"))
+            return
+        # Prüfen, ob das ausgewählte Hauptpaper bereits in der Tabelle liegt
+        for other in self.items:
+            if other.id != si_item.id and (
+                self._same_path(main_path, other.current_path) or self._same_path(main_path, other.original_path)
+            ):
+                self._link_si_to_loaded_item(row, other.id)
+                return
+        # Andernfalls Metadaten des gewählten Hauptpapers nur lesend extrahieren
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            main_meta = extract_paper_metadata(
+                main_path,
+                settings=self.settings,
+                custom_journals=self.custom_journals,
+                config_store=self.config_store,
+            )
+        finally:
+            QApplication.restoreOverrideCursor()
+        si_item.metadata = copy_main_metadata_to_si(
+            main_meta,
+            main_path=main_path,
+            si_page_count=si_item.metadata.page_count,
+        )
+        si_item.target_filename = (
+            build_filename(si_item.metadata, self.settings, parent_dir=si_item.current_path.parent)
+            or si_item.current_path.name
+        )
+        self._recompute_item_status(si_item)
+        self._populate_row(row, si_item)
         self._update_summary_and_buttons()
 
     def _cancel_locked_wait(self, row: int) -> None:
@@ -1553,6 +1739,7 @@ class MainWindow(QMainWindow):
         self.show()
 
     def _open_settings(self) -> None:
+        old_theme = normalize_theme(self.settings.theme)
         old_title_cfg = (
             self.settings.max_title_length,
             self.settings.always_summarize_from_abstract,
@@ -1563,13 +1750,17 @@ class MainWindow(QMainWindow):
         dlg = SettingsDialog(self.settings, self.custom_journals, parent=self)
         if dlg.exec() == SettingsDialog.DialogCode.Accepted:
             self.settings, self.custom_journals = dlg.get_results()
+            self.settings.theme = normalize_theme(self.settings.theme)
             self.config_store.save_settings(self.settings)
             self.config_store.save_custom_journals(self.custom_journals)
             self.online_cb.blockSignals(True)
             self.online_cb.setChecked(self.settings.online_doi_lookup)
             self.online_cb.blockSignals(False)
             self.fmt_lbl.setText(format_pattern_summary(self.settings, self.lang))
-            self._update_llm_badge()
+            if self.settings.theme != old_theme:
+                self._apply_global_style()
+            else:
+                self._update_llm_badge()
             new_title_cfg = (
                 self.settings.max_title_length,
                 self.settings.always_summarize_from_abstract,
@@ -1601,13 +1792,14 @@ class MainWindow(QMainWindow):
             self._update_summary_and_buttons()
 
     def _update_llm_badge(self) -> None:
+        p = get_theme_palette(self.settings.theme)
         if not self.settings.local_llm_enabled:
             self.llm_badge_btn.setText(self._t("llm_off"))
             self.llm_badge_btn.setToolTip(self._t("llm_off_tip"))
             self.llm_badge_btn.setStyleSheet(
-                "QPushButton { background: transparent; color: #64748b; border: 1px solid #d5dbe3; "
+                f"QPushButton {{ background: transparent; color: {p['llm_off_fg']}; border: 1px solid {p['border']}; "
                 "border-radius: 4px; padding: 4px 8px; font-size: 12px; }"
-                "QPushButton:hover { background: #f1f5f9; }"
+                f"QPushButton:hover {{ background: {p['bg_hover']}; }}"
             )
         elif is_llama_cpp_available() and is_model_ready(self.settings.local_llm_model_path):
             abs_hint = " + Abstract" if self.settings.local_llm_use_abstract else ""
@@ -1621,17 +1813,17 @@ class MainWindow(QMainWindow):
                 )
             )
             self.llm_badge_btn.setStyleSheet(
-                "QPushButton { background: transparent; color: #15803d; border: 1px solid #d5dbe3; "
+                f"QPushButton {{ background: transparent; color: {p['llm_ready_fg']}; border: 1px solid {p['border']}; "
                 "border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: 500; }"
-                "QPushButton:hover { background: #f1f5f9; }"
+                f"QPushButton:hover {{ background: {p['bg_hover']}; }}"
             )
         else:
             self.llm_badge_btn.setText(self._t("llm_missing"))
             self.llm_badge_btn.setToolTip(self._t("llm_missing_tip", display=MODEL_DISPLAY_NAME))
             self.llm_badge_btn.setStyleSheet(
-                "QPushButton { background: transparent; color: #b45309; border: 1px solid #d5dbe3; "
+                f"QPushButton {{ background: transparent; color: {p['llm_missing_fg']}; border: 1px solid {p['border']}; "
                 "border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: 500; }"
-                "QPushButton:hover { background: #f1f5f9; }"
+                f"QPushButton:hover {{ background: {p['bg_hover']}; }}"
             )
 
     def _reformat_pending_items(

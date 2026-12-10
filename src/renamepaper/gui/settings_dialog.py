@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..formatter import build_filename
+from ..formatter import build_filename, format_si_suffix
 from ..i18n import norm_lang, tr
 from ..local_llm import (
     MODEL_DISPLAY_NAME,
@@ -44,7 +44,12 @@ from ..local_llm import (
     resolve_model_path,
 )
 from ..models import AppSettings, DocumentType, PaperMetadata
-from .styles import get_app_stylesheet
+from .styles import (
+    apply_window_titlebar_theme,
+    get_app_stylesheet,
+    get_theme_palette,
+    normalize_theme,
+)
 
 _SAMPLE_PAPER = PaperMetadata(
     doc_type=DocumentType.PAPER,
@@ -53,6 +58,16 @@ _SAMPLE_PAPER = PaperMetadata(
     journal="J. Appl. Phys.",
     volume="129",
     pages="16525-16528",
+    title="Stray fields above in-plane domains",
+)
+_SAMPLE_SI = PaperMetadata(
+    doc_type=DocumentType.PAPER,
+    year="2021",
+    first_author="Ahrend",
+    journal="J. Appl. Phys.",
+    volume="129",
+    pages="16525-16528",
+    is_supplemental=True,
     title="Stray fields above in-plane domains",
 )
 _SAMPLE_BOOK = PaperMetadata(
@@ -142,17 +157,36 @@ class SettingsDialog(QDialog):
         self._download_thread: _ModelDownloadThread | None = None
 
         self.setWindowTitle(self._t("settings_title"))
-        self.setMinimumSize(660, 595)
+        self.setMinimumSize(660, 625)
         self.setModal(True)
-        self.setStyleSheet(get_app_stylesheet())
+        self._active_theme = normalize_theme(settings.theme)
 
         self._build_ui()
         self._load_values()
+        self._apply_dialog_theme(self._active_theme)
         self._connect_format_preview_signals()
         self._update_format_preview()
 
     def _t(self, key: str, **kwargs) -> str:
         return tr(self.lang, key, **kwargs)
+
+    def _apply_dialog_theme(self, theme: str) -> None:
+        self._active_theme = normalize_theme(theme)
+        self.setStyleSheet(get_app_stylesheet(self._active_theme))
+        apply_window_titlebar_theme(self, self._active_theme)
+        p = get_theme_palette(self._active_theme)
+        if hasattr(self, "model_sources_lbl"):
+            self.model_sources_lbl.setText(self._t("set_llm_sources", link_color=p["accent_text"]))
+        if hasattr(self, "model_status_lbl"):
+            self._refresh_model_status()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_window_titlebar_theme(self, self._active_theme)
+
+    def _on_theme_preview_changed(self) -> None:
+        selected = normalize_theme(self.theme_combo.currentData())
+        self._apply_dialog_theme(selected)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -164,7 +198,19 @@ class SettingsDialog(QDialog):
         # --- Tab 1: Allgemein & Lokales KI-Modell ---
         general_tab = QWidget()
         g_layout = QVBoxLayout(general_tab)
-        g_layout.setSpacing(12)
+        g_layout.setSpacing(10)
+
+        appearance_group = QGroupBox(self._t("grp_appearance"))
+        app_form = QFormLayout(appearance_group)
+        app_form.setSpacing(8)
+        app_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItem(self._t("theme_light"), "light")
+        self.theme_combo.addItem(self._t("theme_dark"), "dark")
+        self.theme_combo.addItem(self._t("theme_system"), "system")
+        self.theme_combo.setMaximumWidth(240)
+        app_form.addRow(self._t("set_theme"), self.theme_combo)
+        g_layout.addWidget(appearance_group)
 
         extraction_group = QGroupBox(self._t("grp_extraction"))
         ex_layout = QVBoxLayout(extraction_group)
@@ -172,7 +218,8 @@ class SettingsDialog(QDialog):
         self.online_cb = QCheckBox(self._t("set_online_cb"))
         online_hint = QLabel(self._t("set_online_hint"))
         online_hint.setWordWrap(True)
-        online_hint.setStyleSheet("color: #64748b; font-size: 11px; margin-left: 22px;")
+        online_hint.setObjectName("mutedSmall")
+        online_hint.setContentsMargins(22, 0, 0, 0)
         self.confirm_warn_cb = QCheckBox(self._t("set_confirm_warn"))
         ex_layout.addWidget(self.online_cb)
         ex_layout.addWidget(online_hint)
@@ -193,13 +240,15 @@ class SettingsDialog(QDialog):
 
         self.model_status_lbl = QLabel()
         self.model_status_lbl.setWordWrap(True)
-        self.model_status_lbl.setStyleSheet("font-size: 12px; padding: 4px 0 0 0;")
+        self.model_status_lbl.setContentsMargins(0, 4, 0, 0)
         llm_layout.addWidget(self.model_status_lbl)
 
-        self.model_sources_lbl = QLabel(self._t("set_llm_sources"))
+        link_color = get_theme_palette(self._active_theme)["accent_text"]
+        self.model_sources_lbl = QLabel(self._t("set_llm_sources", link_color=link_color))
         self.model_sources_lbl.setWordWrap(True)
         self.model_sources_lbl.setOpenExternalLinks(True)
-        self.model_sources_lbl.setStyleSheet("color: #64748b; font-size: 11px; padding: 0 0 4px 0;")
+        self.model_sources_lbl.setObjectName("mutedSmall")
+        self.model_sources_lbl.setContentsMargins(0, 0, 0, 4)
         llm_layout.addWidget(self.model_sources_lbl)
 
         self.download_progress = QProgressBar()
@@ -208,7 +257,7 @@ class SettingsDialog(QDialog):
         llm_layout.addWidget(self.download_progress)
 
         self.download_status_lbl = QLabel()
-        self.download_status_lbl.setStyleSheet("color: #475569; font-size: 11px;")
+        self.download_status_lbl.setObjectName("subSmall")
         self.download_status_lbl.hide()
         llm_layout.addWidget(self.download_status_lbl)
 
@@ -312,7 +361,7 @@ class SettingsDialog(QDialog):
         edition_tip = self._t("set_edition_auto_tip")
 
         ed_de_lbl = QLabel(self._t("set_edition_de"))
-        ed_de_lbl.setStyleSheet("color: #475569; font-weight: 600;")
+        ed_de_lbl.setObjectName("subBold")
         self.edition_format_combo = QComboBox()
         self.edition_format_combo.addItem(self._t("ed_auf"), "Auf.")
         self.edition_format_combo.addItem(self._t("ed_aufl"), "Aufl.")
@@ -323,7 +372,7 @@ class SettingsDialog(QDialog):
         self.edition_format_combo.setToolTip(edition_tip)
 
         ed_en_lbl = QLabel(self._t("set_edition_en"))
-        ed_en_lbl.setStyleSheet("color: #475569; font-weight: 600;")
+        ed_en_lbl.setObjectName("subBold")
         self.edition_format_en_combo = QComboBox()
         self.edition_format_en_combo.addItem(self._t("ed_ed"), "Ed.")
         self.edition_format_en_combo.addItem(self._t("ed_auf"), "Auf.")
@@ -334,7 +383,7 @@ class SettingsDialog(QDialog):
         self.edition_format_en_combo.setToolTip(edition_tip)
 
         ed_auto_lbl = QLabel(self._t("set_edition_auto_hint"))
-        ed_auto_lbl.setStyleSheet("color: #64748b; font-size: 11px;")
+        ed_auto_lbl.setObjectName("mutedSmall")
         ed_auto_lbl.setToolTip(edition_tip)
 
         edition_row.addWidget(ed_de_lbl)
@@ -346,6 +395,14 @@ class SettingsDialog(QDialog):
         edition_row.addWidget(ed_auto_lbl)
         edition_row.addStretch(1)
         d_form.addRow(self._t("set_edition_format"), edition_row_widget)
+
+        self.si_suffix_combo = QComboBox()
+        self.si_suffix_combo.setEditable(True)
+        for preset in ("_SI", "-SI", "_Supp", "-Supp", "_ESI", "_supl"):
+            self.si_suffix_combo.addItem(preset, preset)
+        self.si_suffix_combo.setMaximumWidth(160)
+        self.si_suffix_combo.setToolTip(self._t("set_si_suffix_tip"))
+        d_form.addRow(self._t("set_si_suffix"), self.si_suffix_combo)
 
         self.underscores_cb = QCheckBox(self._t("set_underscores"))
         d_form.addRow("", self.underscores_cb)
@@ -360,35 +417,40 @@ class SettingsDialog(QDialog):
 
         preview_box = QFrame()
         preview_box.setObjectName("previewBox")
-        preview_box.setStyleSheet(
-            "QFrame#previewBox { background-color: #f8fafc; border: 1px solid #d5dbe3; border-radius: 4px; }"
-        )
         pb_form = QFormLayout(preview_box)
         pb_form.setContentsMargins(10, 8, 10, 8)
         pb_form.setSpacing(4)
 
         self.preview_paper_lbl = QLabel()
         self.preview_paper_lbl.setWordWrap(True)
-        self.preview_paper_lbl.setStyleSheet("font-weight: 600; color: #0f172a; font-size: 12px;")
+        self.preview_paper_lbl.setObjectName("previewPaper")
         self.preview_paper_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+        self.preview_si_lbl = QLabel()
+        self.preview_si_lbl.setWordWrap(True)
+        self.preview_si_lbl.setObjectName("previewBook")
+        self.preview_si_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         self.preview_book_lbl = QLabel()
         self.preview_book_lbl.setWordWrap(True)
-        self.preview_book_lbl.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
+        self.preview_book_lbl.setObjectName("previewBook")
         self.preview_book_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         self.preview_book_en_lbl = QLabel()
         self.preview_book_en_lbl.setWordWrap(True)
-        self.preview_book_en_lbl.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
+        self.preview_book_en_lbl.setObjectName("previewBook")
         self.preview_book_en_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         p_lbl = QLabel(self._t("prev_paper"))
-        p_lbl.setStyleSheet("color: #64748b; font-size: 12px;")
+        p_lbl.setObjectName("mutedText")
+        si_lbl = QLabel(self._t("prev_si"))
+        si_lbl.setObjectName("mutedText")
         b_lbl = QLabel(self._t("prev_book"))
-        b_lbl.setStyleSheet("color: #64748b; font-size: 12px;")
+        b_lbl.setObjectName("mutedText")
         b_en_lbl = QLabel(self._t("prev_book_en"))
-        b_en_lbl.setStyleSheet("color: #64748b; font-size: 12px;")
+        b_en_lbl.setObjectName("mutedText")
         pb_form.addRow(p_lbl, self.preview_paper_lbl)
+        pb_form.addRow(si_lbl, self.preview_si_lbl)
         pb_form.addRow(b_lbl, self.preview_book_lbl)
         pb_form.addRow(b_en_lbl, self.preview_book_en_lbl)
         p_layout.addWidget(preview_box)
@@ -411,7 +473,7 @@ class SettingsDialog(QDialog):
 
         j_hint = QLabel(self._t("set_journals_hint"))
         j_hint.setWordWrap(True)
-        j_hint.setStyleSheet("color: #475569; font-size: 12px;")
+        j_hint.setObjectName("subText")
         j_layout.addWidget(j_hint)
 
         filter_row = QHBoxLayout()
@@ -419,7 +481,7 @@ class SettingsDialog(QDialog):
         self.journal_filter_edit.setPlaceholderText(self._t("set_journals_filter_ph"))
         self.journal_filter_edit.setClearButtonEnabled(True)
         self.journal_count_lbl = QLabel()
-        self.journal_count_lbl.setStyleSheet("color: #64748b; font-size: 12px;")
+        self.journal_count_lbl.setObjectName("mutedText")
         filter_row.addWidget(self.journal_filter_edit, 1)
         filter_row.addWidget(self.journal_count_lbl)
         j_layout.addLayout(filter_row)
@@ -460,6 +522,7 @@ class SettingsDialog(QDialog):
         btn_row.addWidget(self.save_btn)
         root.addLayout(btn_row)
 
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_preview_changed)
         self.llm_enabled_cb.toggled.connect(self._sync_llm_controls)
         self.download_btn.clicked.connect(self._on_download_model)
         self.cancel_dl_btn.clicked.connect(self._on_cancel_download)
@@ -475,6 +538,9 @@ class SettingsDialog(QDialog):
 
     def _load_values(self) -> None:
         s = self.settings
+        self.theme_combo.blockSignals(True)
+        self._set_combo_by_data(self.theme_combo, normalize_theme(s.theme))
+        self.theme_combo.blockSignals(False)
         self.online_cb.setChecked(s.online_doi_lookup)
         self.confirm_warn_cb.setChecked(s.confirm_on_warnings)
         self.llm_enabled_cb.setChecked(s.local_llm_enabled)
@@ -488,6 +554,7 @@ class SettingsDialog(QDialog):
         self._set_combo_by_data(self.pages_format_combo, s.pages_format)
         self._set_combo_by_data(self.edition_format_combo, s.edition_format)
         self._set_combo_by_data(self.edition_format_en_combo, s.edition_format_en)
+        self.si_suffix_combo.setCurrentText(format_si_suffix(s.si_suffix))
         self.max_title_spin.setValue(s.max_title_length)
         self.always_abstract_cb.setChecked(s.always_summarize_from_abstract)
         self.underscores_cb.setChecked(s.use_underscores)
@@ -517,6 +584,7 @@ class SettingsDialog(QDialog):
             self.edition_format_en_combo,
         ):
             combo.currentIndexChanged.connect(self._update_format_preview)
+        self.si_suffix_combo.currentTextChanged.connect(self._update_format_preview)
         self.max_title_spin.valueChanged.connect(self._update_format_preview)
         for cb in (
             self.inc_year_cb,
@@ -544,11 +612,13 @@ class SettingsDialog(QDialog):
 
     def _build_draft_settings(self) -> AppSettings:
         draft = deepcopy(self.settings)
+        draft.theme = normalize_theme(self.theme_combo.currentData())
         draft.field_order = self.field_order_combo.currentData() or "year_first"
         draft.field_separator = self.separator_combo.currentData() or "-"
         draft.pages_format = self.pages_format_combo.currentData() or "full"
         draft.edition_format = self.edition_format_combo.currentData() or "Auf."
         draft.edition_format_en = self.edition_format_en_combo.currentData() or "Ed."
+        draft.si_suffix = format_si_suffix(self.si_suffix_combo.currentText())
         draft.max_title_length = int(self.max_title_spin.value())
         draft.always_summarize_from_abstract = self.always_abstract_cb.isChecked()
         draft.use_underscores = self.underscores_cb.isChecked()
@@ -564,9 +634,11 @@ class SettingsDialog(QDialog):
     def _update_format_preview(self) -> None:
         draft = self._build_draft_settings()
         paper_prev = build_filename(_SAMPLE_PAPER, draft) or "—"
+        si_prev = build_filename(_SAMPLE_SI, draft) or "—"
         book_de_prev = build_filename(_SAMPLE_BOOK, draft) or "—"
         book_en_prev = build_filename(_SAMPLE_BOOK_EN, draft) or "—"
         self.preview_paper_lbl.setText(paper_prev)
+        self.preview_si_lbl.setText(si_prev)
         self.preview_book_lbl.setText(book_de_prev)
         self.preview_book_en_lbl.setText(book_en_prev)
 
@@ -577,6 +649,7 @@ class SettingsDialog(QDialog):
         self._set_combo_by_data(self.pages_format_combo, defaults.pages_format)
         self._set_combo_by_data(self.edition_format_combo, defaults.edition_format)
         self._set_combo_by_data(self.edition_format_en_combo, defaults.edition_format_en)
+        self.si_suffix_combo.setCurrentText(defaults.si_suffix)
         self.max_title_spin.setValue(defaults.max_title_length)
         self.always_abstract_cb.setChecked(defaults.always_summarize_from_abstract)
         self.underscores_cb.setChecked(defaults.use_underscores)
@@ -600,23 +673,24 @@ class SettingsDialog(QDialog):
         model_path = resolve_model_path(self.settings.local_llm_model_path)
         has_runtime = is_runtime_ready()
         ready = is_model_ready(self.settings.local_llm_model_path)
+        p = get_theme_palette(self._active_theme)
 
         if has_runtime and ready:
             size_gb = get_model_size_mb(self.settings.local_llm_model_path) / 1024.0
             self.model_status_lbl.setText(self._t("set_model_ready", gb=size_gb, path=model_path))
-            self.model_status_lbl.setStyleSheet("color: #15803d; font-size: 12px;")
+            self.model_status_lbl.setStyleSheet(f"color: {p['llm_ready_fg']}; font-size: 12px;")
             self.download_btn.setEnabled(False)
             self.download_btn.setText(self._t("set_model_ready_btn"))
             self.delete_model_btn.setEnabled(True)
         elif ready and not has_runtime:
             self.model_status_lbl.setText(self._t("set_engine_missing"))
-            self.model_status_lbl.setStyleSheet("color: #b45309; font-size: 12px;")
+            self.model_status_lbl.setStyleSheet(f"color: {p['llm_missing_fg']}; font-size: 12px;")
             self.download_btn.setEnabled(True)
             self.download_btn.setText(self._t("set_engine_dl_btn"))
             self.delete_model_btn.setEnabled(True)
         else:
             self.model_status_lbl.setText(self._t("set_model_missing", path=model_path))
-            self.model_status_lbl.setStyleSheet("color: #475569; font-size: 12px;")
+            self.model_status_lbl.setStyleSheet(f"color: {p['text_sub']}; font-size: 12px;")
             self.download_btn.setEnabled(True)
             self.download_btn.setText(self._t("set_model_dl_btn", size=MODEL_SIZE_HINT))
             self.delete_model_btn.setEnabled(False)

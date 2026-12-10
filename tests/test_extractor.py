@@ -386,3 +386,114 @@ def test_long_review_paper_with_aip_cover_and_pua_icons(tmp_path: Path, monkeypa
         build_filename(online, AppSettings())
         == "2002-Goldberg-J. Phys. Chem. Ref. Data-31-231-370-Thermodynamic Quantities for the Ionization Reactions of Buffers.pdf"
     )
+
+
+def test_supplemental_info_detection_sibling_pairing_and_unpaired_guard(tmp_path: Path, monkeypatch):
+    """Prüft SI-Erkennung, automatische Ordner-Kopplung (Dateiname & Inhalt) sowie Schutz vor Template-Müll."""
+    from renamepaper.extractor import is_si_filename
+
+    # 1) Dateinamen-Erkennung schützt Chemie-Elemente ("of Si", "on Sm")
+    assert is_si_filename("2013-Li-RSC-13-4400-Beads_supl.pdf") is True
+    assert is_si_filename("2013-Li-Lab Chip-13-4400-Beads_SI.pdf") is True
+    assert is_si_filename("1-s2.0-S1438463926000696-mmc1.pdf") is True
+    assert is_si_filename("2020-Mueller-APL-116-012401-Growth of Si.pdf") is False
+    assert is_si_filename("2020-Mueller-APL-116-012401-Thin films on Sm.pdf") is False
+
+    def _make_main_pdf(path: Path) -> None:
+        doc = pymupdf.open()
+        p = doc.new_page(width=595, height=842)
+        p.insert_text((50, 60), "Lab on a Chip  PAPER  DOI: 10.1039/c3lc50816a", fontsize=10)
+        p.insert_text((50, 100), "Flow enhanced non-linear magnetophoretic separation of beads", fontsize=15)
+        p.insert_text((50, 125), "Peng Li, Devrim Kilinc, Ying-Fen Ran and Gil U. Lee", fontsize=10)
+        p.insert_text(
+            (50, 160),
+            "Introduction\nSuperparamagnetic Dynabeads magnetization velocity in magnetophoretic microfluidic chambers "
+            "using fluorescent microspheres and hydrochloric oxidation.",
+            fontsize=10,
+        )
+        p.insert_text((50, 740), "Electronic supplementary information (ESI) available. See DOI: 10.1039/c3lc50816a", fontsize=8)
+        p.insert_text((50, 770), "Lab Chip, 2013, 13, 4400-4408", fontsize=9)
+        doc.save(path)
+        doc.close()
+
+    def _make_rsc_si_pdf(path: Path) -> None:
+        doc = pymupdf.open()
+        doc.set_metadata({"title": "RSC Article Template (Version 3.2)", "author": "peng"})
+        p = doc.new_page(width=595, height=842)
+        p.insert_text((50, 50), "Electronic Supplementary Material (ESI) for Lab on a Chip", fontsize=10)
+        p.insert_text((50, 65), "This journal is © The Royal Society of Chemistry 2013", fontsize=10)
+        p.insert_text((50, 100), "Supplementary Information", fontsize=12)
+        p.insert_text(
+            (50, 130),
+            "S1. Synthesis of low magnetization beads.\nDynabeads magnetization velocity in magnetophoretic microfluidic "
+            "chambers with fluorescent microspheres and hydrochloric oxidation.",
+            fontsize=10,
+        )
+        doc.save(path)
+        doc.close()
+
+    class FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "message": {
+                    "type": "journal-article",
+                    "published-print": {"date-parts": [[2013, 10]]},
+                    "author": [{"given": "Peng", "family": "Li"}],
+                    "container-title": ["Lab on a Chip"],
+                    "short-container-title": ["Lab Chip"],
+                    "volume": "13",
+                    "page": "4400-4408",
+                    "title": ["Flow enhanced non-linear magnetophoretic separation of beads"],
+                }
+            }
+
+    monkeypatch.setattr("renamepaper.extractor.requests.get", lambda *a, **kw: FakeResp())
+    settings = AppSettings(online_doi_lookup=True, local_llm_enabled=False, si_suffix="_SI")
+
+    # 2) Dateinamen-Kopplung im selben Ordner (Hauptpaper mit Fußnote "ESI available" bleibt normales Paper!)
+    dir_a = tmp_path / "pair_name"
+    dir_a.mkdir()
+    main_a = dir_a / "2013-Li-RSC-13-4400-Beads.pdf"
+    si_a = dir_a / "2013-Li-RSC-13-4400-Beads_supl.pdf"
+    _make_main_pdf(main_a)
+    _make_rsc_si_pdf(si_a)
+
+    meta_main = extract_paper_metadata(main_a, settings)
+    meta_si = extract_paper_metadata(si_a, settings)
+    assert meta_main.is_supplemental is False
+    assert meta_si.is_supplemental is True
+    assert Path(meta_si.paired_main_path).resolve() == main_a.resolve()
+    assert not meta_si.warnings
+    assert build_filename(meta_main, settings) == "2013-Li-Lab Chip-13-4400-4408-Flow enhanced non-linear magnetophoretic separation of beads.pdf"
+    assert build_filename(meta_si, settings) == "2013-Li-Lab Chip-13-4400-4408-Flow enhanced non-linear magnetophoretic separation of beads_SI.pdf"
+
+    # 3) Inhalts-Kopplung bei völlig abweichenden Dateinamen im selben Ordner
+    dir_b = tmp_path / "pair_content"
+    dir_b.mkdir()
+    main_b = dir_b / "article_orig.pdf"
+    si_b = dir_b / "download_99.pdf"
+    _make_main_pdf(main_b)
+    _make_rsc_si_pdf(si_b)
+
+    meta_si_b = extract_paper_metadata(si_b, settings)
+    assert meta_si_b.is_supplemental is True
+    assert Path(meta_si_b.paired_main_path).resolve() == main_b.resolve()
+    assert build_filename(meta_si_b, settings).endswith("_SI.pdf")
+
+    # 4) Ungekoppelte SI-PDF allein im leeren Ordner: kein Template-Titel / kein "Information" / kein "peng"
+    dir_c = tmp_path / "unpaired"
+    dir_c.mkdir()
+    si_c = dir_c / "alone_supl.pdf"
+    _make_rsc_si_pdf(si_c)
+
+    meta_si_c = extract_paper_metadata(si_c, settings)
+    assert meta_si_c.is_supplemental is True
+    assert meta_si_c.paired_main_path == ""
+    assert meta_si_c.first_author == ""
+    assert "Template" not in meta_si_c.title
+    assert "Royal Society" not in meta_si_c.title
+    assert meta_si_c.journal == "Lab Chip"
+    assert "first_author" in meta_si_c.missing_fields
+    assert "title" in meta_si_c.missing_fields

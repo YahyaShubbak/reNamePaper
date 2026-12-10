@@ -7,6 +7,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field
 import html
+import os
 from pathlib import Path
 import re
 import threading
@@ -126,6 +127,8 @@ _INVALID_AUTHOR_TOKENS: set[str] = {
     "physics", "chemistry", "engineering", "materials", "science", "technology",
     "solids", "molecules", "atoms", "forces", "surfaces", "magnetism", "deposition",
     "films", "thin", "film", "interfacial", "intermolecular", "surface", "dynamical",
+    "information", "supplementary", "supplemental", "supporting", "material",
+    "electronic", "esi", "appendix", "template",
     # Präpositionen & Funktionswörter (EN/DE)
     "in", "of", "on", "at", "to", "by", "for", "from", "with", "and", "or", "the", "a", "an",
     "as", "into", "over", "under", "between", "through", "about", "after", "before",
@@ -153,10 +156,13 @@ _BOOK_EDITOR_LINE_RE = re.compile(
     re.I,
 )
 
-# Ungültige Platzhalter-Titel in alten PDF-Metadaten (inkl. arXiv-Randstempel!)
+# Ungültige Platzhalter-Titel in alten PDF-Metadaten (inkl. arXiv-Randstempel & Verlags-Templates!)
 _JUNK_PDF_TITLE_RE = re.compile(
     r"^(?:pii\s*:.*|doi\s*:.*|arxiv\s*[:.].*|untitled.*|no\s+job\s+name.*|microsoft\s+word.*|document\d*|"
-    r"main|1-s2\.0-.*|layout-.*|slide\s*\d*|powerpoint.*|\d{5,}|.*\.(?:tif|tiff|dvi|doc|docx|ps|tex|pdf))$",
+    r"main|1-s2\.0-.*|layout-.*|slide\s*\d*|powerpoint.*|\d{5,}|.*\.(?:tif|tiff|dvi|doc|docx|ps|tex|pdf)|"
+    r".*(?:article|manuscript|journal|paper)\s+template.*|.*template\s*\(version.*|"
+    r"(?:electronic\s+)?(?:supplement(?:ary|al)|supporting)\s+"
+    r"(?:information|material(?:s)?|data|file(?:s)?|appendix|text|note(?:s)?)\s*)$",
     re.I,
 )
 
@@ -256,9 +262,57 @@ _NON_TITLE_PATTERNS = re.compile(
     r"contents\s+lists\s+available|journal\s+homepage|applied\s+physics\s+letters|"
     r"journal\s+of\s+applied\s+physics|journal\s+of\s+magnetism\s+and\s+magnetic\s+materials|"
     r"physical\s+review(?:\s+[a-z]+)?|available\s+online|open\s+access|advertisement|"
-    r"contents|table\s+of\s+contents|preface|foreword|index)$",
+    r"contents|table\s+of\s+contents|preface|foreword|index|"
+    r"(?:electronic\s+)?(?:supplement(?:ary|al)|supporting)\s+"
+    r"(?:information|material(?:s)?|data|file(?:s)?|appendix|text|note(?:s)?)(?:\s+for\b.*)?|"
+    r"appendix(?:\s+[a-z0-9]+)?|s\d+\.\s+.*)$",
     re.I,
 )
+
+# --- Supplemental Information (SI / ESI) Erkennung & Dateinamen-Muster ---
+# Eindeutige SI-Endungen (case-insensitive)
+_SI_FILENAME_WORD_RE = re.compile(
+    r"(?:[\s_\-\.]+\(?\s*(?:esi|supl|suppl?|supplement(?:ary|al)?|"
+    r"supporting(?:[\s_\-]*(?:info(?:rmation)?|material(?:s)?))?|"
+    r"supp[\s_\-]*(?:info|mat(?:erial)?)|esm\d*|moesm\d+(?:_esm)?|mmc\d+)\s*\d*\s*\)?|"
+    r"[\s_\-\.]+\[(?:esi|supl|suppl?|supp)\d*\])$",
+    re.I,
+)
+# Kurzkürzel SI / SM: case-sensitiv in Großbuchstaben (oder mit _ / - davor), um Chemie-Symbole ("of Si", "on Sm") zu schützen!
+_SI_FILENAME_SHORT_RE = re.compile(
+    r"(?:(?:[_\-\.]|\s*\(\s*|\s*\[\s*)(?:SI|SM)\d*(?:\s*\)|\s*\])?|[_\-]+(?:si|sm)\d*)$"
+)
+_SI_STANDALONE_FILENAME_RE = re.compile(
+    r"^(?:e?si|supl|suppl?|supplement(?:ary|al)?(?:[\s_\-]*(?:info(?:rmation)?|material(?:s)?|data))?|"
+    r"supporting(?:[\s_\-]*(?:info(?:rmation)?|material(?:s)?|data))?|mmc\d+|moesm\d+(?:_esm)?)\d*$",
+    re.I,
+)
+# Verlags-Header für SI-PDFs (schließt Fußnoten wie "ESI available" bewusst aus!)
+_SI_BANNER_RE = re.compile(
+    r"(?:electronic\s+supplementary\s+(?:material|information)\s*(?:\(esi\))?\s+for\b|"
+    r"(?:supporting|supplementary|supplemental)\s+(?:information|material(?:s)?|data)\s+for\s*[:\n])",
+    re.I,
+)
+_SI_HEADING_LINE_RE = re.compile(
+    r"^(?:electronic\s+)?(?:supplement(?:ary|al)|supporting)\s+"
+    r"(?:information|material(?:s)?|data|file(?:s)?|appendix|text|note(?:s)?|table(?:s)?|figure(?:s)?)"
+    r"(?:\s*[:\-–].{0,80})?$",
+    re.I,
+)
+_SI_FOOTNOTE_EXCLUDE_RE = re.compile(
+    r"\b(?:available|see\s+doi|refer\s+to|found\s+in|provided\s+in|online\s+at|can\s+be\s+found)\b",
+    re.I,
+)
+_SI_S_SECTION_RE = re.compile(r"^(?:S\d+\.|Section\s+S\d+|Table\s+S\d+|Fig(?:ure)?\.?\s*S\d+|Note\s+S\d+)\b")
+_SI_STOPWORDS: set[str] = {
+    "supplementary", "supplemental", "supporting", "information", "material", "materials",
+    "electronic", "journal", "royal", "society", "chemistry", "figure", "figures", "table",
+    "tables", "section", "results", "methods", "experimental", "using", "between", "through",
+    "measured", "obtained", "different", "solution", "sample", "samples", "surface", "number",
+    "average", "system", "values", "shown", "which", "where", "their", "these", "there",
+    "about", "after", "before", "under", "during", "while", "being", "having", "within",
+    "without", "further", "respectively", "copyright", "rights", "reserved", "published",
+}
 
 _CROSSREF_BOOK_TYPES: set[str] = {
     "book",
@@ -1867,11 +1921,301 @@ def _build_llm_front_matter_text(raw: _PdfRawInfo, is_book: bool) -> str:
     return "\n".join(chunks)
 
 
+def is_si_filename(pdf_path: Path | str | None) -> bool:
+    """Erkennt anhand des Dateinamens, ob es sich um Supplemental Information (SI / ESI) handelt."""
+    if not pdf_path:
+        return False
+    stem = Path(pdf_path).stem.strip()
+    if not stem:
+        return False
+    if _SI_STANDALONE_FILENAME_RE.match(stem):
+        return True
+    if _SI_FILENAME_WORD_RE.search(stem):
+        return True
+    if _SI_FILENAME_SHORT_RE.search(stem):
+        return True
+    return False
+
+
+def strip_si_filename_suffix(stem: str) -> str:
+    """Entfernt typische SI/ESI-Suffixe am Ende eines Dateinamens, um den Basis-Stamm des Hauptpapers zu erhalten."""
+    cur = (stem or "").strip()
+    if not cur or _SI_STANDALONE_FILENAME_RE.match(cur):
+        return ""
+    for _ in range(3):
+        nxt = _SI_FILENAME_WORD_RE.sub("", cur)
+        nxt = _SI_FILENAME_SHORT_RE.sub("", nxt)
+        nxt = nxt.rstrip(" _-.")
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
+def detect_is_supplemental(raw: _PdfRawInfo, pdf_path: Path | None = None) -> bool:
+    """Erkennt zuverlässig Supplemental Information (SI / ESI) über Dateinamen und PDF-Inhalt.
+
+    Achtet darauf, normale Hauptpaper mit bloßer Fußnote ('ESI available') NICHT fälschlich als SI zu markieren.
+    """
+    if pdf_path is not None and is_si_filename(pdf_path):
+        return True
+    if not raw.page_texts:
+        return False
+
+    p1 = raw.page_texts[0]
+    if not p1.strip():
+        return False
+
+    # 1. Explizite Verlags-SI-Header (z. B. "Electronic Supplementary Material (ESI) for Lab on a Chip")
+    if _SI_BANNER_RE.search(p1):
+        return True
+
+    # 2. Eigenständige SI-Überschrift in den ersten Zeilen von Seite 1 (keine Fußnote!)
+    non_empty_lines = [ln.strip() for ln in p1.splitlines() if ln.strip()]
+    for line in non_empty_lines[:8]:
+        if _SI_FOOTNOTE_EXCLUDE_RE.search(line):
+            continue
+        if _SI_HEADING_LINE_RE.match(line):
+            return True
+
+    # 3. Dokument beginnt direkt mit S1./Table S1/Figure S1 ohne normale Paper-Struktur (Abstract/Introduction)
+    has_paper_structure = bool(re.search(r"\b(?:Abstract|1\.\s*Introduction|I\.\s*INTRODUCTION|Introduction)\b", p1, re.I))
+    if not has_paper_structure:
+        for line in non_empty_lines[:10]:
+            if _SI_S_SECTION_RE.match(line):
+                return True
+
+    return False
+
+
+def _norm_stem_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+
+
+def _stem_tokens(text: str) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]{3,}", (text or "").lower())
+        if tok not in {"pdf", "main", "paper", "article", "the", "and", "for", "with", "from"}
+    }
+
+
+def _extract_distinctive_terms(text: str, limit: int = 45) -> set[str]:
+    """Extrahiert markante Fachbegriffe (>= 6 Zeichen) von Seite 1 für den Inhaltsabgleich SI ↔ Hauptpaper."""
+    terms: list[str] = []
+    seen: set[str] = set()
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9\-]{5,}", text or ""):
+        low = word.lower().strip("-")
+        if len(low) < 6 or low in _SI_STOPWORDS or low in seen:
+            continue
+        seen.add(low)
+        terms.append(low)
+        if len(terms) >= limit:
+            break
+    return set(terms)
+
+
+def _read_pdf_first_page_probe(pdf_path: Path) -> tuple[str, str, int]:
+    """Liest sehr schnell nur Seite 1 (Text + ggf. DOI aus Links/Metadaten) für das SI-Ordner-Pairing."""
+    with _PYMUPDF_LOCK:
+        with pymupdf.open(pdf_path) as doc:
+            page_count = len(doc)
+            if page_count <= 0:
+                return "", "", 0
+            page = doc[0]
+            text = page.get_text("text") or ""
+            doi = ""
+            meta = doc.metadata or {}
+            for k in ("subject", "keywords", "title"):
+                v = str(meta.get(k, "") or "")
+                m = _DOI_RE.search(v)
+                if m:
+                    doi = clean_doi(m.group(1))
+                    break
+            if not doi:
+                try:
+                    for link in page.get_links() or []:
+                        uri = unquote(str(link.get("uri", "")))
+                        m = _DOI_RE.search(uri)
+                        if m:
+                            doi = clean_doi(m.group(1))
+                            break
+                except Exception:
+                    pass
+            if not doi:
+                m = _DOI_RE.search(_slice_before_cutoff(text))
+                if m:
+                    doi = clean_doi(m.group(1))
+            return text, doi, page_count
+
+
+def _probe_looks_like_si(p1_text: str, pdf_path: Path) -> bool:
+    raw_probe = _PdfRawInfo(page_texts=[p1_text] if p1_text else [], page_count=1)
+    return detect_is_supplemental(raw_probe, pdf_path)
+
+
+def find_main_paper_for_si(
+    si_path: Path,
+    si_raw: _PdfRawInfo,
+    *,
+    si_doi: str = "",
+    si_local: dict[str, Any] | None = None,
+    filename_only: bool = False,
+) -> Path | None:
+    """Sucht im selben Ordner automatisch nach der zugehörigen Hauptpaper-PDF für eine SI-Datei (nur lesend)."""
+    parent = si_path.parent
+    if not parent.is_dir():
+        return None
+    try:
+        self_key = os.path.normcase(str(si_path.resolve()))
+    except OSError:
+        self_key = os.path.normcase(str(si_path))
+
+    siblings: list[Path] = []
+    try:
+        for cand in parent.iterdir():
+            if not cand.is_file() or cand.suffix.lower() != ".pdf":
+                continue
+            try:
+                cand_key = os.path.normcase(str(cand.resolve()))
+            except OSError:
+                cand_key = os.path.normcase(str(cand))
+            if cand_key == self_key:
+                continue
+            if is_si_filename(cand):
+                continue
+            siblings.append(cand)
+    except OSError:
+        return None
+
+    if not siblings:
+        return None
+
+    # --- Stufe 1: Schneller Dateinamen-Abgleich (0 ms, ohne fremde PDFs zu öffnen) ---
+    base_stem = strip_si_filename_suffix(si_path.stem)
+    norm_base = _norm_stem_key(base_stem)
+    base_tokens = _stem_tokens(base_stem)
+    # Verlags-ID-Muster wie Elsevier "1-s2.0-S1438463926000696-mmc1" -> "1-s2.0-S1438463926000696"
+    # oder RSC "c3lc50816a1" -> "c3lc50816a"
+    rsc_base = re.sub(r"\d+$", "", si_path.stem.strip()) if re.match(r"^[a-z]\d[a-z]{2}\d{5}[a-z]\d+$", si_path.stem.strip(), re.I) else ""
+
+    filename_scored: list[tuple[float, Path]] = []
+    for cand in siblings:
+        norm_cand = _norm_stem_key(cand.stem)
+        score = 0.0
+        if norm_base and norm_cand == norm_base:
+            score = 100.0
+        elif rsc_base and norm_cand == _norm_stem_key(rsc_base):
+            score = 92.0
+        elif norm_base and len(norm_base) >= 10:
+            # z. B. "1-s2.0-S1438463926000696-mmc1" -> "1-s2.0-S1438463926000696-main"
+            if norm_cand.startswith(norm_base) or norm_base.startswith(norm_cand):
+                ratio = min(len(norm_base), len(norm_cand)) / max(len(norm_base), len(norm_cand))
+                if ratio >= 0.65:
+                    score = 80.0 + 15.0 * ratio
+        if score == 0.0 and len(base_tokens) >= 3:
+            cand_tokens = _stem_tokens(cand.stem)
+            if cand_tokens:
+                shared = len(base_tokens & cand_tokens)
+                union = len(base_tokens | cand_tokens)
+                jaccard = shared / union if union else 0.0
+                if shared >= 3 and jaccard >= 0.60:
+                    score = 65.0 + 25.0 * jaccard
+        if score >= 70.0:
+            filename_scored.append((score, cand))
+
+    if filename_scored:
+        filename_scored.sort(key=lambda item: (-item[0], item[1].name.lower()))
+        for _score, cand in filename_scored[:3]:
+            if filename_only:
+                return cand
+            try:
+                p1_text, _, _ = _read_pdf_first_page_probe(cand)
+                if not _probe_looks_like_si(p1_text, cand):
+                    return cand
+            except Exception:
+                continue
+
+    if filename_only:
+        return None
+
+    # --- Stufe 2: Inhalts- & Metadaten-Abgleich im selben Ordner (z. B. "esi.pdf" neben "paper.pdf") ---
+    si_p1 = si_raw.page_texts[0] if si_raw.page_texts else ""
+    si_terms = _extract_distinctive_terms(si_p1)
+    si_year = (si_local or {}).get("year", "")
+    si_journal = ((si_local or {}).get("journal_full") or (si_local or {}).get("journal") or "").lower().strip()
+    norm_si_doi = clean_doi(si_doi).lower() if si_doi else ""
+
+    if not norm_si_doi and len(si_terms) < 3:
+        return None
+
+    # Maximal 25 Geschwister-PDFs prüfen (bei sehr großen Ordnern zuerst nach zeitlicher Nähe sortieren)
+    try:
+        si_mtime = si_path.stat().st_mtime
+        siblings_sorted = sorted(siblings, key=lambda p: abs(p.stat().st_mtime - si_mtime))
+    except OSError:
+        siblings_sorted = siblings
+    candidates_to_probe = siblings_sorted[:25]
+
+    best_score = 0.0
+    best_cand: Path | None = None
+    for cand in candidates_to_probe:
+        try:
+            cand_p1, cand_doi, _ = _read_pdf_first_page_probe(cand)
+        except Exception:
+            continue
+        if not cand_p1.strip() or _probe_looks_like_si(cand_p1, cand):
+            continue
+
+        if norm_si_doi and cand_doi and clean_doi(cand_doi).lower() == norm_si_doi:
+            return cand
+
+        cand_terms = _extract_distinctive_terms(cand_p1, limit=80)
+        shared_terms = si_terms & cand_terms
+        if len(shared_terms) < 4:
+            continue
+
+        score = float(min(54, len(shared_terms) * 6))
+        cand_low = cand_p1.lower()
+        if si_year and re.search(rf"\b{re.escape(si_year)}\b", cand_p1):
+            score += 18.0
+        if si_journal and len(si_journal) >= 4 and si_journal in cand_low:
+            score += 24.0
+        if re.search(r"\b(?:supplementary|supporting\s+information|esi)\b", cand_low):
+            score += 12.0
+
+        if score > best_score:
+            best_score = score
+            best_cand = cand
+
+    return best_cand if best_score >= 54.0 else None
+
+
+def copy_main_metadata_to_si(
+    main_meta: PaperMetadata,
+    *,
+    main_path: Path | str,
+    si_page_count: int = 0,
+    keep_custom_filename: str = "",
+) -> PaperMetadata:
+    """Erstellt eine sauber verknüpfte SI-Metadaten-Kopie vom zugehörigen Hauptpaper."""
+    meta = deepcopy(main_meta)
+    meta.is_supplemental = True
+    meta.paired_main_path = str(main_path)
+    meta.custom_filename = keep_custom_filename
+    meta.warnings_ignored = False
+    if si_page_count > 0:
+        meta.page_count = si_page_count
+    return meta
+
+
 def extract_fast_stage(
     pdf_path: Path,
     settings: AppSettings,
     custom_journals: dict[str, str] | None = None,
     config_store: ConfigStore | None = None,
+    *,
+    _allow_si_pairing: bool = True,
 ) -> FastExtractionResult:
     """Stufe 1 (Fast Lane): Lokales PyMuPDF-Parsing, DOI (Crossref) / ISBN (DNB & Open Library) und Regel-Titel.
 
@@ -1885,6 +2229,7 @@ def extract_fast_stage(
 
     local_data = extract_local_metadata(raw, custom_journals=custom_journals, doi=doi)
     has_local_journal_cite = bool(local_data["journal_full"] and local_data["volume"])
+    is_supplemental = detect_is_supplemental(raw, pdf_path)
 
     crossref_data: dict[str, Any] | None = None
     if doi and not is_arxiv_doi and settings.online_doi_lookup:
@@ -1905,7 +2250,95 @@ def extract_fast_stage(
         ):
             crossref_data = None
 
-    is_book = _detect_is_book(raw, local_data["isbn"], has_local_journal_cite, crossref_data)
+    # --- Supplemental Information: Automatisches Koppeln mit Hauptpaper im selben Ordner ---
+    paired_main: Path | None = None
+    if is_supplemental and _allow_si_pairing:
+        if crossref_data:
+            # SI hat schon eigene DOI -> nur schneller Dateinamen-Link fürs Live-Sync in der GUI
+            paired_main = find_main_paper_for_si(
+                pdf_path, raw, si_doi=doi, si_local=local_data, filename_only=True
+            )
+        else:
+            paired_main = find_main_paper_for_si(
+                pdf_path, raw, si_doi=doi, si_local=local_data, filename_only=False
+            )
+            if paired_main is not None:
+                try:
+                    main_fast = extract_fast_stage(
+                        paired_main,
+                        settings=settings,
+                        custom_journals=custom_journals,
+                        config_store=config_store,
+                        _allow_si_pairing=False,
+                    )
+                    si_meta = copy_main_metadata_to_si(
+                        main_fast.metadata,
+                        main_path=paired_main,
+                        si_page_count=raw.page_count,
+                    )
+                    si_meta.rebuild_warnings(settings=settings)
+                    return FastExtractionResult(
+                        metadata=si_meta,
+                        needs_ai_metadata=main_fast.needs_ai_metadata,
+                        needs_ai_title=main_fast.needs_ai_title,
+                        front_matter_text=main_fast.front_matter_text,
+                        has_local_journal_cite=main_fast.has_local_journal_cite,
+                        from_crossref=main_fast.from_crossref,
+                        from_verified_online=main_fast.from_verified_online,
+                    )
+                except Exception:
+                    paired_main = None
+
+    is_book = False if is_supplemental else _detect_is_book(raw, local_data["isbn"], has_local_journal_cite, crossref_data)
+
+    # Ungekoppelte SI-PDF ohne DOI: offensichtliche Word-Login-Namen (kleingeschriebenes Einzelwort wie "peng")
+    # sowie Verlags-Header ("Electronic Supplementary Material (ESI) for ... © RSC") und S1.-Abschnitte filtern
+    if is_supplemental and not crossref_data:
+        raw_pdf_author = (raw.pdf_info.get("author") or raw.xmp.get("creator") or "").strip()
+        if (
+            local_data["first_author"]
+            and raw_pdf_author
+            and raw_pdf_author.islower()
+            and " " not in raw_pdf_author
+            and local_data["first_author"].lower() == raw_pdf_author
+        ):
+            local_data["first_author"] = ""
+        if not local_data["journal_full"] and raw.page_texts:
+            m_esi_j = re.search(
+                r"electronic\s+supplementary\s+(?:material|information)\s*(?:\(esi\))?\s+for\s+([^\n©]{3,70})",
+                raw.page_texts[0],
+                re.I,
+            )
+            if m_esi_j:
+                j_cand = re.split(r"\bthis\s+journal\s+is\b", m_esi_j.group(1), flags=re.I)[0].strip(" .,-:")
+                if j_cand:
+                    local_data["journal_full"] = j_cand
+                    local_data["journal"] = abbreviate_journal(j_cand, custom_overrides=custom_journals)
+        if local_data["full_title"]:
+            raw_si_title = local_data["full_title"]
+            if re.search(
+                r"(?:this\s+journal\s+is\s*©|©\s*the\s+royal\s+society|electronic\s+supplementary\s+(?:material|information)\s*(?:\(esi\))?\s+for\b)",
+                raw_si_title,
+                re.I,
+            ):
+                local_data["full_title"] = ""
+            else:
+                cleaned_si_title = re.sub(
+                    r"^(?:electronic\s+)?(?:supplement(?:ary|al)|supporting)\s+"
+                    r"(?:information|material(?:s)?|data)\s*(?:for\s*)?[:\-–]?\s*",
+                    "",
+                    raw_si_title,
+                    flags=re.I,
+                ).strip()
+                if (
+                    not cleaned_si_title
+                    or _SI_S_SECTION_RE.match(cleaned_si_title)
+                    or _NON_TITLE_PATTERNS.match(cleaned_si_title)
+                    or re.match(r"^for\s+[A-Z]", cleaned_si_title, re.I)
+                ):
+                    local_data["full_title"] = ""
+                else:
+                    local_data["full_title"] = cleaned_si_title
 
     # Stufe 1a-arXiv: Bei arXiv-Preprints (Option B: immer als arXiv kennzeichnen) direkt arXiv-API abfragen
     arxiv_data: dict[str, Any] | None = None
@@ -2052,6 +2485,8 @@ def extract_fast_stage(
         language=doc_language,
         page_count=raw.page_count,
         no_text_layer=no_text_layer,
+        is_supplemental=is_supplemental,
+        paired_main_path=str(paired_main) if paired_main else "",
         title=rule_title,
         full_title=full_title,
         abstract=abstract,
@@ -2069,10 +2504,18 @@ def extract_fast_stage(
         and is_model_ready(settings.local_llm_model_path)
     )
     is_arxiv_paper = (not is_book) and (journal.strip().lower() == "arxiv" or journal_full.strip().lower() == "arxiv")
+    unpaired_headless_si = bool(
+        is_supplemental
+        and not paired_main
+        and not from_verified_online
+        and not first_author
+        and not full_title
+    )
     needs_ai_extract = (
         ai_available
         and settings.local_llm_extract_metadata
         and not no_text_layer
+        and not unpaired_headless_si
         and (
             (not year or not first_author or not full_title)
             or (not is_book and (not journal or (not volume and not is_arxiv_paper) or not pages))

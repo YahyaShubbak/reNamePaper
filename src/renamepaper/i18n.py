@@ -86,6 +86,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_text_layer_warn": "Kein Textlayer (OCR nötig)",
         "already_matching": "{source} · Name bereits passend",
         "book_badge": "Buch",
+        "si_badge": "SI",
+        "si_unpaired_warn": "Hauptpaper nicht gefunden",
+        "si_paired_with": "Verknüpft mit: {name}",
         "title_short_tag": "Titel ({via}: {full}→{short})",
         "title_abstract_tag": "Titel aus Abstract (KI)",
         "via_ai": "KI",
@@ -105,6 +108,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ctx_cancel_wait": "Warten auf Schließen abbrechen",
         "ctx_as_paper": "Als Paper behandeln",
         "ctx_as_book": "Als Buch behandeln",
+        "ctx_mark_si": "Als Supplemental Info (SI) markieren",
+        "ctx_unmark_si": "Nicht als Supplemental Info markieren",
+        "ctx_link_main": "Mit Hauptpaper verknüpfen…",
+        "ctx_link_main_pick": "PDF-Datei auswählen…",
+        "link_main_dialog_title": "Zugehöriges Hauptpaper auswählen",
+        "link_main_self_warn": "Eine Datei kann nicht mit sich selbst verknüpft werden.",
         "ctx_reanalyze": "Erneut analysieren",
         "ctx_open_pdf": "PDF öffnen",
         "ctx_reveal_win": "Im Explorer anzeigen",
@@ -165,6 +174,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "edit_doc_type": "Dokumenttyp:",
         "edit_type_paper": "Paper (Jahr-Autor-Journal-Volume-Pages-Titel)",
         "edit_type_book": "Buch (Jahr-Autor-Titel-Auflage)",
+        "edit_is_si": "Supplemental Info (SI-Suffix anhängen)",
         "edit_year": "Jahr:",
         "edit_year_ph": "z. B. 2015",
         "edit_author_paper": "Erstautor:",
@@ -199,6 +209,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tab_general": "Allgemein",
         "tab_formatting": "Formatierung",
         "tab_journals": "Journal-Abkürzungen",
+        "grp_appearance": "Erscheinungsbild",
+        "set_theme": "Farbschema:",
+        "theme_light": "Hell (Light)",
+        "theme_dark": "Dunkel (Dark)",
+        "theme_system": "System (Automatisch)",
         "grp_extraction": "Metadaten-Extraktion",
         "set_online_cb": "Online DOI-, arXiv- && ISBN-Abfrage aktivieren (Crossref, arXiv, DNB, Open Library)",
         "set_online_hint": (
@@ -247,10 +262,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ed_aufl": "Aufl.2",
         "ed_ed": "Ed.2",
         "ed_omit": "Weglassen",
+        "set_si_suffix": "Supplemental Info:",
+        "set_si_suffix_tip": (
+            "Suffix am Dateinamen-Ende für Supplemental Info / ESI "
+            "(frei anpassbar, Standard: _SI)."
+        ),
         "set_underscores": "Unterstriche (_) statt Leerzeichen in Titel und Journal",
         "set_strip_dots": "Punkte in Journal-Abkürzungen entfernen (z. B. J Appl Phys)",
         "grp_preview": "Live-Vorschau",
         "prev_paper": "Paper:",
+        "prev_si": "SI:",
         "prev_book": "Buch (DE):",
         "prev_book_en": "Buch (EN):",
         "btn_reset_format": "Standard wiederherstellen",
@@ -260,9 +281,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_llm_abstract": "Abstract und Keywords aus der PDF für bessere Zusammenfassungen einbeziehen",
         "set_llm_extract": "Fehlende Metadaten per KI auslesen (falls keine DOI gefunden oder bei Büchern)",
         "set_llm_sources": (
-            'Quellen: <a style="color:#2563eb;" href="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF">'
+            'Quellen: <a style="color:{link_color};" href="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF">'
             "Qwen3.5-2B (Hugging Face, Apache-2.0)</a> · "
-            '<a style="color:#2563eb;" href="https://github.com/ggml-org/llama.cpp/releases">'
+            '<a style="color:{link_color};" href="https://github.com/ggml-org/llama.cpp/releases">'
             "llama.cpp (GitHub, MIT)</a>"
         ),
         "set_model_ready": "Status: Bereit ({gb:.2f} GB) — {path}",
@@ -378,6 +399,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_text_layer_warn": "No text layer (OCR required)",
         "already_matching": "{source} · Filename already matches",
         "book_badge": "Book",
+        "si_badge": "SI",
+        "si_unpaired_warn": "Main paper not found",
+        "si_paired_with": "Linked to: {name}",
         "title_short_tag": "Title ({via}: {full}→{short})",
         "title_abstract_tag": "Title from abstract (AI)",
         "via_ai": "AI",
@@ -397,6 +421,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ctx_cancel_wait": "Cancel waiting for close",
         "ctx_as_paper": "Treat as Paper",
         "ctx_as_book": "Treat as Book",
+        "ctx_mark_si": "Mark as Supplemental Info (SI)",
+        "ctx_unmark_si": "Unmark as Supplemental Info",
+        "ctx_link_main": "Link to Main Paper…",
+        "ctx_link_main_pick": "Choose PDF File…",
+        "link_main_dialog_title": "Select Matching Main Paper",
+        "link_main_self_warn": "A file cannot be linked to itself.",
         "ctx_reanalyze": "Re-analyze",
         "ctx_open_pdf": "Open PDF",
         "ctx_reveal_win": "Show in Explorer",
@@ -457,6 +487,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "edit_doc_type": "Document Type:",
         "edit_type_paper": "Paper (Year-Author-Journal-Volume-Pages-Title)",
         "edit_type_book": "Book (Year-Author-Title-Edition)",
+        "edit_is_si": "Supplemental Info (append SI suffix)",
         "edit_year": "Year:",
         "edit_year_ph": "e.g. 2015",
         "edit_author_paper": "First Author:",
@@ -491,6 +522,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tab_general": "General",
         "tab_formatting": "Formatting",
         "tab_journals": "Journal Abbreviations",
+        "grp_appearance": "Appearance",
+        "set_theme": "Theme:",
+        "theme_light": "Light",
+        "theme_dark": "Dark",
+        "theme_system": "System (Auto)",
         "grp_extraction": "Metadata Extraction",
         "set_online_cb": "Enable online DOI, arXiv && ISBN lookup (Crossref, arXiv, DNB, Open Library)",
         "set_online_hint": (
@@ -538,10 +574,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ed_aufl": "Aufl.2",
         "ed_ed": "Ed.2",
         "ed_omit": "Omit",
+        "set_si_suffix": "Supplemental Info:",
+        "set_si_suffix_tip": (
+            "Suffix appended to Supplemental Info / ESI filenames "
+            "(customizable, default: _SI)."
+        ),
         "set_underscores": "Use underscores (_) instead of spaces in title and journal",
         "set_strip_dots": "Remove dots in journal abbreviations (e.g. J Appl Phys)",
         "grp_preview": "Live Preview",
         "prev_paper": "Paper:",
+        "prev_si": "SI:",
         "prev_book": "Book (DE):",
         "prev_book_en": "Book (EN):",
         "btn_reset_format": "Reset to Defaults",
@@ -551,9 +593,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_llm_abstract": "Include PDF abstract and keywords for better summaries",
         "set_llm_extract": "Use AI to extract missing metadata (when no DOI is found or for books)",
         "set_llm_sources": (
-            'Sources: <a style="color:#2563eb;" href="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF">'
+            'Sources: <a style="color:{link_color};" href="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF">'
             "Qwen3.5-2B (Hugging Face, Apache-2.0)</a> · "
-            '<a style="color:#2563eb;" href="https://github.com/ggml-org/llama.cpp/releases">'
+            '<a style="color:{link_color};" href="https://github.com/ggml-org/llama.cpp/releases">'
             "llama.cpp (GitHub, MIT)</a>"
         ),
         "set_model_ready": "Status: Ready ({gb:.2f} GB) — {path}",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -25,15 +26,40 @@ from ..i18n import format_missing_warning, localize_source, norm_lang, tr
 from ..local_llm import is_model_ready, is_runtime_ready
 from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, normalize_edition
 from ..title_shortener import summarize_title_detailed
-from .styles import get_app_stylesheet
+from .styles import apply_window_titlebar_theme, get_app_stylesheet, get_theme_palette
 
-_MISSING_STYLE = (
-    "QLineEdit { border: 1.5px solid #d97706; background-color: #fffbeb; border-radius: 4px; padding: 5px 8px; }"
-)
-_NORMAL_STYLE = (
-    "QLineEdit { border: 1px solid #cbd5e1; background-color: #ffffff; border-radius: 4px; padding: 5px 8px; }"
-    "QLineEdit:focus { border: 1.5px solid #2563eb; }"
-)
+
+def _missing_field_style(theme: str) -> str:
+    p = get_theme_palette(theme)
+    return (
+        f"QLineEdit {{ border: 1.5px solid {p['missing_border']}; background-color: {p['missing_bg']}; "
+        f"color: {p['missing_fg']}; border-radius: 4px; padding: 5px 8px; }}"
+    )
+
+
+def _normal_field_style(theme: str) -> str:
+    p = get_theme_palette(theme)
+    return (
+        f"QLineEdit {{ border: 1px solid {p['border_input']}; background-color: {p['bg_input']}; "
+        f"color: {p['text_primary']}; border-radius: 4px; padding: 5px 8px; }}"
+        f"QLineEdit:focus {{ border: 1.5px solid {p['accent']}; }}"
+    )
+
+
+def _preview_readonly_style(theme: str) -> str:
+    p = get_theme_palette(theme)
+    return (
+        f"QLineEdit {{ background: {p['bg_readonly']}; border: 1px solid {p['border_input']}; "
+        f"border-radius: 4px; padding: 7px 10px; font-weight: 600; color: {p['text_primary']}; }}"
+    )
+
+
+def _preview_editable_style(theme: str) -> str:
+    p = get_theme_palette(theme)
+    return (
+        f"QLineEdit {{ background: {p['bg_input']}; border: 1.5px solid {p['accent']}; "
+        f"border-radius: 4px; padding: 7px 10px; font-weight: 600; color: {p['text_primary']}; }}"
+    )
 
 
 class EditPaperDialog(QDialog):
@@ -58,13 +84,18 @@ class EditPaperDialog(QDialog):
         self.setWindowTitle(self._t("edit_title"))
         self.setMinimumWidth(640)
         self.setModal(True)
-        self.setStyleSheet(get_app_stylesheet())
+        self.setStyleSheet(get_app_stylesheet(settings.theme))
+        apply_window_titlebar_theme(self, settings.theme)
 
         self._build_ui()
         self._load_values()
         self._connect_signals()
         self._apply_doc_type_visibility()
         self._refresh_preview()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_window_titlebar_theme(self, self.settings.theme)
 
     def _t(self, key: str, **kwargs) -> str:
         return tr(self.lang, key, **kwargs)
@@ -76,9 +107,6 @@ class EditPaperDialog(QDialog):
 
         header = QFrame()
         header.setObjectName("dialogHeader")
-        header.setStyleSheet(
-            "QFrame#dialogHeader { background: #f8fafc; border: 1px solid #d5dbe3; border-radius: 4px; padding: 8px; }"
-        )
         h_layout = QVBoxLayout(header)
         h_layout.setContentsMargins(10, 8, 10, 8)
         h_layout.setSpacing(3)
@@ -95,32 +123,38 @@ class EditPaperDialog(QDialog):
             source_parts.append(f"DOI: {self.edited_metadata.doi}")
         if self.edited_metadata.isbn:
             source_parts.append(f"ISBN: {self.edited_metadata.isbn}")
+        if self.edited_metadata.paired_main_path:
+            source_parts.append(self._t("si_paired_with", name=Path(self.edited_metadata.paired_main_path).name))
         if self.edited_metadata.title_summarized_by:
             source_parts.append(self._t("edit_shortener", by=self.edited_metadata.title_summarized_by))
         if self.edited_metadata.abstract:
             source_parts.append(self._t("edit_abstract_found"))
         meta_lbl = QLabel("  ·  ".join(source_parts))
-        meta_lbl.setStyleSheet("color: #475569; font-size: 12px;")
+        meta_lbl.setObjectName("subText")
         meta_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         h_layout.addWidget(meta_lbl)
         root.addWidget(header)
 
         self.warning_banner = QLabel()
         self.warning_banner.setWordWrap(True)
-        self.warning_banner.setStyleSheet(
-            "background: #fffbeb; color: #92400e; border: 1px solid #fcd34d; "
-            "border-radius: 4px; padding: 8px 10px; font-size: 12px;"
-        )
+        self.warning_banner.setObjectName("warningBanner")
         root.addWidget(self.warning_banner)
 
         form = QFormLayout()
         form.setSpacing(8)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
+        doc_type_row_w = QWidget()
+        doc_type_row = QHBoxLayout(doc_type_row_w)
+        doc_type_row.setContentsMargins(0, 0, 0, 0)
+        doc_type_row.setSpacing(12)
         self.doc_type_combo = QComboBox()
         self.doc_type_combo.addItem(self._t("edit_type_paper"), DocumentType.PAPER)
         self.doc_type_combo.addItem(self._t("edit_type_book"), DocumentType.BOOK)
-        form.addRow(self._t("edit_doc_type"), self.doc_type_combo)
+        self.is_si_cb = QCheckBox(self._t("edit_is_si"))
+        doc_type_row.addWidget(self.doc_type_combo, 1)
+        doc_type_row.addWidget(self.is_si_cb)
+        form.addRow(self._t("edit_doc_type"), doc_type_row_w)
 
         self.year_edit = QLineEdit()
         self.year_edit.setPlaceholderText(self._t("edit_year_ph"))
@@ -143,9 +177,9 @@ class EditPaperDialog(QDialog):
 
         self.journal_hint_row = QHBoxLayout()
         self.journal_full_lbl = QLabel()
-        self.journal_full_lbl.setStyleSheet("color: #64748b; font-size: 11px;")
+        self.journal_full_lbl.setObjectName("mutedSmall")
         self.remember_journal_cb = QCheckBox(self._t("edit_remember_journal"))
-        self.remember_journal_cb.setStyleSheet("font-size: 11px; color: #334155;")
+        self.remember_journal_cb.setObjectName("smallCheck")
         self.journal_hint_row.addWidget(self.journal_full_lbl, 1)
         self.journal_hint_row.addWidget(self.remember_journal_cb)
         journal_box.addLayout(self.journal_hint_row)
@@ -180,7 +214,7 @@ class EditPaperDialog(QDialog):
 
         title_tools = QHBoxLayout()
         self.title_len_lbl = QLabel()
-        self.title_len_lbl.setStyleSheet("color: #64748b; font-size: 11px;")
+        self.title_len_lbl.setObjectName("mutedSmall")
         self.use_full_title_btn = QPushButton(self._t("edit_use_full"))
         self.use_full_title_btn.setFixedHeight(24)
         llm_ready = (
@@ -202,10 +236,7 @@ class EditPaperDialog(QDialog):
 
         self.full_title_lbl = QLabel()
         self.full_title_lbl.setWordWrap(True)
-        self.full_title_lbl.setStyleSheet(
-            "color: #475569; font-size: 11px; background: #f8fafc; "
-            "border: 1px solid #e2e8f0; border-radius: 4px; padding: 5px 7px;"
-        )
+        self.full_title_lbl.setObjectName("fullTitleBox")
         self.full_title_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         title_box.addWidget(self.full_title_lbl)
         form.addRow(self._t("edit_title_lbl"), title_box)
@@ -214,7 +245,7 @@ class EditPaperDialog(QDialog):
 
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet("color: #e2e8f0;")
+        sep.setObjectName("hDivider")
         root.addWidget(sep)
 
         self.direct_override_cb = QCheckBox(self._t("edit_direct_override"))
@@ -222,10 +253,7 @@ class EditPaperDialog(QDialog):
 
         self.preview_edit = QLineEdit()
         self.preview_edit.setReadOnly(True)
-        self.preview_edit.setStyleSheet(
-            "QLineEdit { background: #f1f5f9; border: 1px solid #cbd5e1; "
-            "border-radius: 4px; padding: 7px 10px; font-weight: 600; color: #0f172a; }"
-        )
+        self.preview_edit.setStyleSheet(_preview_readonly_style(self.settings.theme))
         root.addWidget(QLabel(self._t("edit_preview_lbl")))
         root.addWidget(self.preview_edit)
 
@@ -245,6 +273,7 @@ class EditPaperDialog(QDialog):
 
     def _connect_signals(self) -> None:
         self.doc_type_combo.currentIndexChanged.connect(self._on_doc_type_changed)
+        self.is_si_cb.toggled.connect(self._on_field_changed)
         for edit in (
             self.year_edit,
             self.author_edit,
@@ -270,6 +299,7 @@ class EditPaperDialog(QDialog):
         idx = self.doc_type_combo.findData(m.doc_type)
         if idx >= 0:
             self.doc_type_combo.setCurrentIndex(idx)
+        self.is_si_cb.setChecked(m.is_supplemental)
 
         self.year_edit.setText(m.year)
         self.author_edit.setText(m.first_author)
@@ -322,6 +352,7 @@ class EditPaperDialog(QDialog):
     def _sync_fields_to_metadata(self) -> None:
         m = self.edited_metadata
         m.doc_type = self.doc_type_combo.currentData() or DocumentType.PAPER
+        m.is_supplemental = self.is_si_cb.isChecked()
         m.year = self.year_edit.text().strip()
         m.first_author = self.author_edit.text().strip()
         m.journal = self.journal_edit.text().strip()
@@ -347,9 +378,11 @@ class EditPaperDialog(QDialog):
             "title": self.title_edit,
         }
         missing = self.edited_metadata.missing_fields
+        miss_css = _missing_field_style(self.settings.theme)
+        norm_css = _normal_field_style(self.settings.theme)
         for key, widget in field_widgets.items():
-            widget.setStyleSheet(_MISSING_STYLE if key in missing else _NORMAL_STYLE)
-        self.edition_edit.setStyleSheet(_NORMAL_STYLE)
+            widget.setStyleSheet(miss_css if key in missing else norm_css)
+        self.edition_edit.setStyleSheet(norm_css)
 
         if self.edited_metadata.warnings:
             warn_txt = format_missing_warning(self.lang, missing, self.edited_metadata.doc_type)
@@ -391,17 +424,11 @@ class EditPaperDialog(QDialog):
     def _on_direct_override_toggled(self, checked: bool) -> None:
         self.preview_edit.setReadOnly(not checked)
         if checked:
-            self.preview_edit.setStyleSheet(
-                "QLineEdit { background: #ffffff; border: 1.5px solid #2563eb; "
-                "border-radius: 4px; padding: 7px 10px; font-weight: 600; color: #0f172a; }"
-            )
+            self.preview_edit.setStyleSheet(_preview_editable_style(self.settings.theme))
             if not self.preview_edit.text().strip() or self.preview_edit.text().startswith("("):
                 self.preview_edit.setText(self.item.target_filename or self.item.current_path.name)
         else:
-            self.preview_edit.setStyleSheet(
-                "QLineEdit { background: #f1f5f9; border: 1px solid #cbd5e1; "
-                "border-radius: 4px; padding: 7px 10px; font-weight: 600; color: #0f172a; }"
-            )
+            self.preview_edit.setStyleSheet(_preview_readonly_style(self.settings.theme))
             self.edited_metadata.custom_filename = ""
             self._refresh_preview()
 

@@ -127,6 +127,8 @@ class PaperMetadata:
     language: str = ""  # "de" | "en" | "" (automatisch erkannt)
     page_count: int = 0
     no_text_layer: bool = False
+    is_supplemental: bool = False
+    paired_main_path: str = ""
     title: str = ""
     full_title: str = ""
     abstract: str = ""
@@ -206,6 +208,7 @@ class PaperItem:
 @dataclass
 class AppSettings:
     language: str = "de"
+    theme: str = "light"  # "light" | "dark" | "system"
     online_doi_lookup: bool = True
     max_title_length: int = 70
     always_summarize_from_abstract: bool = False
@@ -216,6 +219,7 @@ class AppSettings:
     journal_strip_dots: bool = False
     edition_format: str = "Auf."  # Deutsch: "Auf." | "Aufl." | "Ed." | "omit"
     edition_format_en: str = "Ed."  # Englisch: "Ed." | "Auf." | "Aufl." | "omit"
+    si_suffix: str = "_SI"  # Anpassbares Suffix für Supplemental Info (z. B. "_SI", "-SI", "_Supp")
     include_year: bool = True
     include_author: bool = True
     include_journal: bool = True

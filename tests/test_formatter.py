@@ -192,3 +192,33 @@ def test_bilingual_book_edition_auto_language_detection():
     custom = AppSettings(edition_format="Aufl.", edition_format_en="omit")
     assert build_filename(de_book, custom) == "2003-Bergmann-Schaefer-Lehrbuch der Experimentalphysik 4-Aufl.2.pdf"
     assert build_filename(en_book, custom) == "2018-Butt-Kappl-Surface and Interfacial Forces.pdf"
+
+
+def test_supplemental_info_suffix_default_and_custom():
+    from renamepaper.formatter import format_si_suffix
+
+    si_paper = PaperMetadata(
+        year="2013",
+        first_author="Li",
+        journal="Lab Chip",
+        volume="13",
+        pages="4400-4408",
+        title="Flow enhanced magnetophoretic separation",
+        is_supplemental=True,
+    )
+    # Standard-Suffix: _SI
+    assert (
+        build_filename(si_paper, AppSettings())
+        == "2013-Li-Lab Chip-13-4400-4408-Flow enhanced magnetophoretic separation_SI.pdf"
+    )
+    # Anpassbare Suffixe inkl. Leerzeichen und Sanitizing
+    assert (
+        build_filename(si_paper, AppSettings(si_suffix="-Supp"))
+        == "2013-Li-Lab Chip-13-4400-4408-Flow enhanced magnetophoretic separation-Supp.pdf"
+    )
+    assert (
+        build_filename(si_paper, AppSettings(si_suffix=" (SI)"))
+        == "2013-Li-Lab Chip-13-4400-4408-Flow enhanced magnetophoretic separation (SI).pdf"
+    )
+    assert format_si_suffix(" _ESI*.pdf ") == "_ESI"
+    assert format_si_suffix("") == "_SI"

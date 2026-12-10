@@ -193,6 +193,22 @@ def format_edition(raw_edition: str, edition_format: str = "Auf.") -> str:
     return sanitize_segment(raw, use_underscores=False)
 
 
+def format_si_suffix(raw_suffix: str | None) -> str:
+    """Bereinigt das konfigurierbare Suffix für Supplemental Info (Standard: '_SI')."""
+    if raw_suffix is None:
+        return "_SI"
+    raw = _BIDI_AND_FORMAT_RE.sub("", str(raw_suffix))
+    leading_space = " " if raw.startswith(" ") else ""
+    s = raw.replace("\u2013", "-").replace("\u2014", "-").replace("\u2212", "-")
+    s = re.sub(r"\.pdf$", "", s.strip(), flags=re.I)
+    s = s.replace("/", "-").replace("\\", "-").replace(":", " ")
+    s = _INVALID_CHARS_RE.sub("", s)
+    s = re.sub(r"\s+", " ", s).rstrip(" .")
+    if not s or not re.search(r"[A-Za-z0-9]", s):
+        return "_SI"
+    return f"{leading_space}{s}" if (leading_space and not s.startswith((" ", "_", "-"))) else s
+
+
 def _resolve_separator(raw_sep: str | None) -> str:
     if raw_sep in ("-", "_", " ", " - "):
         return raw_sep
@@ -318,11 +334,14 @@ def build_filename(
     if not active_items:
         return ""
 
-    # Titel ggf. so kürzen, dass Gesamtdateiname inkl. Pfadlimit passt
+    si_suffix = format_si_suffix(settings.si_suffix) if metadata.is_supplemental else ""
+    si_extra_len = len(si_suffix)
+
+    # Titel ggf. so kürzen, dass Gesamtdateiname inkl. SI-Suffix & Pfadlimit passt
     if any(k == "title" for k, _ in active_items):
         non_title_parts = [v for k, v in active_items if k != "title"]
         sep_count = len(active_items) - 1
-        overhead = sum(len(v) for v in non_title_parts) + sep_count * len(sep) + 4  # + ".pdf"
+        overhead = sum(len(v) for v in non_title_parts) + sep_count * len(sep) + si_extra_len + 4  # + ".pdf"
         allowed_title_len = max(16, max_name_len - overhead)
         trimmed_items: list[str] = []
         for k, v in active_items:
@@ -334,5 +353,8 @@ def build_filename(
         stem = sep.join(trimmed_items)
     else:
         stem = sep.join(v for _, v in active_items)
+
+    if si_suffix and not stem.lower().endswith(si_suffix.lower()):
+        stem = f"{stem}{si_suffix}"
 
     return sanitize_filename(stem)
