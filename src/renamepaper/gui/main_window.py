@@ -10,7 +10,7 @@ import struct
 import subprocess
 import sys
 
-from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QFile, QMimeData, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QBrush,
@@ -277,6 +277,35 @@ def _path_exists_safe(p: Path) -> bool:
         except OSError:
             return False
     return False
+
+
+def _delete_pdf_from_disk(path: Path) -> tuple[bool, str]:
+    """Löscht eine einzelne PDF-Datei sicher vom Datenträger (bevorzugt Papierkorb, sonst unlink)."""
+    if path.suffix.lower() != ".pdf":
+        return False, "Only PDF files can be deleted."
+    io_p = path if path.exists() else _win_io_path(path)
+    if not _path_exists_safe(path):
+        return True, ""
+    try:
+        if io_p.is_dir() or not io_p.is_file():
+            return False, "Target is not a regular PDF file."
+    except OSError as exc:
+        return False, str(exc)
+
+    # 1) Zuerst sauber in den System-Papierkorb verschieben (Windows Recycle Bin / Linux Trash / macOS Trash)
+    trash_arg = _win_strip_extended_prefix(path) if sys.platform == "win32" else str(path)
+    try:
+        if QFile.moveToTrash(trash_arg) and not _path_exists_safe(path):
+            return True, ""
+    except Exception:
+        pass
+
+    # 2) Fallback (z. B. Netzlaufwerke / Cloud-Laufwerke ohne Papierkorb): direktes Löschen
+    try:
+        io_p.unlink()
+        return True, ""
+    except OSError as exc:
+        return False, str(exc)
 
 
 def _has_any_pdf(raw_paths: list[str]) -> bool:
@@ -658,7 +687,7 @@ class MainWindow(QMainWindow):
         self.table.verticalHeader().setVisible(False)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
@@ -1235,14 +1264,95 @@ class MainWindow(QMainWindow):
             else:
                 self._update_summary_and_buttons()
 
+    def _selected_rows(self) -> list[int]:
+        sel_model = self.table.selectionModel()
+        if sel_model is None:
+            return []
+        return sorted({idx.row() for idx in sel_model.selectedRows() if 0 <= idx.row() < len(self.items)})
+
     def _show_context_menu(self, pos: QPoint) -> None:
         row = self.table.rowAt(pos.y())
         if row < 0 or row >= len(self.items):
             return
-        self.table.selectRow(row)
-        item = self.items[row]
+        selected_rows = self._selected_rows()
+        if row not in selected_rows:
+            self.table.selectRow(row)
+            selected_rows = [row]
 
+        multi = len(selected_rows) > 1
         menu = QMenu(self)
+
+        if multi:
+            renamable_rows = [
+                r for r in selected_rows
+                if self.items[r].status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.ERROR)
+            ]
+            if renamable_rows:
+                ren_sel = QAction(self._t("ctx_rename_selected", n=len(renamable_rows)), self)
+                f = ren_sel.font()
+                f.setBold(True)
+                ren_sel.setFont(f)
+                ren_sel.triggered.connect(lambda _c=False, rs=list(renamable_rows): self._rename_rows(rs))
+                menu.addAction(ren_sel)
+
+            checkable_rows = [
+                r for r in selected_rows
+                if self.items[r].status not in (RenameStatus.RENAMED, RenameStatus.UNCHANGED)
+            ]
+            if checkable_rows:
+                if any(not self.items[r].selected for r in checkable_rows):
+                    chk_act = QAction(self._t("ctx_check_selected", n=len(checkable_rows)), self)
+                    chk_act.triggered.connect(lambda _c=False, rs=list(checkable_rows): self._set_rows_checked(rs, True))
+                    menu.addAction(chk_act)
+                if any(self.items[r].selected for r in checkable_rows):
+                    unchk_act = QAction(self._t("ctx_uncheck_selected", n=len(checkable_rows)), self)
+                    unchk_act.triggered.connect(lambda _c=False, rs=list(checkable_rows): self._set_rows_checked(rs, False))
+                    menu.addAction(unchk_act)
+
+            warn_rows = [
+                r for r in selected_rows
+                if self.items[r].metadata.has_unresolved_warnings and self.items[r].status == RenameStatus.WARNING
+            ]
+            if warn_rows:
+                ign_act = QAction(self._t("ctx_ignore_warn_n", n=len(warn_rows)), self)
+                ign_act.triggered.connect(lambda _c=False, rs=list(warn_rows): self._ignore_warnings_rows(rs))
+                menu.addAction(ign_act)
+
+            editable_rows = [r for r in selected_rows if self.items[r].status != RenameStatus.RENAMED]
+            if editable_rows:
+                if any(self.items[r].metadata.doc_type != DocumentType.PAPER for r in editable_rows):
+                    as_paper = QAction(self._t("ctx_as_paper_n", n=len(editable_rows)), self)
+                    as_paper.triggered.connect(
+                        lambda _c=False, rs=list(editable_rows): self._set_doc_type_rows(rs, DocumentType.PAPER)
+                    )
+                    menu.addAction(as_paper)
+                if any(self.items[r].metadata.doc_type != DocumentType.BOOK for r in editable_rows):
+                    as_book = QAction(self._t("ctx_as_book_n", n=len(editable_rows)), self)
+                    as_book.triggered.connect(
+                        lambda _c=False, rs=list(editable_rows): self._set_doc_type_rows(rs, DocumentType.BOOK)
+                    )
+                    menu.addAction(as_book)
+
+                reanalyze_n = QAction(self._t("ctx_reanalyze_n", n=len(editable_rows)), self)
+                reanalyze_n.triggered.connect(
+                    lambda _c=False, ids=[self.items[r].id for r in editable_rows]: self._reanalyze_item_ids(ids)
+                )
+                menu.addAction(reanalyze_n)
+
+            menu.addSeparator()
+
+            remove_action = QAction(self._t("ctx_remove_n", n=len(selected_rows)), self)
+            remove_action.triggered.connect(lambda _c=False, rs=list(selected_rows): self._remove_rows(rs))
+            menu.addAction(remove_action)
+
+            delete_action = QAction(self._t("ctx_delete_disk_n", n=len(selected_rows)), self)
+            delete_action.triggered.connect(lambda _c=False, rs=list(selected_rows): self._delete_rows_from_disk(rs))
+            menu.addAction(delete_action)
+
+            menu.exec(self.table.viewport().mapToGlobal(pos))
+            return
+
+        item = self.items[row]
 
         edit_action = QAction(self._t("ctx_edit"), self)
         f = edit_action.font()
@@ -1334,7 +1444,70 @@ class MainWindow(QMainWindow):
         remove_action.triggered.connect(lambda: self._remove_row(row))
         menu.addAction(remove_action)
 
+        delete_action = QAction(self._t("ctx_delete_disk"), self)
+        delete_action.triggered.connect(lambda: self._delete_rows_from_disk([row]))
+        menu.addAction(delete_action)
+
         menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _set_rows_checked(self, rows: list[int], checked: bool) -> None:
+        for r in rows:
+            if 0 <= r < len(self.items):
+                it = self.items[r]
+                if it.status not in (RenameStatus.RENAMED, RenameStatus.UNCHANGED):
+                    it.selected = checked
+                    self._populate_row(r, it)
+        self._update_summary_and_buttons()
+
+    def _ignore_warnings_rows(self, rows: list[int]) -> None:
+        for r in rows:
+            if 0 <= r < len(self.items):
+                item = self.items[r]
+                item.metadata.warnings_ignored = True
+                self._recompute_item_status(item)
+                self._populate_row(r, item)
+        self._update_summary_and_buttons()
+
+    def _set_doc_type_rows(self, rows: list[int], doc_type: DocumentType) -> None:
+        for r in rows:
+            if 0 <= r < len(self.items):
+                item = self.items[r]
+                if item.status == RenameStatus.RENAMED:
+                    continue
+                item.metadata.doc_type = doc_type
+                item.metadata.warnings_ignored = False
+                item.target_filename = (
+                    build_filename(item.metadata, self.settings, parent_dir=item.current_path.parent)
+                    or item.current_path.name
+                )
+                self._recompute_item_status(item)
+                self._populate_row(r, item)
+        self._update_summary_and_buttons()
+
+    def _reanalyze_item_ids(self, item_ids: list[str]) -> None:
+        jobs: list[tuple[str, Path]] = []
+        for iid in item_ids:
+            row, item = self._find_item(iid)
+            if item is None or row is None or item.status == RenameStatus.RENAMED:
+                continue
+            item.status = RenameStatus.ANALYZING
+            item.status_message = self._t("analyzing_msg")
+            self._populate_row(row, item)
+            jobs.append((item.id, item.current_path))
+        if jobs:
+            self.scheduler.enqueue_many(jobs, self.settings, self.custom_journals)
+            self._update_summary_and_buttons()
+
+    def _rename_rows(self, rows: list[int]) -> None:
+        candidates = [
+            self.items[r]
+            for r in rows
+            if 0 <= r < len(self.items)
+            and self.items[r].status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.ERROR)
+        ]
+        if not candidates:
+            return
+        self._confirm_and_rename_candidates(candidates)
 
     def _ignore_warning(self, row: int) -> None:
         item = self.items[row]
@@ -1528,7 +1701,9 @@ class MainWindow(QMainWindow):
         ]
         if not candidates:
             return
+        self._confirm_and_rename_candidates(candidates)
 
+    def _confirm_and_rename_candidates(self, candidates: list[PaperItem]) -> None:
         warn_items = [it for it in candidates if it.metadata.has_unresolved_warnings]
         if warn_items and self.settings.confirm_on_warnings:
             preview_lines = "\n".join(
@@ -1758,17 +1933,102 @@ class MainWindow(QMainWindow):
     # --- Listenverwaltung & Einstellungen ---
 
     def _remove_selected_row(self) -> None:
-        row = self.table.currentRow()
-        if 0 <= row < len(self.items):
-            self._remove_row(row)
+        rows = self._selected_rows()
+        if not rows:
+            cur = self.table.currentRow()
+            if 0 <= cur < len(self.items):
+                rows = [cur]
+        if rows:
+            self._remove_rows(rows)
 
     def _remove_row(self, row: int) -> None:
-        if 0 <= row < len(self.items):
-            removed = self.items.pop(row)
+        self._remove_rows([row])
+
+    def _remove_rows(self, rows: list[int]) -> None:
+        valid = sorted({r for r in rows if 0 <= r < len(self.items)}, reverse=True)
+        if not valid:
+            return
+        for r in valid:
+            removed = self.items.pop(r)
             self.scheduler.remove_item(removed.id)
-            self.table.removeRow(row)
-            self._save_pending_renames()
-            self._update_summary_and_buttons()
+            self.table.removeRow(r)
+        self._save_pending_renames()
+        self._update_summary_and_buttons()
+
+    def _confirm_delete_from_disk(self, targets: list[PaperItem]) -> bool:
+        """Zeigt eine ausdrückliche Warnung vor dem Löschen vom Datenträger (Standard-Button: Abbrechen)."""
+        if len(targets) == 1:
+            preview = f"• {targets[0].current_path.name}\n({targets[0].current_path.parent})"
+            headline = self._t("del_disk_text_one")
+        else:
+            lines = [f"• {it.current_path.name}" for it in targets[:8]]
+            if len(targets) > 8:
+                lines.append(self._t("warn_dialog_more", n=len(targets) - 8))
+            preview = "\n".join(lines)
+            headline = self._t("del_disk_text_many", n=len(targets))
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(self._t("del_disk_title"))
+        box.setText(headline)
+        box.setInformativeText(self._t("del_disk_body", files=preview))
+        delete_btn = box.addButton(self._t("del_disk_confirm_btn"), QMessageBox.ButtonRole.DestructiveRole)
+        cancel_btn = box.addButton(self._t("btn_cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_btn)
+        box.setEscapeButton(cancel_btn)
+        box.exec()
+        return box.clickedButton() == delete_btn
+
+    def _delete_rows_from_disk(self, rows: list[int]) -> None:
+        valid = sorted({r for r in rows if 0 <= r < len(self.items)})
+        if not valid:
+            return
+        targets = [self.items[r] for r in valid]
+        if not self._confirm_delete_from_disk(targets):
+            return
+
+        failed: list[str] = []
+        deleted_keys: set[str] = set()
+
+        for r in reversed(valid):
+            item = self.items[r]
+            self.scheduler.remove_item(item.id)
+            ok, err = _delete_pdf_from_disk(item.current_path)
+            if ok:
+                try:
+                    deleted_keys.add(os.path.normcase(str(item.current_path.resolve())))
+                except OSError:
+                    deleted_keys.add(os.path.normcase(os.path.abspath(str(item.current_path))))
+                self.items.pop(r)
+                self.table.removeRow(r)
+            else:
+                failed.append(f"• {item.current_path.name}: {err}")
+
+        # Gelöschte Dateien aus dem Undo-Stack entfernen
+        if deleted_keys and self.undo_stack:
+            cleaned_stack: list[list[tuple[Path, Path]]] = []
+            for batch in self.undo_stack:
+                kept = []
+                for new_p, old_p in batch:
+                    try:
+                        k_new = os.path.normcase(str(new_p.resolve()))
+                    except OSError:
+                        k_new = os.path.normcase(os.path.abspath(str(new_p)))
+                    if k_new not in deleted_keys:
+                        kept.append((new_p, old_p))
+                if kept:
+                    cleaned_stack.append(kept)
+            self.undo_stack = cleaned_stack
+
+        self._save_pending_renames()
+        self._update_summary_and_buttons()
+
+        if failed:
+            QMessageBox.warning(
+                self,
+                self._t("del_disk_err_title"),
+                self._t("del_disk_err_body", failed="\n".join(failed)),
+            )
 
     def _clear_done_items(self) -> None:
         for row in range(len(self.items) - 1, -1, -1):

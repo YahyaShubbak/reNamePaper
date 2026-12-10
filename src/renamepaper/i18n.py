@@ -103,11 +103,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tip_full_title": "Voller Titel: {title}",
         "ctx_edit": "Bearbeiten…",
         "ctx_rename_one": "Nur diese Datei umbenennen",
+        "ctx_rename_selected": "Ausgewählte umbenennen ({n})",
+        "ctx_check_selected": "Ausgewählte anhaken ({n})",
+        "ctx_uncheck_selected": "Ausgewählte abhaken ({n})",
         "ctx_ignore_warn": "Warnung ignorieren",
+        "ctx_ignore_warn_n": "Warnungen ignorieren ({n})",
         "ctx_retry_lock": "Umbenennen jetzt erneut versuchen",
         "ctx_cancel_wait": "Warten auf Schließen abbrechen",
         "ctx_as_paper": "Als Paper behandeln",
+        "ctx_as_paper_n": "Als Paper behandeln ({n})",
         "ctx_as_book": "Als Buch behandeln",
+        "ctx_as_book_n": "Als Buch behandeln ({n})",
         "ctx_mark_si": "Als Supplemental Info (SI) markieren",
         "ctx_unmark_si": "Nicht als Supplemental Info markieren",
         "ctx_link_main": "Mit Hauptpaper verknüpfen…",
@@ -115,10 +121,28 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "link_main_dialog_title": "Zugehöriges Hauptpaper auswählen",
         "link_main_self_warn": "Eine Datei kann nicht mit sich selbst verknüpft werden.",
         "ctx_reanalyze": "Erneut analysieren",
+        "ctx_reanalyze_n": "Erneut analysieren ({n})",
         "ctx_open_pdf": "PDF öffnen",
         "ctx_reveal_win": "Im Explorer anzeigen",
         "ctx_reveal_unix": "Im Dateimanager anzeigen",
         "ctx_remove": "Aus Liste entfernen",
+        "ctx_remove_n": "Aus Liste entfernen ({n})",
+        "ctx_delete_disk": "Vom Datenträger löschen…",
+        "ctx_delete_disk_n": "Vom Datenträger löschen ({n})…",
+        "del_disk_title": "Vom Datenträger löschen",
+        "del_disk_text_one": "Möchtest du diese PDF-Datei wirklich vom Datenträger löschen?",
+        "del_disk_text_many": "Möchtest du diese {n} PDF-Dateien wirklich vom Datenträger löschen?",
+        "del_disk_body": (
+            "{files}\n\n"
+            "Die Datei(en) werden in den Papierkorb verschoben (sofern vom Laufwerk unterstützt; "
+            "auf Netz- oder Cloud-Laufwerken ggf. dauerhaft gelöscht) und aus der Liste entfernt. "
+            "Rückgängig in ReNamePaper ist danach nicht möglich."
+        ),
+        "del_disk_confirm_btn": "Vom Datenträger löschen",
+        "del_disk_err_title": "Löschen fehlgeschlagen",
+        "del_disk_err_body": (
+            "Folgende Datei(en) konnten nicht gelöscht werden (ggf. noch im PDF-Reader geöffnet):\n\n{failed}"
+        ),
         "already_renamed_title": "Bereits umbenannt",
         "already_renamed_body": "Diese Datei wurde bereits umbenannt in:\n{name}",
         "file_missing_title": "Datei fehlt",
@@ -430,11 +454,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tip_full_title": "Full title: {title}",
         "ctx_edit": "Edit…",
         "ctx_rename_one": "Rename this file only",
+        "ctx_rename_selected": "Rename selected ({n})",
+        "ctx_check_selected": "Check selected ({n})",
+        "ctx_uncheck_selected": "Uncheck selected ({n})",
         "ctx_ignore_warn": "Ignore warning",
+        "ctx_ignore_warn_n": "Ignore warnings ({n})",
         "ctx_retry_lock": "Retry rename now",
         "ctx_cancel_wait": "Cancel waiting for close",
         "ctx_as_paper": "Treat as Paper",
+        "ctx_as_paper_n": "Treat as Paper ({n})",
         "ctx_as_book": "Treat as Book",
+        "ctx_as_book_n": "Treat as Book ({n})",
         "ctx_mark_si": "Mark as Supplemental Info (SI)",
         "ctx_unmark_si": "Unmark as Supplemental Info",
         "ctx_link_main": "Link to Main Paper…",
@@ -442,10 +472,28 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "link_main_dialog_title": "Select Matching Main Paper",
         "link_main_self_warn": "A file cannot be linked to itself.",
         "ctx_reanalyze": "Re-analyze",
+        "ctx_reanalyze_n": "Re-analyze ({n})",
         "ctx_open_pdf": "Open PDF",
         "ctx_reveal_win": "Show in Explorer",
         "ctx_reveal_unix": "Show in File Manager",
         "ctx_remove": "Remove from list",
+        "ctx_remove_n": "Remove from list ({n})",
+        "ctx_delete_disk": "Delete from disk…",
+        "ctx_delete_disk_n": "Delete from disk ({n})…",
+        "del_disk_title": "Delete from Disk",
+        "del_disk_text_one": "Do you really want to delete this PDF file from disk?",
+        "del_disk_text_many": "Do you really want to delete these {n} PDF files from disk?",
+        "del_disk_body": (
+            "{files}\n\n"
+            "The file(s) will be moved to the Recycle Bin / Trash (if supported by the drive; "
+            "otherwise permanently deleted) and removed from the list. "
+            "ReNamePaper's Undo cannot restore deleted files."
+        ),
+        "del_disk_confirm_btn": "Delete from Disk",
+        "del_disk_err_title": "Delete Failed",
+        "del_disk_err_body": (
+            "The following file(s) could not be deleted (they may still be open in a PDF reader):\n\n{failed}"
+        ),
         "already_renamed_title": "Already Renamed",
         "already_renamed_body": "This file has already been renamed to:\n{name}",
         "file_missing_title": "File Missing",

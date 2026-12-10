@@ -689,3 +689,77 @@ def test_reveal_in_explorer_handles_spaces_commas_and_fallback_quoting(tmp_path:
     assert '"/select,' not in cmd
     assert str(pdf) in cmd
     win.close()
+
+
+def test_multiselect_and_delete_from_disk_with_confirmation(tmp_path: Path, monkeypatch):
+    from PySide6.QtCore import QItemSelectionModel
+    from PySide6.QtWidgets import QAbstractItemView
+    import renamepaper.gui.main_window as mw_mod
+
+    _ensure_qapp()
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    store.save_settings(AppSettings(language="de", local_llm_enabled=False))
+    win = MainWindow(config_store=store)
+
+    assert win.table.selectionMode() == QAbstractItemView.SelectionMode.ExtendedSelection
+
+    pdfs = []
+    for i in range(4):
+        p = tmp_path / f"paper_{i}.pdf"
+        p.write_bytes(b"%PDF-1.4")
+        pdfs.append(p)
+        item = PaperItem(original_path=p)
+        item.status = RenameStatus.READY
+        item.target_filename = f"2024-Author-Nature-1-{i}-Title.pdf"
+        win.items.append(item)
+        win.table.insertRow(i)
+        win._populate_row(i, item)
+
+    # Mehrfachauswahl (wie Strg+Klick auf Zeilen 0 und 2)
+    sel = win.table.selectionModel()
+    assert sel is not None
+    sel.select(
+        win.table.model().index(0, 0),
+        QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+    )
+    sel.select(
+        win.table.model().index(2, 0),
+        QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+    )
+    assert win._selected_rows() == [0, 2]
+
+    # Sicherheits-Guard: Nicht-PDFs dürfen niemals gelöscht werden
+    txt = tmp_path / "notes.txt"
+    txt.write_text("keep", encoding="utf-8")
+    ok_txt, _ = mw_mod._delete_pdf_from_disk(txt)
+    assert ok_txt is False
+    assert txt.exists()
+
+    # 1) Warnung abgebrochen -> Dateien bleiben auf Datenträger UND in Liste
+    monkeypatch.setattr(win, "_confirm_delete_from_disk", lambda _targets: False)
+    win._delete_rows_from_disk([0, 2])
+    assert len(win.items) == 4
+    assert all(p.exists() for p in pdfs)
+
+    # 2) Warnung bestätigt -> nur ausgewählte PDFs werden gelöscht und aus Liste + Undo-Stack entfernt
+    win.undo_stack.append([(pdfs[0], tmp_path / "old_0.pdf"), (pdfs[1], tmp_path / "old_1.pdf")])
+    # moveToTrash im Test auf direktes unlink-Fallback prüfen (ohne echten Benutzer-Papierkorb zu füllen)
+    monkeypatch.setattr(mw_mod.QFile, "moveToTrash", staticmethod(lambda _p: False))
+    monkeypatch.setattr(win, "_confirm_delete_from_disk", lambda targets: len(targets) == 2)
+    win._delete_rows_from_disk([0, 2])
+
+    assert not pdfs[0].exists()
+    assert pdfs[1].exists()
+    assert not pdfs[2].exists()
+    assert pdfs[3].exists()
+    assert [it.current_path for it in win.items] == [pdfs[1], pdfs[3]]
+    assert win.table.rowCount() == 2
+    assert win.undo_stack == [[(pdfs[1], tmp_path / "old_1.pdf")]]
+
+    # 3) Entf-Taste entfernt mehrere markierte Zeilen nur aus der Liste (lässt Dateien auf Datenträger!)
+    win.table.selectAll()
+    assert win._selected_rows() == [0, 1]
+    win._remove_selected_row()
+    assert len(win.items) == 0
+    assert pdfs[1].exists() and pdfs[3].exists()
+    win.close()
