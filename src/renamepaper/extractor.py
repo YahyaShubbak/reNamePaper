@@ -1,5 +1,5 @@
 """Hybrid-Metadatenextraktor für Paper & Bücher:
-Lokale PDF-Analyse (PyMuPDF) + PII/DOI-Erkennung + Crossref + Qwen3.5-2B KI-Fallback + Offline-Heuristik.
+Lokale PDF-Analyse (PyMuPDF) + DOI/PII (Crossref) + ISBN (DNB / Open Library) + Qwen3.5-2B KI-Fallback.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from .title_shortener import clean_raw_title, summarize_title_detailed
 
 USER_AGENT = f"ReNamePaper/{__version__} (https://github.com/YahyaShubbak/reNamePaper)"
 _MAX_XMP_BYTES = 512 * 1024
+_MAX_DNB_XML_BYTES = 256 * 1024
 
 
 class _CrossrefRateLimiter:
@@ -57,11 +58,12 @@ class _CrossrefRateLimiter:
 
 
 _CROSSREF_LIMITER = _CrossrefRateLimiter()
+_ISBN_LIMITER = _CrossrefRateLimiter(min_interval_sec=0.15)
 
 
 @dataclass
 class FastExtractionResult:
-    """Zwischenergebnis aus Stufe 1 (schnelle PyMuPDF- & Crossref-Analyse ohne lokale KI)."""
+    """Zwischenergebnis aus Stufe 1 (schnelle PyMuPDF-, DOI- & ISBN-Analyse ohne lokale KI)."""
 
     metadata: PaperMetadata
     needs_ai_metadata: bool = False
@@ -69,6 +71,7 @@ class FastExtractionResult:
     front_matter_text: str = ""
     has_local_journal_cite: bool = False
     from_crossref: bool = False
+    from_verified_online: bool = False
 
     @property
     def needs_ai(self) -> bool:
@@ -87,7 +90,54 @@ _ELSEVIER_OLD_PII_RE = re.compile(
 )
 _ARXIV_RE = re.compile(r"\barXiv\s*:\s*(\d{4}\.\d{4,5}(?:v\d+)?)\b", re.I)
 _ISBN_RE = re.compile(
-    r"\b(?:e-?ISBN(?:-1[03])?|ISBN(?:-1[03])?)\s*[:#]?\s*((?:97[89][-\s]?)?(?:\d[-\s]?){9}[\dX])\b",
+    r"\b(?P<label>e-?ISBN(?:-1[03])?|ISBN(?:-1[03])?)\s*[:#]?\s*(?P<num>(?:97[89][-\s]?)?(?:\d[-\s]?){9}[\dX])\b",
+    re.I,
+)
+_ISBN_BARE_13_RE = re.compile(r"\b(97[89][-\s]?(?:\d[-\s]?){9}\d)\b")
+_ISBN_BARE_10_RE = re.compile(r"\b(\d{9}[\dX])\b", re.I)
+
+# Offensichtliche Nicht-Autoren (Stoppwörter, Verlage, Untertitel-Wörter, generische Konten)
+_INVALID_AUTHOR_TOKENS: set[str] = {
+    # Generische Konten & Tools
+    "admin", "administrator", "user", "owner", "unknown", "anonymous", "author", "editor", "editors",
+    "ebrary", "adobe", "acrobat", "microsoft", "latex", "tex", "pdfsharp", "scanner", "archive",
+    "scribe", "unse", "inc", "llc", "gmbh", "ltd", "corp", "corporation",
+    # Verlage & Imprints
+    "press", "publisher", "publishers", "publications", "publishing", "verlag",
+    "springer", "wiley", "wiley-vch", "vch", "elsevier", "academic", "cambridge",
+    "oxford", "gruyter", "noyes", "andrew", "kluwer", "mcgraw-hill", "prentice", "hanser",
+    "teubner", "vieweg", "oldenbourg", "spektrum", "world", "scientific",
+    # Untertitel-, Fach- & Organisationswörter
+    "principles", "methods", "techniques", "processes", "applications", "equipment",
+    "introduction", "fundamentals", "basics", "theory", "handbook", "textbook", "manual",
+    "guide", "edition", "volume", "chapter", "part", "series", "monograph", "preface",
+    "contents", "index", "abstract", "summary", "overview", "perspective", "constants",
+    "department", "institute", "university", "college", "school", "research", "center",
+    "centre", "laboratory", "faculty", "society", "foundation", "group",
+    "physics", "chemistry", "engineering", "materials", "science", "technology",
+    "solids", "molecules", "atoms", "forces", "surfaces", "magnetism", "deposition",
+    "films", "thin", "film", "interfacial", "intermolecular", "surface", "dynamical",
+    # Präpositionen & Funktionswörter (EN/DE)
+    "in", "of", "on", "at", "to", "by", "for", "from", "with", "and", "or", "the", "a", "an",
+    "as", "into", "over", "under", "between", "through", "about", "after", "before",
+    "der", "die", "das", "den", "dem", "des", "und", "oder", "von", "vom", "für", "fuer",
+    "mit", "über", "ueber", "zur", "zum", "aus", "bei", "im", "am", "ein", "eine",
+}
+
+# Verlagslogos & Nicht-Titel nach Entfernen von Leer-/Sonderzeichen (fängt z.B. "WI LEY•VCH" ab)
+_PUBLISHER_NORMALIZED_TITLES: set[str] = {
+    "wiley", "wileyvch", "johnwiley", "johnwileysons", "wileyinterscience",
+    "springer", "springerverlag", "springerheidelberg", "elsevier", "academicpress",
+    "williamandrew", "degruyter", "walterdegruyter", "noyespublications",
+    "cambridgeuniversitypress", "oxforduniversitypress", "mcgrawhill", "prenticehall",
+    "kluwer", "kluweracademic", "worldscientific", "crcpress", "taylorfrancis",
+    "contents", "tableofcontents", "preface", "foreword", "acknowledgments",
+    "acknowledgements", "index", "fundamentalconstants", "thispageintentionallyleftblank",
+}
+
+# Explizite Herausgeber-/Autorenzeilen auf Buch-Titelseiten
+_BOOK_EDITOR_LINE_RE = re.compile(
+    r"(?:^|\n)\s*(?:Edited\s+by|Editors?\s*:|Herausgegeben\s+von|Hrsg\.?\s*:?)\s*([^\n]{3,120})",
     re.I,
 )
 
@@ -216,6 +266,7 @@ class _PdfRawInfo:
     last_page_text: str = ""
     page_count: int = 0
     is_cover_page: bool = False
+    total_front_chars: int = 0
 
 
 def clean_doi(raw_doi: str) -> str:
@@ -268,9 +319,60 @@ def normalize_surname(raw_name: str) -> str:
     return candidate
 
 
+def _is_plausible_author(surname: str) -> bool:
+    """Prüft, ob ein erkannter Autoren-Nachname plausibel ist (filtert Encoding-Müll, Verlage, Stoppwörter)."""
+    if not surname:
+        return False
+    s = surname.strip()
+    if len(s) < 2 or len(s) > 48:
+        return False
+    # Ziffern oder kaputtes Font-Encoding wie "48=8ab@0b@" sofort ablehnen
+    if re.search(r"[0-9=@<>\{\}\[\]~^|\\/_*#$%+?!;:\"()]", s):
+        return False
+    letters = sum(1 for ch in s if ch.isalpha())
+    if letters < 2 or (letters / len(s)) < 0.72:
+        return False
+
+    tokens = [tok for tok in re.split(r"[\s\-]+", s) if tok]
+    if not tokens:
+        return False
+    non_particle_tokens = [tok for tok in tokens if tok.lower() not in _SURNAME_PARTICLES]
+    if not non_particle_tokens:
+        return False
+    if not any(tok[0].isupper() for tok in non_particle_tokens):
+        return False
+    if any(tok.lower() in _INVALID_AUTHOR_TOKENS for tok in non_particle_tokens):
+        return False
+    if s.lower() in _INVALID_AUTHOR_TOKENS:
+        return False
+    return True
+
+
+def _is_plausible_title(title: str) -> bool:
+    """Prüft, ob ein extrahierter Titel plausibel ist (filtert OCR-Müll und Verlagslogos wie 'WI LEY•VCH')."""
+    t = clean_raw_title(title)
+    if len(t) < 4:
+        return False
+    if _JUNK_PDF_TITLE_RE.match(t) or _NON_TITLE_PATTERNS.match(t):
+        return False
+    norm_alpha = re.sub(r"[^a-z]", "", t.lower())
+    if len(norm_alpha) < 3 or norm_alpha in _PUBLISHER_NORMALIZED_TITLES:
+        return False
+    if not re.search(r"[A-Za-z\u00C0-\u017F]{4,}", t):
+        return False
+    alnum_spaces = sum(1 for ch in t if ch.isalnum() or ch.isspace() or ch in "-:,.'()&/")
+    if (alnum_spaces / len(t)) < 0.72:
+        return False
+    return True
+
+
 def _format_book_authors(author_surnames: list[str]) -> str:
     """Formatiert Buchautoren: bei genau 2 Autoren 'Autor1-Autor2' (z.B. Bergmann-Schaefer), sonst Erstautor."""
-    cleaned = [normalize_surname(a) for a in author_surnames if normalize_surname(a)]
+    cleaned: list[str] = []
+    for raw_a in author_surnames:
+        s = normalize_surname(raw_a)
+        if s and _is_plausible_author(s) and s not in cleaned:
+            cleaned.append(s)
     if not cleaned:
         return ""
     if len(cleaned) == 2 and cleaned[0].lower() != cleaned[1].lower():
@@ -283,7 +385,7 @@ def _extract_first_author_from_line(author_line: str) -> str:
     if not author_line:
         return ""
     line = re.sub(r"\s+", " ", author_line).strip()
-    line = re.sub(r"^(?:by|von)\s+", "", line, flags=re.I)
+    line = re.sub(r"^(?:edited\s+by|editors?\s*:|herausgegeben\s+von|by|von)\s+", "", line, flags=re.I)
     cleaned = re.sub(r"\s+[a-z](?:,[a-z*n]+)+", "", line)
     cleaned = re.sub(r"\s+[a-z]\b(?=\s*[,;])", "", cleaned)
     cleaned = re.sub(r"[\*\u2020\u2021\u00a7~$']", "", cleaned)
@@ -294,7 +396,7 @@ def _extract_first_author_from_line(author_line: str) -> str:
         p = part.strip()
         if re.search(r"[A-Za-z\u00C0-\u017F]{2,}", p):
             surname = normalize_surname(p)
-            if surname and len(surname) >= 2:
+            if surname and _is_plausible_author(surname):
                 return surname
     return ""
 
@@ -304,12 +406,13 @@ def _extract_all_authors_from_line(author_line: str) -> list[str]:
     if not author_line:
         return []
     line = re.sub(r"\s+", " ", author_line).strip()
+    line = re.sub(r"^(?:edited\s+by|editors?\s*:|herausgegeben\s+von|by|von)\s+", "", line, flags=re.I)
     parts = re.split(r"\s*;\s*|\s*,\s*|\s+and\s+|\s*&\s*|\s*·\s*", line)
     surnames: list[str] = []
     for p in parts:
         if re.search(r"[A-Za-z\u00C0-\u017F]{2,}", p):
             s = normalize_surname(p)
-            if s and len(s) >= 2 and s not in surnames:
+            if s and _is_plausible_author(s) and s not in surnames:
                 surnames.append(s)
     return surnames
 
@@ -378,7 +481,7 @@ def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
         except Exception:
             pass
 
-        # Bei Büchern (>= 40 Seiten) oder gescannten leeren Titelseiten bis zu 8 Front-Seiten lesen
+        # Bei Büchern (>= 40 Seiten) oder gescannten leeren Titelseiten bis zu 10 Front-Seiten lesen
         initial_pages = min(raw.page_count, 3)
         for idx in range(initial_pages):
             page = doc[idx]
@@ -391,7 +494,7 @@ def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
 
         low_front_text = sum(len(t.strip()) for t in raw.page_texts[:2]) < 250
         if raw.page_count >= 40 or low_front_text:
-            extra_limit = min(raw.page_count, 8)
+            extra_limit = min(raw.page_count, 10)
             for idx in range(initial_pages, extra_limit):
                 page = doc[idx]
                 raw.page_texts.append(page.get_text("text") or "")
@@ -403,6 +506,8 @@ def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
 
         if raw.page_count >= 2:
             raw.last_page_text = doc[raw.page_count - 1].get_text("text") or ""
+
+    raw.total_front_chars = sum(len(t.strip()) for t in raw.page_texts)
 
     if raw.page_texts:
         p1 = raw.page_texts[0]
@@ -436,21 +541,76 @@ def _extract_elsevier_pii_as_doi(raw: _PdfRawInfo) -> str:
     return ""
 
 
-def extract_isbn(raw: _PdfRawInfo) -> str:
-    """Extrahiert eine ISBN-13 oder ISBN-10 aus PDF-Metadaten oder den Front-Seiten."""
+def clean_isbn(raw_isbn: str) -> str:
+    """Normalisiert eine ISBN auf Ziffern (und ggf. abschließendes 'X')."""
+    if not raw_isbn:
+        return ""
+    return re.sub(r"[^0-9Xx]", "", raw_isbn).upper()
+
+
+def is_valid_isbn(raw_isbn: str) -> bool:
+    """Prüft eine ISBN-13 (Mod 10) oder ISBN-10 (Mod 11) anhand der offiziellen Prüfziffer."""
+    code = clean_isbn(raw_isbn)
+    if len(code) == 13:
+        if not code.isdigit() or not code.startswith(("978", "979")):
+            return False
+        total = sum(int(ch) * (1 if idx % 2 == 0 else 3) for idx, ch in enumerate(code))
+        return total % 10 == 0
+    if len(code) == 10:
+        if not code[:9].isdigit() or (not code[9].isdigit() and code[9] != "X"):
+            return False
+        total = sum((10 - idx) * (10 if ch == "X" else int(ch)) for idx, ch in enumerate(code))
+        return total % 11 == 0
+    return False
+
+
+def extract_isbns(raw: _PdfRawInfo) -> list[str]:
+    """Extrahiert alle prüfsummen-validierten ISBNs (Print-ISBN-13 zuerst, dann Print-10, dann e-ISBNs)."""
+    candidates: list[tuple[int, str]] = []
+    seen: set[str] = set()
+
+    def _add(raw_num: str, *, is_ebook: bool = False) -> None:
+        code = clean_isbn(raw_num)
+        if not code or code in seen or not is_valid_isbn(code):
+            return
+        seen.add(code)
+        # Priorität: 0 = Print ISBN-13, 1 = Print ISBN-10, 2 = e-ISBN-13, 3 = e-ISBN-10
+        prio = (2 if is_ebook else 0) + (0 if len(code) == 13 else 1)
+        candidates.append((prio, code))
+
     if raw.xmp.get("isbn"):
-        return raw.xmp["isbn"].strip()
+        _add(raw.xmp["isbn"])
+
     for field_name in ("keywords", "subject", "title"):
         val = raw.pdf_info.get(field_name, "")
-        if val:
-            m = _ISBN_RE.search(val)
-            if m:
-                return re.sub(r"\s+", "", m.group(1))
-    for txt in raw.page_texts[:8]:
-        m = _ISBN_RE.search(txt)
-        if m:
-            return re.sub(r"\s+", "", m.group(1))
-    return ""
+        if not val:
+            continue
+        for m in _ISBN_RE.finditer(val):
+            _add(m.group("num"), is_ebook=m.group("label").lower().startswith("e"))
+        if field_name == "keywords":
+            for m13 in _ISBN_BARE_13_RE.finditer(val):
+                _add(m13.group(1))
+            for m10 in _ISBN_BARE_10_RE.finditer(val):
+                _add(m10.group(1))
+
+    for txt in raw.page_texts[:10]:
+        for m in _ISBN_RE.finditer(txt):
+            label = m.group("label").lower()
+            ctx_before = txt[max(0, m.start() - 32) : m.start()].lower()
+            ctx_after = txt[m.end() : min(len(txt), m.end() + 28)].lower()
+            is_eb = label.startswith("e") or bool(
+                re.search(r"\b(?:e-?pdf|e-?pub|e-?book|obook|electronic|online)\b", ctx_before + " " + ctx_after)
+            )
+            _add(m.group("num"), is_ebook=is_eb)
+
+    candidates.sort(key=lambda item: item[0])
+    return [code for _, code in candidates]
+
+
+def extract_isbn(raw: _PdfRawInfo) -> str:
+    """Extrahiert die beste (priorisierte, gültige) ISBN-13 oder ISBN-10 aus Metadaten oder Front-Seiten."""
+    isbns = extract_isbns(raw)
+    return isbns[0] if isbns else ""
 
 
 def extract_doi(raw: _PdfRawInfo) -> str:
@@ -638,6 +798,318 @@ def _parse_crossref_message(msg: dict[str, Any], doi: str) -> dict[str, Any]:
     }
 
 
+def _clean_dnb_creator(raw_creator: str) -> tuple[str, int]:
+    """Bereinigt einen DNB-Creator-String ('Butt, Hans-Jürgen [Verfasser]') und liefert (Nachname, Priorität)."""
+    s = (raw_creator or "").strip().lstrip("[").strip()
+    low = s.lower()
+    if "verfasser" in low or "author" in low:
+        prio = 0
+    elif "herausgeber" in low or "editor" in low:
+        prio = 1
+    else:
+        prio = 2
+    s = re.sub(r"\[[^\]]*\]", "", s)
+    s = re.sub(r"\b(?:Verfasser|Herausgeber|Mitwirkender|Sonstige|Beiträger|Beitraeger|Hrsg\.?)\b\]?", "", s, flags=re.I)
+    s = s.strip(" [](),;.")
+    surname = normalize_surname(s)
+    if not _is_plausible_author(surname):
+        return "", prio
+    return surname, prio
+
+
+def _parse_dnb_oai_dc(xml_str: str, isbn: str) -> dict[str, Any] | None:
+    """Parst einen DNB-SRU oai_dc-Datensatz sicher (mit Größen- & DTD-Schutz)."""
+    if not xml_str or len(xml_str) > _MAX_DNB_XML_BYTES:
+        return None
+    upper = xml_str.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        return None
+    try:
+        root = ET.fromstring(xml_str)
+    except ET.ParseError:
+        return None
+
+    titles: list[str] = []
+    creators: list[str] = []
+    dates: list[str] = []
+    for elem in root.iter():
+        lname = elem.tag.rsplit("}", 1)[-1].lower() if "}" in elem.tag else elem.tag.lower()
+        txt = (elem.text or "").strip()
+        if not txt:
+            continue
+        if lname == "title":
+            titles.append(txt)
+        elif lname == "creator":
+            creators.append(txt)
+        elif lname == "date":
+            dates.append(txt)
+
+    if not titles and not creators:
+        return None
+
+    raw_title = titles[0] if titles else ""
+    # DNB-RAK/RDA-Format: "Haupttitel : Untertitel / Verantwortlichkeitsangabe"
+    if " / " in raw_title:
+        raw_title = raw_title.split(" / ", 1)[0].strip()
+    full_title = clean_raw_title(raw_title)
+    title_is_volume_only = bool(re.match(r"^(?:Bd\.?|Band|Vol\.?|Teil)\s*\d+", full_title, re.I))
+    if not _is_plausible_title(full_title):
+        full_title = ""
+
+    parsed_creators = [_clean_dnb_creator(c) for c in creators]
+    valid_creators = [(name, prio) for name, prio in parsed_creators if name]
+    author_surnames: list[str] = []
+    if valid_creators:
+        best_prio = min(prio for _, prio in valid_creators)
+        for name, prio in valid_creators:
+            if prio == best_prio and name not in author_surnames:
+                author_surnames.append(name)
+    first_author = _format_book_authors(author_surnames)
+
+    year = ""
+    for d in dates:
+        ym = re.search(r"\b((?:18|19|20)\d{2})\b", d)
+        if ym:
+            year = ym.group(1)
+            break
+
+    if not full_title and not first_author:
+        return None
+
+    return {
+        "isbn": isbn,
+        "doc_type": "book",
+        "year": year,
+        "first_author": first_author,
+        "edition": "",
+        "full_title": full_title,
+        "title_weak": title_is_volume_only,
+        "source": "DNB (ISBN)",
+    }
+
+
+def _fetch_dnb_isbn(isbn: str, timeout: float = 6.0) -> dict[str, Any] | None:
+    """Fragt die kostenlose SRU-Schnittstelle der Deutschen Nationalbibliothek für eine ISBN ab."""
+    try:
+        _ISBN_LIMITER.wait()
+        resp = requests.get(
+            "https://services.dnb.de/sru/dnb",
+            params={
+                "version": "1.1",
+                "operation": "searchRetrieve",
+                "query": f"isbn={isbn}",
+                "recordSchema": "oai_dc",
+                "maximumRecords": "1",
+            },
+            headers={"User-Agent": USER_AGENT, "Accept": "application/xml"},
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return None
+        return _parse_dnb_oai_dc(resp.text, isbn)
+    except Exception:
+        return None
+
+
+def _parse_openlibrary_book(entry: dict[str, Any], isbn: str) -> dict[str, Any] | None:
+    """Wandelt eine Open-Library-Books-API-Antwort in saubere Buch-Metadaten um."""
+    if not isinstance(entry, dict):
+        return None
+    full_title = clean_raw_title(str(entry.get("title") or ""))
+    if not _is_plausible_title(full_title):
+        full_title = ""
+
+    author_surnames: list[str] = []
+    raw_authors = entry.get("authors") or []
+    if isinstance(raw_authors, list):
+        for a in raw_authors[:4]:
+            if not isinstance(a, dict):
+                continue
+            raw_name = str(a.get("name") or "").strip()
+            if not raw_name:
+                continue
+            s = normalize_surname(raw_name)
+            if s and _is_plausible_author(s) and s not in author_surnames:
+                author_surnames.append(s)
+
+    by_stmt = str(entry.get("by_statement") or "").strip()
+    if by_stmt and len(author_surnames) < 2:
+        by_authors = _extract_all_authors_from_line(by_stmt)
+        if len(by_authors) > len(author_surnames):
+            author_surnames = by_authors
+
+    first_author = _format_book_authors(author_surnames)
+
+    year = ""
+    pub_date = str(entry.get("publish_date") or "")
+    ym = re.search(r"\b((?:18|19|20)\d{2})\b", pub_date)
+    if ym:
+        year = ym.group(1)
+
+    edition = normalize_edition(str(entry.get("edition_name") or ""), include_first=False)
+
+    if not full_title and not first_author:
+        return None
+
+    return {
+        "isbn": isbn,
+        "doc_type": "book",
+        "year": year,
+        "first_author": first_author,
+        "edition": edition,
+        "full_title": full_title,
+        "source": "Open Library (ISBN)",
+    }
+
+
+def _fetch_openlibrary_isbn(isbn: str, timeout: float = 8.0) -> dict[str, Any] | None:
+    """Fragt die kostenlose Open Library Books API für eine ISBN ab."""
+    key = f"ISBN:{isbn}"
+    try:
+        _ISBN_LIMITER.wait()
+        resp = requests.get(
+            "https://openlibrary.org/api/books",
+            params={"bibkeys": key, "format": "json", "jscmd": "data"},
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            timeout=timeout,
+        )
+        if resp.status_code == 429:
+            _ISBN_LIMITER.backoff(2.0)
+            return None
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        if not isinstance(data, dict):
+            return None
+        entry = data.get(key)
+        return _parse_openlibrary_book(entry, isbn) if isinstance(entry, dict) else None
+    except Exception:
+        return None
+
+
+def _fetch_crossref_book_by_isbn(isbn: str, timeout: float = 8.0) -> dict[str, Any] | None:
+    """Letztes Online-Backup: Crossref-ISBN-Suche mit striktem Buch-Typ-Filter (keine book-chapter)."""
+    try:
+        _CROSSREF_LIMITER.wait()
+        resp = requests.get(
+            "https://api.crossref.org/works",
+            params={
+                "filter": f"isbn:{isbn},type:book,type:monograph,type:edited-book,type:reference-book",
+                "rows": "2",
+            },
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            timeout=timeout,
+        )
+        if resp.status_code == 429:
+            _CROSSREF_LIMITER.backoff(2.0)
+            return None
+        if resp.status_code != 200:
+            return None
+        items = resp.json().get("message", {}).get("items") or []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("type") or "").lower() not in _CROSSREF_BOOK_TYPES:
+                continue
+            parsed = _parse_crossref_message(item, str(item.get("DOI") or ""))
+            if parsed.get("full_title") and (parsed.get("first_author") or parsed.get("year")):
+                parsed["isbn"] = isbn
+                parsed["source"] = "Crossref (ISBN)"
+                return parsed
+    except Exception:
+        return None
+    return None
+
+
+def fetch_isbn_metadata(
+    isbns: str | list[str],
+    timeout: float = 8.0,
+    config_store: ConfigStore | None = None,
+) -> dict[str, Any] | None:
+    """Fragt Buch-Metadaten per ISBN ab (DNB für DACH-ISBNs -> Open Library -> Crossref-Book, mit Cache)."""
+    raw_list = [isbns] if isinstance(isbns, str) else list(isbns)
+    valid_isbns: list[str] = []
+    for raw_code in raw_list:
+        code = clean_isbn(raw_code)
+        if code and code not in valid_isbns and is_valid_isbn(code):
+            valid_isbns.append(code)
+    if not valid_isbns:
+        return None
+
+    # Maximal die 2 bestpriorisierten ISBNs probieren, um Verzögerungen gering zu halten
+    cache = config_store.load_doi_cache() if config_store is not None else {}
+    best_partial: dict[str, Any] | None = None
+
+    for isbn in valid_isbns[:2]:
+        cache_key = f"isbn:{isbn}"
+        cached = cache.get(cache_key) if isinstance(cache, dict) else None
+        if isinstance(cached, dict) and cached:
+            return cached
+
+        dnb_result: dict[str, Any] | None = None
+        if isbn.startswith(("9783", "9793", "3")):
+            dnb_result = _fetch_dnb_isbn(isbn, timeout=min(timeout, 6.0))
+            if (
+                dnb_result
+                and dnb_result.get("year")
+                and dnb_result.get("first_author")
+                and dnb_result.get("full_title")
+                and not dnb_result.get("title_weak")
+            ):
+                result = {k: v for k, v in dnb_result.items() if k != "title_weak"}
+                if config_store is not None:
+                    try:
+                        config_store.save_doi_cache_entry(cache_key, result)
+                    except OSError:
+                        pass
+                return result
+
+        ol_result = _fetch_openlibrary_isbn(isbn, timeout=timeout)
+        combined: dict[str, Any] | None = None
+        if dnb_result and ol_result:
+            use_ol_title = bool(dnb_result.get("title_weak") or not dnb_result.get("full_title"))
+            combined = {
+                "isbn": isbn,
+                "doc_type": "book",
+                "year": dnb_result.get("year") or ol_result.get("year", ""),
+                "first_author": dnb_result.get("first_author") or ol_result.get("first_author", ""),
+                "edition": dnb_result.get("edition") or ol_result.get("edition", ""),
+                "full_title": (
+                    (ol_result.get("full_title") or dnb_result.get("full_title", ""))
+                    if use_ol_title
+                    else dnb_result.get("full_title", "")
+                ),
+                "source": "DNB / Open Library (ISBN)",
+            }
+        elif ol_result:
+            combined = ol_result
+        elif dnb_result:
+            combined = {k: v for k, v in dnb_result.items() if k != "title_weak"}
+        else:
+            combined = _fetch_crossref_book_by_isbn(isbn, timeout=timeout)
+
+        if combined:
+            is_complete = bool(
+                combined.get("year") and combined.get("first_author") and combined.get("full_title")
+            )
+            if is_complete:
+                if config_store is not None:
+                    try:
+                        config_store.save_doi_cache_entry(cache_key, combined)
+                    except OSError:
+                        pass
+                return combined
+            if best_partial is None:
+                best_partial = combined
+
+    if best_partial and config_store is not None:
+        try:
+            config_store.save_doi_cache_entry(f"isbn:{best_partial['isbn']}", best_partial)
+        except OSError:
+            pass
+    return best_partial
+
+
 def _clean_journal_candidate(raw_j: str) -> str:
     """Bereinigt Rauschen und häufige OCR-Artefakte in erkannten Journal-Zeilen."""
     j = raw_j.strip(" /|;:,.-")
@@ -760,14 +1232,14 @@ def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str,
     upper = [ln for ln in lines_info if ln[0] < page_height * 0.55]
     title_candidates = [
         ln for ln in upper
-        if len(ln[3]) >= 10
-        and not _NON_TITLE_PATTERNS.match(ln[3].strip())
+        if len(ln[3]) >= 6
+        and _is_plausible_title(ln[3])
         and not re.match(r"^(?:http|doi:|www\.|\d+$)", ln[3], re.I)
     ]
     if not title_candidates:
         return "", ""
 
-    plausible = [ln for ln in title_candidates if 10.5 <= ln[2] <= 28.0]
+    plausible = [ln for ln in title_candidates if 10.5 <= ln[2] <= 32.0]
     pool = plausible or title_candidates
     best_size = max(ln[2] for ln in pool)
 
@@ -784,6 +1256,8 @@ def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str,
             break
 
     title_text = clean_raw_title(" ".join(ln[3] for ln in grouped))
+    if not _is_plausible_title(title_text):
+        title_text = ""
     title_bottom = grouped[-1][1] if grouped else 0.0
 
     author_surname = ""
@@ -797,17 +1271,38 @@ def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str,
     for ln in below[:4]:
         txt = ln[3]
         if re.search(
-            r"\b(?:Department|Deportment|Institute|University|Center|Centre|Received|Accepted|Abstract|http|doi:|@|Printed|Elsevier|Pergamon)\b",
+            r"\b(?:Department|Deportment|Institute|University|Center|Centre|School|Research|Laboratory|"
+            r"Faculty|Society|Foundation|Imprint|Edition|Publisher|Publications|Principles|Methods|"
+            r"Techniques|Processes|Applications|Equipment|Received|Accepted|Abstract|http|doi:|@|"
+            r"Printed|Elsevier|Pergamon|Wiley|Springer|Noyes|Andrew)\b",
             txt,
             re.I,
         ):
             continue
         candidate = _extract_first_author_from_line(txt)
-        if candidate:
+        if candidate and _is_plausible_author(candidate):
             author_surname = candidate
             break
 
     return title_text, author_surname
+
+
+def _extract_book_editor_or_author(texts: list[str]) -> str:
+    """Erkennt explizite 'Edited by ...' / 'Herausgegeben von ...'-Zeilen auf Buch-Titelseiten."""
+    for txt in texts[:6]:
+        for m in _BOOK_EDITOR_LINE_RE.finditer(txt):
+            raw_names = m.group(1).strip()
+            # Verlagszeilen am Ende abschneiden
+            raw_names = re.split(
+                r"\b(?:NOYES|ELSEVIER|SPRINGER|WILEY|ACADEMIC|AMSTERDAM|BOSTON|LONDON|NEW\s+YORK|OXFORD|WILLIAM\s+ANDREW)\b",
+                raw_names,
+                maxsplit=1,
+                flags=re.I,
+            )[0].strip(" ,;.")
+            authors = _extract_all_authors_from_line(raw_names)
+            if authors:
+                return _format_book_authors(authors)
+    return ""
 
 
 def _extract_edition_from_texts(texts: list[str]) -> str:
@@ -868,14 +1363,14 @@ def _is_valid_pdf_info_title(raw_title: str) -> bool:
     t = clean_raw_title(raw_title)
     if len(t) < 6:
         return False
-    return not bool(_JUNK_PDF_TITLE_RE.match(t))
+    return _is_plausible_title(t)
 
 
 def extract_local_metadata(
     raw: _PdfRawInfo,
     custom_journals: dict[str, str] | None = None,
     doi: str = "",
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Extrahiert Metadaten rein lokal (XMP -> PDF Info -> Zitierzeilen -> Layout -> Buch-Impressum)."""
     year = ""
     first_author = ""
@@ -891,7 +1386,9 @@ def extract_local_metadata(
     if xmp.get("title") and _is_valid_pdf_info_title(xmp["title"]):
         full_title = clean_raw_title(xmp["title"])
     if xmp.get("creator"):
-        first_author = _extract_first_author_from_line(xmp["creator"])
+        cand = _extract_first_author_from_line(xmp["creator"])
+        if _is_plausible_author(cand):
+            first_author = cand
     if xmp.get("publicationname"):
         journal_full = xmp["publicationname"]
     if xmp.get("volume"):
@@ -921,8 +1418,9 @@ def extract_local_metadata(
         full_title = clean_raw_title(info["title"])
     if not first_author and info.get("author"):
         auth_val = info["author"]
-        if auth_val.lower() not in {"administrator", "admin", "user", "owner"}:
-            first_author = _extract_first_author_from_line(auth_val)
+        cand = _extract_first_author_from_line(auth_val)
+        if _is_plausible_author(cand):
+            first_author = cand
 
     # 3. Zitierzeilen aus Front-Seiten (inkl. Footer auf Seite 1!)
     for p_idx in range(min(3, len(raw.page_texts))):
@@ -939,27 +1437,39 @@ def extract_local_metadata(
     if not pages and raw.page_count < 50:
         pages = _infer_page_range_from_document(raw, doi=doi)
 
-    # 4. Layout-Analyse (Schriftgrößen) auf der eigentlichen Artikel-Startseite
+    # 4. Layout-Analyse (Schriftgrößen) auf der eigentlichen Artikel-Startseite (bei Büchern auch Folgeseiten)
     article_page_idx = 1 if (raw.is_cover_page and len(raw.page_dicts) >= 2) else 0
-    if article_page_idx < len(raw.page_dicts):
-        layout_title, layout_author = _extract_title_and_author_by_layout(raw.page_dicts[article_page_idx])
-        if not full_title and layout_title:
-            full_title = layout_title
-        if not first_author and layout_author:
-            first_author = layout_author
+    if raw.page_count >= 40:
+        for p_idx in range(min(6, len(raw.page_dicts))):
+            if full_title and first_author:
+                break
+            layout_title, layout_author = _extract_title_and_author_by_layout(raw.page_dicts[p_idx])
+            if not full_title and layout_title:
+                full_title = layout_title
+            if not first_author and layout_author:
+                first_author = layout_author
+    else:
+        if article_page_idx < len(raw.page_dicts):
+            layout_title, layout_author = _extract_title_and_author_by_layout(raw.page_dicts[article_page_idx])
+            if not full_title and layout_title:
+                full_title = layout_title
+            if not first_author and layout_author:
+                first_author = layout_author
 
-    if (not full_title or not first_author) and raw.is_cover_page and raw.page_dicts:
-        cov_title, cov_author = _extract_title_and_author_by_layout(raw.page_dicts[0])
-        full_title = full_title or cov_title
-        first_author = first_author or cov_author
+        if (not full_title or not first_author) and raw.is_cover_page and raw.page_dicts:
+            cov_title, cov_author = _extract_title_and_author_by_layout(raw.page_dicts[0])
+            full_title = full_title or cov_title
+            first_author = first_author or cov_author
 
-    # 5. Running Header "Ahrend et al." / "Holzinger et al." als Fallback für Erstautor
-    if not first_author:
+    # 5. Running Header "Ahrend et al." / "Holzinger et al." als Fallback für Erstautor (nur für Paper)
+    if not first_author and raw.page_count < 50:
         for p_idx in range(1, min(3, len(raw.page_texts))):
             m_auth = _RUNNING_AUTHOR_RE.search(raw.page_texts[p_idx])
             if m_auth:
-                first_author = normalize_surname(m_auth.group(1))
-                break
+                cand = normalize_surname(m_auth.group(1))
+                if _is_plausible_author(cand):
+                    first_author = cand
+                    break
 
     # 6. arXiv-Erkennung
     if not journal_full:
@@ -972,18 +1482,23 @@ def extract_local_metadata(
                     year = f"20{m_arxiv.group(1)[:2]}"
                 break
 
-    # 7. Buch-Spezifika (Auflage + Copyright-Jahr auf Seiten 1–8)
-    isbn = extract_isbn(raw)
-    edition = _extract_edition_from_texts(raw.page_texts[:8])
+    # 7. Buch-Spezifika (validierte ISBNs, Auflage, Copyright-Jahr, "Edited by ..." auf Seiten 1–10)
+    isbns = extract_isbns(raw)
+    isbn = isbns[0] if isbns else ""
+    edition = _extract_edition_from_texts(raw.page_texts[:10])
     if raw.page_count >= 40 or isbn:
-        book_year = _extract_book_year(raw.page_texts[:8])
+        book_year = _extract_book_year(raw.page_texts[:10])
         if book_year:
             year = year or book_year
         # Bei 2-Autoren-Buch aus PDF-Info beide Nachnamen übernehmen (z.B. "Happel-Brenner")
-        if info.get("author") and info["author"].lower() not in {"administrator", "admin", "user"}:
+        if info.get("author"):
             all_auths = _extract_all_authors_from_line(info["author"])
             if len(all_auths) == 2:
                 first_author = _format_book_authors(all_auths)
+        if not first_author:
+            ed_author = _extract_book_editor_or_author(raw.page_texts[:6])
+            if ed_author:
+                first_author = ed_author
 
     # 8. Jahr-Fallback aus Text (accepted/published/Copyright VOR Received bevorzugen!)
     if not year and raw.page_texts:
@@ -1014,6 +1529,7 @@ def extract_local_metadata(
         "pages": pages,
         "edition": edition,
         "isbn": isbn,
+        "isbns": isbns,
         "full_title": full_title,
     }
 
@@ -1081,17 +1597,42 @@ def extract_abstract_and_keywords(raw: _PdfRawInfo) -> tuple[str, list[str]]:
     return abstract, keywords
 
 
+def _looks_like_toc_or_boilerplate_page(text: str) -> bool:
+    """Erkennt reine Inhaltsverzeichnisse, Leer- und Digitalisierungs-Deckseiten bei Büchern."""
+    s = text.strip()
+    if len(s) < 12:
+        return True
+    low = s.lower()
+    if "this page intentionally left blank" in low or "digitized by the internet archive" in low:
+        return True
+    head = s[:120].lower()
+    if re.search(r"\b(?:table\s+of\s+contents|contents|inhaltsverzeichnis|fundamental\s+constants)\b", head):
+        if len(s) > 350 or s.count("...") >= 2 or len(re.findall(r"\b\d+\.\d+\b", s)) >= 4:
+            return True
+    if len(re.findall(r"\.{4,}", s)) >= 4:
+        return True
+    return False
+
+
 def _build_llm_front_matter_text(raw: _PdfRawInfo, is_book: bool) -> str:
-    """Stellt kompakten Text (Kopf-/Fußzeilen + Titelseite + Impressum) für die KI-Extraktion zusammen."""
+    """Stellt kompakten Text (Titelseiten + Impressum, ohne Inhaltsverzeichnisse) für die KI-Extraktion zusammen."""
     chunks: list[str] = []
     if is_book or raw.page_count >= 40:
-        for idx, txt in enumerate(raw.page_texts[:8]):
+        for idx, txt in enumerate(raw.page_texts[:10]):
             cleaned = txt.strip()
-            if not cleaned:
+            if not cleaned or _looks_like_toc_or_boilerplate_page(cleaned):
                 continue
-            chunks.append(f"--- Page {idx + 1} ---\n{cleaned[:700]}")
-            if sum(len(c) for c in chunks) >= 2100:
+            chunks.append(f"--- Page {idx + 1} ---\n{cleaned[:850]}")
+            if sum(len(c) for c in chunks) >= 2700:
                 break
+        # Fallback, falls alle Seiten sehr kurz oder als TOC klassifiziert wurden
+        if not chunks:
+            for idx, txt in enumerate(raw.page_texts[:6]):
+                cleaned = txt.strip()
+                if cleaned:
+                    chunks.append(f"--- Page {idx + 1} ---\n{cleaned[:700]}")
+                    if sum(len(c) for c in chunks) >= 2100:
+                        break
     else:
         if raw.page_texts:
             p1 = raw.page_texts[0].strip()
@@ -1114,10 +1655,10 @@ def extract_fast_stage(
     custom_journals: dict[str, str] | None = None,
     config_store: ConfigStore | None = None,
 ) -> FastExtractionResult:
-    """Stufe 1 (Fast Lane): Lokales PyMuPDF-Parsing, Crossref-DOI-Abfrage und sofortiger Regel-Titel.
+    """Stufe 1 (Fast Lane): Lokales PyMuPDF-Parsing, DOI (Crossref) / ISBN (DNB & Open Library) und Regel-Titel.
 
     Blockiert nie auf der lokalen KI – Dateien ohne KI-Bedarf sind sofort fertig, und Dateien mit
-    KI-Bedarf liefern sofort eine nutzbare Vorschau + kompakten Front-Matter-Text (~2 KB) für Stufe 2.
+    KI-Bedarf liefern sofort eine nutzbare Vorschau + kompakten Front-Matter-Text (~2,5 KB) für Stufe 2.
     """
     raw = _read_pdf_raw(pdf_path)
     doi = extract_doi(raw)
@@ -1129,16 +1670,46 @@ def extract_fast_stage(
             timeout=settings.crossref_timeout,
             config_store=config_store,
         )
+        # Schutz: Eine im Vorwort eines dicken Buches zitierte Paper-DOI darf nicht das Buch überschreiben
+        if crossref_data and raw.page_count >= 50 and crossref_data.get("doc_type") != "book":
+            crossref_data = None
 
     local_data = extract_local_metadata(raw, custom_journals=custom_journals, doi=doi)
     has_local_journal_cite = bool(local_data["journal_full"] and local_data["volume"])
     is_book = _detect_is_book(raw, local_data["isbn"], has_local_journal_cite, crossref_data)
 
+    # Stufe 1b: Bei Büchern ohne vollständigen Crossref-Treffer per ISBN nachschlagen (DNB / Open Library)
+    crossref_incomplete_book = bool(
+        crossref_data
+        and is_book
+        and (
+            not crossref_data.get("year")
+            or not crossref_data.get("first_author")
+            or not crossref_data.get("full_title")
+        )
+    )
+    isbn_data: dict[str, Any] | None = None
+    if (
+        is_book
+        and (not crossref_data or crossref_incomplete_book)
+        and settings.online_doi_lookup
+        and local_data.get("isbns")
+    ):
+        isbn_data = fetch_isbn_metadata(
+            local_data["isbns"],
+            timeout=settings.crossref_timeout,
+            config_store=config_store,
+        )
+
     pdf_abstract, pdf_keywords = ("", []) if is_book else extract_abstract_and_keywords(raw)
 
     if crossref_data:
-        year = crossref_data.get("year") or local_data["year"]
-        first_author = crossref_data.get("first_author") or local_data["first_author"]
+        year = crossref_data.get("year") or (isbn_data.get("year") if isbn_data else "") or local_data["year"]
+        first_author = (
+            crossref_data.get("first_author")
+            or (isbn_data.get("first_author") if isbn_data else "")
+            or local_data["first_author"]
+        )
         journal_full = "" if is_book else (crossref_data.get("journal_full") or local_data["journal_full"])
         journal_short_hint = "" if is_book else (crossref_data.get("journal_short") or "")
         journal = (
@@ -1155,10 +1726,25 @@ def extract_fast_stage(
         )
         volume = "" if is_book else (crossref_data.get("volume") or local_data["volume"])
         pages = "" if is_book else (crossref_data.get("pages") or local_data["pages"])
-        edition = crossref_data.get("edition") or local_data["edition"]
-        full_title = crossref_data.get("full_title") or local_data["full_title"]
+        edition = crossref_data.get("edition") or (isbn_data.get("edition") if isbn_data else "") or local_data["edition"]
+        full_title = (
+            crossref_data.get("full_title")
+            or (isbn_data.get("full_title") if isbn_data else "")
+            or local_data["full_title"]
+        )
         abstract = pdf_abstract or crossref_data.get("abstract", "")
         source = "Crossref (DOI)"
+    elif isbn_data:
+        year = isbn_data.get("year") or local_data["year"]
+        first_author = isbn_data.get("first_author") or local_data["first_author"]
+        journal_full = ""
+        journal = ""
+        volume = ""
+        pages = ""
+        edition = isbn_data.get("edition") or local_data["edition"]
+        full_title = isbn_data.get("full_title") or local_data["full_title"]
+        abstract = ""
+        source = str(isbn_data.get("source") or "Open Library (ISBN)")
     else:
         year = local_data["year"]
         first_author = local_data["first_author"]
@@ -1175,6 +1761,14 @@ def extract_fast_stage(
             source = "Heuristik (Crossref nicht erreichbar)"
         else:
             source = "Heuristik (Offline)"
+
+    from_verified_online = bool(crossref_data or isbn_data)
+    no_text_layer = bool(
+        raw.page_count > 0
+        and raw.total_front_chars < 25
+        and not from_verified_online
+        and not (full_title and first_author)
+    )
 
     # Schneller regelbasierter Titel für sofortige Vorschau (0 ms, 0 MB RAM)
     rule_title, was_shortened, summarized_by = summarize_title_detailed(
@@ -1196,6 +1790,7 @@ def extract_fast_stage(
         edition=edition,
         isbn=local_data["isbn"],
         page_count=raw.page_count,
+        no_text_layer=no_text_layer,
         title=rule_title,
         full_title=full_title,
         abstract=abstract,
@@ -1215,10 +1810,11 @@ def extract_fast_stage(
     needs_ai_extract = (
         ai_available
         and settings.local_llm_extract_metadata
+        and not no_text_layer
         and (
             (not year or not first_author or not full_title)
             or (not is_book and (not journal or not volume or not pages))
-            or (is_book and not edition and not crossref_data)
+            or (is_book and not from_verified_online)
         )
     )
     needs_ai_title = ai_available and (
@@ -1234,6 +1830,7 @@ def extract_fast_stage(
         front_matter_text=front_text,
         has_local_journal_cite=has_local_journal_cite,
         from_crossref=bool(crossref_data),
+        from_verified_online=from_verified_online,
     )
 
 
@@ -1244,13 +1841,14 @@ def enrich_with_ai_stage(
     *,
     allow_ai: bool = True,
 ) -> PaperMetadata:
-    """Stufe 2 (AI Lane): Ergänzt fehlende Metadaten und/oder fasst lange Titel per Qwen3.5-2B zusammen."""
+    """Stufe 2 (AI Lane): Ergänzt fehlende Metadaten (und korrigiert unsichere Buch-Heuristiken) via Qwen3.5-2B."""
     meta = deepcopy(fast_result.metadata)
     if not allow_ai or not settings.local_llm_enabled:
         meta.rebuild_warnings(settings=settings)
         return meta
 
     is_book = meta.doc_type == DocumentType.BOOK
+    allow_book_override = is_book and not fast_result.from_verified_online
 
     if fast_result.needs_ai_metadata and fast_result.front_matter_text:
         ai_meta = LocalTitleLLM.extract_metadata_from_text(
@@ -1263,26 +1861,33 @@ def enrich_with_ai_stage(
             filled_by_ai = False
             if (
                 ai_meta.get("doc_type") == "book"
-                and not fast_result.from_crossref
+                and not fast_result.from_verified_online
                 and not fast_result.has_local_journal_cite
             ):
                 is_book = True
                 meta.doc_type = DocumentType.BOOK
-            if not meta.year and ai_meta.get("year"):
+                allow_book_override = True
+            if ai_meta.get("year") and (not meta.year or allow_book_override):
                 meta.year = ai_meta["year"]
                 filled_by_ai = True
-            if not meta.first_author and ai_meta.get("author"):
+            if ai_meta.get("author") and (not meta.first_author or allow_book_override):
                 raw_a = ai_meta["author"]
-                meta.first_author = (
+                cand_author = (
                     _format_book_authors(re.split(r"\s*[-,&/]\s*|\s+and\s+", raw_a))
                     if is_book
                     else normalize_surname(raw_a)
                 )
-                filled_by_ai = True
-            if not meta.full_title and ai_meta.get("title"):
-                meta.full_title = clean_raw_title(ai_meta["title"])
-                meta.title = meta.full_title
-                filled_by_ai = True
+                if cand_author and _is_plausible_author(cand_author):
+                    meta.first_author = cand_author
+                    filled_by_ai = True
+            if ai_meta.get("title") and (not meta.full_title or allow_book_override):
+                cand_title = clean_raw_title(ai_meta["title"])
+                if cand_title and _is_plausible_title(cand_title):
+                    meta.full_title = cand_title
+                    meta.title = cand_title
+                    meta.title_was_shortened = False
+                    meta.title_summarized_by = ""
+                    filled_by_ai = True
             if is_book:
                 if not meta.edition and ai_meta.get("edition"):
                     ed = normalize_edition(ai_meta["edition"], include_first=False)
@@ -1306,7 +1911,7 @@ def enrich_with_ai_stage(
                     filled_by_ai = True
             if filled_by_ai:
                 meta.source = (
-                    f"{meta.source} + Qwen3.5-2B" if fast_result.from_crossref else "Qwen3.5-2B (Lokal)"
+                    f"{meta.source} + Qwen3.5-2B" if fast_result.from_verified_online else "Qwen3.5-2B (Lokal)"
                 )
 
     wants_abstract_title = settings.always_summarize_from_abstract and bool(meta.abstract.strip())

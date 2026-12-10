@@ -768,15 +768,23 @@ class MainWindow(QMainWindow):
         item.metadata.rebuild_warnings(settings=self.settings)
         if not item.target_filename:
             item.status = RenameStatus.WARNING
-            item.status_message = self._t("no_meta_msg")
+            item.status_message = (
+                self._t("no_text_layer_msg") if item.metadata.no_text_layer else self._t("no_meta_msg")
+            )
         elif item.target_filename == item.current_path.name:
             item.status = RenameStatus.UNCHANGED
             item.status_message = self._t("already_matching", source=localize_source(self.lang, item.metadata.source))
         elif item.metadata.has_unresolved_warnings:
             item.status = RenameStatus.WARNING
+            warn_parts: list[str] = []
+            if item.metadata.doc_type == DocumentType.BOOK:
+                warn_parts.append(self._t("book_badge"))
+            if item.metadata.no_text_layer:
+                warn_parts.append(self._t("no_text_layer_warn"))
             warn_txt = format_missing_warning(self.lang, item.metadata.missing_fields, item.metadata.doc_type)
-            prefix = f"{self._t('book_badge')} · " if item.metadata.doc_type == DocumentType.BOOK else ""
-            item.status_message = f"{prefix}{warn_txt}"
+            if warn_txt:
+                warn_parts.append(warn_txt)
+            item.status_message = " · ".join(warn_parts) or self._t("no_meta_msg")
         else:
             item.status = RenameStatus.READY
             parts = []

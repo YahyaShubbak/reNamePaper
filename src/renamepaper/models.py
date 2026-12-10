@@ -125,6 +125,7 @@ class PaperMetadata:
     edition: str = ""
     isbn: str = ""
     page_count: int = 0
+    no_text_layer: bool = False
     title: str = ""
     full_title: str = ""
     abstract: str = ""
@@ -153,6 +154,8 @@ class PaperMetadata:
     def rebuild_warnings(self, settings: AppSettings | None = None) -> list[str]:
         missing = self.compute_missing_fields(settings=settings)
         msgs: list[str] = []
+        if self.no_text_layer and missing:
+            msgs.append("Gescannte PDF ohne Textlayer (OCR erforderlich)")
         if missing:
             labels = [
                 ("Autor" if (m == "first_author" and self.doc_type == DocumentType.BOOK) else FIELD_LABELS[m])

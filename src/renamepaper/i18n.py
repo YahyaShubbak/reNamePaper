@@ -11,9 +11,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "de": {
         "window_title": "ReNamePaper – PDF Umbenennen",
         "format_subtitle": "Paper: Jahr-Autor-Journal-Vol-Pages-Titel  |  Buch: Jahr-Autor-Titel-Auflage",
-        "online_doi": "Online DOI",
+        "online_doi": "Online DOI / ISBN",
         "online_doi_tip": (
-            "Fragt gefundene DOIs bei api.crossref.org ab (Hybrid-Modus). "
+            "Fragt erkannte DOIs (Crossref) und Buch-ISBNs (DNB / Open Library) online ab. "
             "Deaktivieren für reinen Offline-Betrieb."
         ),
         "lang_btn_tip": "Sprache: Deutsch (klicken für Englisch)",
@@ -82,6 +82,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "subfolder_btn_top": "Nur oberste Ebene ({n})",
         "subfolder_btn_load_sub": "Alle {n} PDFs laden",
         "no_meta_msg": "Keine Metadaten erkannt – bitte manuell bearbeiten",
+        "no_text_layer_msg": "Gescannte PDF ohne Textlayer (OCR erforderlich) – bitte manuell bearbeiten",
+        "no_text_layer_warn": "Kein Textlayer (OCR nötig)",
         "already_matching": "{source} · Name bereits passend",
         "book_badge": "Buch",
         "title_short_tag": "Titel ({via}: {full}→{short})",
@@ -198,10 +200,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tab_formatting": "Formatierung",
         "tab_journals": "Journal-Abkürzungen",
         "grp_extraction": "Metadaten-Extraktion",
-        "set_online_cb": "Online DOI-Abfrage über Crossref aktivieren (Hybrid-Modus)",
+        "set_online_cb": "Online DOI- && ISBN-Abfrage aktivieren (Crossref, DNB, Open Library)",
         "set_online_hint": (
-            "Es wird ausschließlich die erkannte DOI-Nummer an api.crossref.org gesendet – "
-            "niemals die PDF-Datei. Ohne DOI oder ohne Internet greift automatisch der Offline-Parser."
+            "Es werden ausschließlich erkannte DOI- oder ISBN-Nummern abgefragt – "
+            "niemals die PDF-Datei. Ohne DOI/ISBN oder ohne Internet greifen Offline-Parser und lokale KI."
         ),
         "grp_behavior": "Verhalten",
         "grp_formatting": "Dateinamen-Formatierung",
@@ -293,9 +295,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
         "window_title": "ReNamePaper – Rename PDF Papers",
         "format_subtitle": "Paper: Year-Author-Journal-Vol-Pages-Title  |  Book: Year-Author-Title-Edition",
-        "online_doi": "Online DOI",
+        "online_doi": "Online DOI / ISBN",
         "online_doi_tip": (
-            "Looks up detected DOIs via api.crossref.org (hybrid mode). "
+            "Looks up detected DOIs (Crossref) and book ISBNs (DNB / Open Library) online. "
             "Disable for strictly offline extraction."
         ),
         "lang_btn_tip": "Language: English (click for German)",
@@ -364,6 +366,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "subfolder_btn_top": "Top Level Only ({n})",
         "subfolder_btn_load_sub": "Load All {n} PDFs",
         "no_meta_msg": "No metadata detected – please edit manually",
+        "no_text_layer_msg": "Scanned PDF without text layer (OCR required) – please edit manually",
+        "no_text_layer_warn": "No text layer (OCR required)",
         "already_matching": "{source} · Filename already matches",
         "book_badge": "Book",
         "title_short_tag": "Title ({via}: {full}→{short})",
@@ -480,10 +484,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tab_formatting": "Formatting",
         "tab_journals": "Journal Abbreviations",
         "grp_extraction": "Metadata Extraction",
-        "set_online_cb": "Enable online DOI lookup via Crossref (hybrid mode)",
+        "set_online_cb": "Enable online DOI && ISBN lookup (Crossref, DNB, Open Library)",
         "set_online_hint": (
-            "Only the detected DOI string is sent to api.crossref.org – "
-            "never the PDF file itself. Falls back to offline parsing without DOI or internet."
+            "Only detected DOI or ISBN strings are queried – never the PDF file itself. "
+            "Falls back to offline parsing and local AI without DOI/ISBN or internet."
         ),
         "grp_behavior": "Behavior",
         "grp_formatting": "Filename Formatting",

@@ -837,7 +837,7 @@ class LocalTitleLLM:
         if not is_runtime_ready() or not is_model_ready(str(model_path)):
             return None
 
-        excerpt = front_text.strip()[:2200]
+        excerpt = front_text.strip()[:2800]
         system_prompt = (
             "You extract bibliographic metadata from OCR/text of the first pages of a scientific PDF "
             "(either a journal paper or a textbook/book).\n"
@@ -848,13 +848,14 @@ class LocalTitleLLM:
             "- Use empty string \"\" for any field not clearly present in the text. NEVER invent values.\n"
             "- year: 4-digit PUBLICATION or COPYRIGHT year (NOT the Received date and NOT a scan date).\n"
             "- author: For papers, ONLY the first author's surname (e.g. \"Gregory\", \"de Gennes\"). "
-            "For books with 1 or 3+ authors, first author's surname; for famous 2-author books, "
-            "\"Author1-Author2\" (e.g. \"Bergmann-Schaefer\", \"Happel-Brenner\", \"Stumm-Morgan\").\n"
+            "For books with 1 or 3+ authors (or 'Edited by ...' editors), first author's/editor's surname; "
+            "for 2-author books, \"Author1-Author2\" (e.g. \"Bergmann-Schaefer\", \"Butt-Kappl\", \"Happel-Brenner\"). "
+            "NEVER put publishers, universities, research schools, subtitles, or corrupted text as author.\n"
             "- journal: Full or abbreviated journal name (empty for books).\n"
             "- volume: Volume number only, e.g. \"83\" (empty for books).\n"
             "- pages: Page range or article ID, e.g. \"138-145\" or \"114809\" (empty for books).\n"
             "- edition: Only for books with edition >= 2, as number only e.g. \"2\" or \"3\" (empty for 1st edition or papers).\n"
-            "- title: Clean full MAIN title of the paper or book (for books always include the main title, not only the subtitle; fix obvious OCR spacing if needed).\n"
+            "- title: Clean full MAIN title of the paper or book (NEVER a publisher name like Wiley-VCH, Springer, or Elsevier; fix obvious OCR spacing if needed).\n"
             "- Output ONLY raw JSON, no markdown code fences, no explanation."
         )
 
