@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QKeySequence, QShortcut
+from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QBrush,
+    QColor,
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QFont,
+    QKeySequence,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -74,17 +87,153 @@ _SKIP_SCAN_DIRS: set[str] = {
 }
 
 
+_SHELL_IDLIST_MIME = 'application/x-qt-windows-mime;value="Shell IDList Array"'
+_FILENAMEW_MIME = 'application/x-qt-windows-mime;value="FileNameW"'
+_WIN_SHELL32 = None
+
+
+def _get_win_shell32():
+    """Lädt shell32-Funktionen einmalig mit 64-bit-sicheren Signaturen für lange Windows-Pfade (> 260 Zeichen)."""
+    global _WIN_SHELL32
+    if _WIN_SHELL32 is None and sys.platform == "win32":
+        shell32 = ctypes.windll.shell32
+        shell32.ILCombine.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        shell32.ILCombine.restype = ctypes.c_void_p
+        shell32.ILFree.argtypes = [ctypes.c_void_p]
+        shell32.ILFree.restype = None
+        shell32.SHGetPathFromIDListEx.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_wchar_p,
+            ctypes.c_uint,
+            ctypes.c_uint,
+        ]
+        shell32.SHGetPathFromIDListEx.restype = ctypes.c_int
+        _WIN_SHELL32 = shell32
+    return _WIN_SHELL32
+
+
+def _parse_windows_shell_idlist_bytes(raw: bytes) -> list[str]:
+    """Löst eine Windows CIDA ('Shell IDList Array') Binärstruktur in vollständige Pfade auf (auch > MAX_PATH)."""
+    if sys.platform != "win32" or not raw or len(raw) < 12:
+        return []
+    try:
+        cidl = struct.unpack_from("<I", raw, 0)[0]
+        if cidl == 0 or cidl > 50000:
+            return []
+        header_end = 4 * (cidl + 2)
+        if len(raw) < header_end:
+            return []
+        offsets = struct.unpack_from(f"<{cidl + 1}I", raw, 4)
+        if any(off < header_end or off >= len(raw) for off in offsets):
+            return []
+
+        shell32 = _get_win_shell32()
+        if shell32 is None:
+            return []
+
+        buf = ctypes.create_string_buffer(raw, len(raw))
+        base_addr = ctypes.addressof(buf)
+        parent_pidl = ctypes.c_void_p(base_addr + offsets[0])
+
+        paths: list[str] = []
+        out_buf = ctypes.create_unicode_buffer(4096)
+        for idx in range(1, cidl + 1):
+            child_pidl = ctypes.c_void_p(base_addr + offsets[idx])
+            full_pidl = shell32.ILCombine(parent_pidl, child_pidl)
+            if not full_pidl:
+                continue
+            try:
+                ok = shell32.SHGetPathFromIDListEx(full_pidl, out_buf, len(out_buf), 0)
+                if ok and out_buf.value:
+                    paths.append(out_buf.value)
+            finally:
+                shell32.ILFree(full_pidl)
+        return paths
+    except Exception:
+        return []
+
+
+def _extract_dropped_paths(mime_data: QMimeData | None) -> list[str]:
+    """Extrahiert alle lokalen Pfade aus einem Drop-Event (inkl. Windows-Fallback für Pfade > 260 Zeichen)."""
+    if mime_data is None:
+        return []
+
+    paths: list[str] = []
+    seen: set[str] = set()
+
+    def _add(p: str) -> None:
+        cleaned = (p or "").strip()
+        if not cleaned:
+            return
+        key = os.path.normcase(cleaned)
+        if key not in seen:
+            seen.add(key)
+            paths.append(cleaned)
+
+    if mime_data.hasUrls():
+        for url in mime_data.urls():
+            if url.isLocalFile():
+                _add(url.toLocalFile())
+
+    if sys.platform == "win32":
+        # Qt6 kann bei Windows-Drag&Drop mit Pfaden > MAX_PATH (260 Zeichen) urls() leer oder unvollständig lassen.
+        # Shell IDList Array (CIDA) enthält immer alle Elemente inkl. beliebig langer Pfade.
+        if mime_data.hasFormat(_SHELL_IDLIST_MIME):
+            raw = bytes(mime_data.data(_SHELL_IDLIST_MIME))
+            if len(raw) >= 4:
+                cidl = struct.unpack_from("<I", raw, 0)[0]
+                if not paths or (0 < cidl <= 50000 and cidl > len(paths)):
+                    for sp in _parse_windows_shell_idlist_bytes(raw):
+                        _add(sp)
+        if not paths and mime_data.hasFormat(_FILENAMEW_MIME):
+            raw_fw = bytes(mime_data.data(_FILENAMEW_MIME))
+            if raw_fw:
+                decoded = raw_fw.decode("utf-16-le", errors="ignore").split("\x00", 1)[0]
+                _add(decoded)
+
+    return paths
+
+
+def _win_io_path(p: Path) -> Path:
+    """Ergänzt unter Windows bei Pfaden >= 255 Zeichen bei Bedarf den \\\\?\\-Prefix."""
+    if sys.platform != "win32":
+        return p
+    s = str(p)
+    if len(s) >= 255 and not s.startswith("\\\\?\\"):
+        abs_s = os.path.abspath(s)
+        if abs_s.startswith("\\\\"):
+            return Path("\\\\?\\UNC\\" + abs_s[2:])
+        return Path("\\\\?\\" + abs_s)
+    return p
+
+
+def _path_exists_safe(p: Path) -> bool:
+    try:
+        if p.exists():
+            return True
+    except OSError:
+        pass
+    wp = _win_io_path(p)
+    if wp != p:
+        try:
+            return wp.exists()
+        except OSError:
+            return False
+    return False
+
+
 def _has_any_pdf(raw_paths: list[str]) -> bool:
     """Schnelle Vorprüfung für dragEnterEvent: bricht sofort beim ersten gefundenen PDF ab."""
     for rp in raw_paths:
         p = Path(rp)
         try:
-            if not p.exists():
+            io_p = p if p.exists() else _win_io_path(p)
+            if not io_p.exists():
                 continue
-            if p.is_file() and p.suffix.lower() == ".pdf":
+            if io_p.is_file() and p.suffix.lower() == ".pdf":
                 return True
-            if p.is_dir():
-                for _root, dirs, files in os.walk(p, followlinks=False):
+            if io_p.is_dir():
+                for _root, dirs, files in os.walk(io_p, followlinks=False):
                     dirs[:] = [d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")]
                     if any(f.lower().endswith(".pdf") for f in files):
                         return True
@@ -105,20 +254,24 @@ def _scan_dropped_paths(raw_paths: list[str]) -> tuple[list[Path], list[Path], i
 
     for rp in raw_paths:
         p = Path(rp)
+        io_p = p if _path_exists_safe(p) else None
+        if io_p is None:
+            continue
         try:
-            if not p.exists():
-                continue
+            check_p = p if p.exists() else _win_io_path(p)
+            is_f = check_p.is_file()
+            is_d = check_p.is_dir()
         except OSError:
             continue
-        if p.is_file() and p.suffix.lower() == ".pdf":
+        if is_f and p.suffix.lower() == ".pdf":
             try:
                 key = os.path.normcase(str(p.resolve()))
             except OSError:
-                continue
+                key = os.path.normcase(os.path.abspath(str(p)))
             if key not in seen:
                 seen.add(key)
                 top_pdfs.append(p)
-        elif p.is_dir():
+        elif is_d:
             base_resolved = os.path.normcase(str(p.resolve()))
             for root, dirs, files in os.walk(p, followlinks=False):
                 dirs[:] = sorted(d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith("."))
@@ -177,6 +330,7 @@ class DropZoneWidget(QFrame):
 
     def __init__(self, lang: str = "de", parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._drag_accepted = False
         self.setAcceptDrops(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumHeight(74)
@@ -208,26 +362,33 @@ class DropZoneWidget(QFrame):
         self.sub_lbl.setText(tr(lang, "drop_sub"))
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if event.mimeData().hasUrls():
-            urls = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-            if _has_any_pdf(urls):
-                self.setStyleSheet(self._ACTIVE_STYLE)
-                event.acceptProposedAction()
-                return
+        paths = _extract_dropped_paths(event.mimeData())
+        self._drag_accepted = _has_any_pdf(paths)
+        if self._drag_accepted:
+            self.setStyleSheet(self._ACTIVE_STYLE)
+            event.acceptProposedAction()
+            return
         event.ignore()
 
-    def dragLeaveEvent(self, event) -> None:
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if self._drag_accepted:
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self._drag_accepted = False
         self.setStyleSheet(self._IDLE_STYLE)
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event: QDropEvent) -> None:
+        self._drag_accepted = False
         self.setStyleSheet(self._IDLE_STYLE)
-        if event.mimeData().hasUrls():
-            urls = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-            if _has_any_pdf(urls):
-                self.files_dropped.emit(urls)
-                event.acceptProposedAction()
-                return
+        paths = _extract_dropped_paths(event.mimeData())
+        if _has_any_pdf(paths):
+            self.files_dropped.emit(paths)
+            event.acceptProposedAction()
+            return
         event.ignore()
 
     def mousePressEvent(self, event) -> None:
@@ -253,6 +414,7 @@ class MainWindow(QMainWindow):
         self.items: list[PaperItem] = []
         self.undo_stack: list[list[tuple[Path, Path]]] = []
         self._table_updating = False
+        self._drag_accepted = False
         self._last_sched_state: tuple[int, int, int, str, SystemResources | None, bool] = (0, 0, 0, "fast", None, False)
 
         # Adaptiver zweistufiger Analyse-Scheduler (Fast Lane + AI Lane + RAM/CPU-Steuerung + Idle-Unload)
@@ -539,20 +701,30 @@ class MainWindow(QMainWindow):
     # --- Fensterweites Drag & Drop ---
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if event.mimeData().hasUrls():
-            urls = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-            if _has_any_pdf(urls):
-                event.acceptProposedAction()
-                return
+        paths = _extract_dropped_paths(event.mimeData())
+        self._drag_accepted = _has_any_pdf(paths)
+        if self._drag_accepted:
+            event.acceptProposedAction()
+            return
         event.ignore()
 
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if self._drag_accepted:
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self._drag_accepted = False
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event: QDropEvent) -> None:
-        if event.mimeData().hasUrls():
-            urls = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-            if _has_any_pdf(urls):
-                self.handle_dropped_paths(urls)
-                event.acceptProposedAction()
-                return
+        self._drag_accepted = False
+        paths = _extract_dropped_paths(event.mimeData())
+        if _has_any_pdf(paths):
+            self.handle_dropped_paths(paths)
+            event.acceptProposedAction()
+            return
         event.ignore()
 
     def handle_dropped_paths(self, raw_paths: list[str]) -> None:
@@ -609,11 +781,13 @@ class MainWindow(QMainWindow):
             self.add_pdf_files([Path(f) for f in files])
 
     def add_pdf_files(self, paths: list[Path]) -> None:
-        existing_keys = {
-            os.path.normcase(str(it.current_path.resolve()))
-            for it in self.items
-            if it.current_path.exists()
-        }
+        existing_keys: set[str] = set()
+        for it in self.items:
+            if _path_exists_safe(it.current_path):
+                try:
+                    existing_keys.add(os.path.normcase(str(it.current_path.resolve())))
+                except OSError:
+                    existing_keys.add(os.path.normcase(os.path.abspath(str(it.current_path))))
         jobs_to_enqueue: list[tuple[str, Path]] = []
 
         self.table.setUpdatesEnabled(False)
@@ -622,7 +796,7 @@ class MainWindow(QMainWindow):
                 try:
                     norm_key = os.path.normcase(str(p.resolve()))
                 except OSError:
-                    continue
+                    norm_key = os.path.normcase(os.path.abspath(str(p)))
                 if norm_key in existing_keys:
                     continue
                 existing_keys.add(norm_key)

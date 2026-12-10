@@ -13,7 +13,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "format_subtitle": "Paper: Jahr-Autor-Journal-Vol-Pages-Titel  |  Buch: Jahr-Autor-Titel-Auflage",
         "online_doi": "Online DOI / ISBN",
         "online_doi_tip": (
-            "Fragt erkannte DOIs (Crossref) und Buch-ISBNs (DNB / Open Library) online ab. "
+            "Fragt erkannte DOIs (Crossref), arXiv-IDs (arXiv API) und Buch-ISBNs (DNB / Open Library) online ab. "
             "Deaktivieren für reinen Offline-Betrieb."
         ),
         "lang_btn_tip": "Sprache: Deutsch (klicken für Englisch)",
@@ -200,10 +200,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tab_formatting": "Formatierung",
         "tab_journals": "Journal-Abkürzungen",
         "grp_extraction": "Metadaten-Extraktion",
-        "set_online_cb": "Online DOI- && ISBN-Abfrage aktivieren (Crossref, DNB, Open Library)",
+        "set_online_cb": "Online DOI-, arXiv- && ISBN-Abfrage aktivieren (Crossref, arXiv, DNB, Open Library)",
         "set_online_hint": (
-            "Es werden ausschließlich erkannte DOI- oder ISBN-Nummern abgefragt – "
-            "niemals die PDF-Datei. Ohne DOI/ISBN oder ohne Internet greifen Offline-Parser und lokale KI."
+            "Es werden ausschließlich erkannte DOI-, arXiv- oder ISBN-Nummern abgefragt – "
+            "niemals die PDF-Datei. Ohne ID oder ohne Internet greifen Offline-Parser und lokale KI."
         ),
         "grp_behavior": "Verhalten",
         "grp_formatting": "Dateinamen-Formatierung",
@@ -305,7 +305,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "format_subtitle": "Paper: Year-Author-Journal-Vol-Pages-Title  |  Book: Year-Author-Title-Edition",
         "online_doi": "Online DOI / ISBN",
         "online_doi_tip": (
-            "Looks up detected DOIs (Crossref) and book ISBNs (DNB / Open Library) online. "
+            "Looks up detected DOIs (Crossref), arXiv IDs (arXiv API), and book ISBNs (DNB / Open Library) online. "
             "Disable for strictly offline extraction."
         ),
         "lang_btn_tip": "Language: English (click for German)",
@@ -492,10 +492,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tab_formatting": "Formatting",
         "tab_journals": "Journal Abbreviations",
         "grp_extraction": "Metadata Extraction",
-        "set_online_cb": "Enable online DOI && ISBN lookup (Crossref, DNB, Open Library)",
+        "set_online_cb": "Enable online DOI, arXiv && ISBN lookup (Crossref, arXiv, DNB, Open Library)",
         "set_online_hint": (
-            "Only detected DOI or ISBN strings are queried – never the PDF file itself. "
-            "Falls back to offline parsing and local AI without DOI/ISBN or internet."
+            "Only detected DOI, arXiv, or ISBN identifiers are queried – never the PDF file itself. "
+            "Falls back to offline parsing and local AI without an ID or internet."
         ),
         "grp_behavior": "Behavior",
         "grp_formatting": "Filename Formatting",

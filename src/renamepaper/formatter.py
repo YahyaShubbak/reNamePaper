@@ -12,7 +12,8 @@ from .title_shortener import _word_boundary_trim
 # Auf Windows (und für plattformübergreifende Portabilität auch auf Linux) bereinigte Zeichen
 _INVALID_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 # Unsichtbare Unicode-Bidi-Steuerzeichen (Schutz vor Filename-Spoofing / RLO U+202E)
-_BIDI_AND_FORMAT_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+# sowie Private-Use-Area Icon-Font-Glyphen (z. B. AIP "\ue929" -> Kästchen "▯")
+_BIDI_AND_FORMAT_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\ue000-\uf8ff\ufffd\U000f0000-\U0010ffff]")
 _WINDOWS_RESERVED_NAMES: set[str] = {
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),

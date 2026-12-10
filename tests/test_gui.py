@@ -390,3 +390,98 @@ def test_changing_journal_abbreviation_updates_all_loaded_papers_with_visible_fl
         assert "-JCIS-" in win.items[idx].target_filename
     assert "-Langmuir-" in win.items[10].target_filename
     win.close()
+
+
+def test_drag_and_drop_accepts_many_pdfs_and_windows_shell_idlist_fallback(tmp_path: Path):
+    import sys
+    from PySide6.QtCore import QByteArray, QMimeData, QPoint, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+    from renamepaper.gui.main_window import _SHELL_IDLIST_MIME, _extract_dropped_paths
+
+    _ensure_qapp()
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    win = MainWindow(config_store=store)
+
+    pdfs = []
+    for i in range(8):
+        p = tmp_path / f"paper_{i}.pdf"
+        p.write_bytes(b"%PDF-1.4")
+        pdfs.append(p)
+
+    # 1) 8 PDFs gleichzeitig über dragEnterEvent -> dragMoveEvent -> dropEvent (kein 3-PDF-Limit!)
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(p)) for p in pdfs])
+
+    ev_enter = QDragEnterEvent(
+        QPointF(20, 20), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    )
+    win.drop_zone.dragEnterEvent(ev_enter)
+    assert ev_enter.isAccepted() is True
+
+    ev_move = QDragMoveEvent(
+        QPoint(25, 25), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    )
+    win.drop_zone.dragMoveEvent(ev_move)
+    assert ev_move.isAccepted() is True
+
+    received: list[list[str]] = []
+    win.drop_zone.files_dropped.connect(lambda paths: received.append(paths))
+    ev_drop = QDropEvent(
+        QPointF(25, 25), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    )
+    win.drop_zone.dropEvent(ev_drop)
+    assert ev_drop.isAccepted() is True
+    assert len(received) == 1
+    assert len(received[0]) == 8
+
+    # 2) Auf Windows: Shell IDList Array (CIDA) Fallback, selbst wenn urls() leer ist (MAX_PATH-Bug in Qt6)
+    if sys.platform == "win32":
+        import ctypes
+        import struct
+
+        ctypes.windll.ole32.CoInitialize(None)
+        shell32 = ctypes.windll.shell32
+        shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+        shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+        shell32.ILGetSize.argtypes = [ctypes.c_void_p]
+        shell32.ILGetSize.restype = ctypes.c_uint
+        shell32.ILFindLastID.argtypes = [ctypes.c_void_p]
+        shell32.ILFindLastID.restype = ctypes.c_void_p
+        shell32.ILFree.argtypes = [ctypes.c_void_p]
+        shell32.ILFree.restype = None
+
+        def _pidl_bytes(path_str: str, *, last_only: bool = False) -> bytes:
+            pidl = shell32.ILCreateFromPathW(path_str)
+            assert pidl
+            try:
+                target = shell32.ILFindLastID(pidl) if last_only else pidl
+                size = shell32.ILGetSize(target)
+                return ctypes.string_at(target, size)
+            finally:
+                shell32.ILFree(pidl)
+
+        parent_bytes = _pidl_bytes(str(tmp_path), last_only=False)
+        child_blobs = [_pidl_bytes(str(p), last_only=True) for p in pdfs[:5]]
+        cidl = len(child_blobs)
+        header_size = 4 * (cidl + 2)
+        offsets = [header_size]
+        cur = header_size + len(parent_bytes)
+        for cb in child_blobs:
+            offsets.append(cur)
+            cur += len(cb)
+        cida_raw = struct.pack(f"<I{cidl + 1}I", cidl, *offsets) + parent_bytes + b"".join(child_blobs)
+
+        mime_cida = QMimeData()
+        # Bewusst KEINE urls() setzen — simuliert Qt6s leeres urls() bei > 260 Zeichen!
+        mime_cida.setData(_SHELL_IDLIST_MIME, QByteArray(cida_raw))
+        extracted = _extract_dropped_paths(mime_cida)
+        assert len(extracted) == 5
+        assert all(p.endswith(".pdf") for p in extracted)
+
+        ev_win_enter = QDragEnterEvent(
+            QPointF(20, 20), Qt.DropAction.CopyAction, mime_cida, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+        )
+        win.dragEnterEvent(ev_win_enter)
+        assert ev_win_enter.isAccepted() is True
+
+    win.close()

@@ -142,9 +142,18 @@ class PaperMetadata:
 
     def compute_missing_fields(self, settings: AppSettings | None = None) -> list[str]:
         fields = BOOK_CORE_FIELDS if self.doc_type == DocumentType.BOOK else PAPER_CORE_FIELDS
+        is_arxiv = (
+            self.doc_type == DocumentType.PAPER
+            and (
+                (self.journal or "").strip().lower() == "arxiv"
+                or (self.journal_full or "").strip().lower() == "arxiv"
+            )
+        )
         missing: list[str] = []
         for key in fields:
             if settings is not None and not settings.is_field_enabled(key, self.doc_type):
+                continue
+            if key == "volume" and is_arxiv:
                 continue
             val = getattr(self, key, "")
             if not str(val).strip():

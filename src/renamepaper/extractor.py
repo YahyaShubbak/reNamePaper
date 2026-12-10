@@ -1,5 +1,5 @@
 """Hybrid-Metadatenextraktor für Paper & Bücher:
-Lokale PDF-Analyse (PyMuPDF) + DOI/PII (Crossref) + ISBN (DNB / Open Library) + Qwen3.5-2B KI-Fallback.
+Lokale PDF-Analyse (PyMuPDF) + DOI/PII (Crossref) + arXiv-API + ISBN (DNB / Open Library) + Qwen3.5-2B KI-Fallback.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, unquote, urlparse
 import xml.etree.ElementTree as ET
 
 import pymupdf
@@ -29,6 +29,7 @@ from .title_shortener import clean_raw_title, summarize_title_detailed
 USER_AGENT = f"ReNamePaper/{__version__} (https://github.com/YahyaShubbak/reNamePaper)"
 _MAX_XMP_BYTES = 512 * 1024
 _MAX_DNB_XML_BYTES = 256 * 1024
+_MAX_ARXIV_XML_BYTES = 256 * 1024
 
 
 class _CrossrefRateLimiter:
@@ -60,6 +61,9 @@ class _CrossrefRateLimiter:
 
 _CROSSREF_LIMITER = _CrossrefRateLimiter()
 _ISBN_LIMITER = _CrossrefRateLimiter(min_interval_sec=0.15)
+_ARXIV_LIMITER = _CrossrefRateLimiter(min_interval_sec=0.35)
+# PyMuPDF / MuPDF ist nicht thread-sicher (paralleles fitz.open führt bei mehreren Threads zu C-Crashes)
+_PYMUPDF_LOCK = threading.Lock()
 
 
 @dataclass
@@ -78,10 +82,10 @@ class FastExtractionResult:
     def needs_ai(self) -> bool:
         return self.needs_ai_metadata or self.needs_ai_title
 
-# DOI-Muster (inkl. Schutz vor OCR-Tippfehler "DOl:" und umbrochenen DOIs)
-_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\"'<>\]\)}{,;]+)", re.I)
+# DOI-Muster (inkl. Schutz vor OCR-Tippfehler "DOl:", URL-Query-Parametern wie "&domain=pdf" und umbrochenen DOIs)
+_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\"'<>\]\)}{,;?&=#]+)", re.I)
 _DOI_BROKEN_LINE_RE = re.compile(
-    r"\b(10\.\d{4,9}/[^\s\"'<>\]\)}{,;]+[\.\-/])\s*\r?\n\s*([0-9A-Za-z][^\s\"'<>\]\)}{,;]{0,25})",
+    r"\b(10\.\d{4,9}/[^\s\"'<>\]\)}{,;?&=#]+[\.\-/])\s*\r?\n\s*([0-9A-Za-z][^\s\"'<>\]\)}{,;?&=#]{0,25})",
     re.I,
 )
 # Ältere Elsevier / Academic Press PIIs wie "PII: 0021-9797(81)90018-7" -> DOI "10.1016/0021-9797(81)90018-7"
@@ -89,7 +93,11 @@ _ELSEVIER_OLD_PII_RE = re.compile(
     r"\b(?:PII\s*:\s*)?S?(\d{4}-\d{3}[\dX]\(\d{2}\)\d{5}-[\dX])\b",
     re.I,
 )
-_ARXIV_RE = re.compile(r"\barXiv\s*:\s*(\d{4}\.\d{4,5}(?:v\d+)?)\b", re.I)
+_ARXIV_NEW_PAT = r"\d{4}\.\d{4,5}(?:v\d+)?"
+_ARXIV_OLD_PAT = r"[a-z][a-z\-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?"
+_ARXIV_RE = re.compile(rf"\barXiv\s*[:.]\s*({_ARXIV_NEW_PAT}|{_ARXIV_OLD_PAT})\b", re.I)
+_ARXIV_URL_RE = re.compile(rf"arxiv\.org/(?:abs|pdf)/({_ARXIV_NEW_PAT}|{_ARXIV_OLD_PAT})(?:\.pdf)?\b", re.I)
+_ARXIV_DOI_RE = re.compile(rf"^10\.48550/arxiv\.({_ARXIV_NEW_PAT}|{_ARXIV_OLD_PAT})$", re.I)
 _ISBN_RE = re.compile(
     r"\b(?P<label>e-?ISBN(?:-1[03])?|ISBN(?:-1[03])?)\s*[:#]?\s*(?P<num>(?:97[89][-\s]?)?(?:\d[-\s]?){9}[\dX])\b",
     re.I,
@@ -134,7 +142,10 @@ _PUBLISHER_NORMALIZED_TITLES: set[str] = {
     "kluwer", "kluweracademic", "worldscientific", "crcpress", "taylorfrancis",
     "contents", "tableofcontents", "preface", "foreword", "acknowledgments",
     "acknowledgements", "index", "fundamentalconstants", "thispageintentionallyleftblank",
+    "online", "viewonline", "exportcitation", "checkforupdates", "learnmore",
+    "specialtopicsopenforsubmissions",
 }
+_PUA_ICON_RE = re.compile(r"[\ue000-\uf8ff\ufffd\U000f0000-\U0010ffff]")
 
 # Explizite Herausgeber-/Autorenzeilen auf Buch-Titelseiten
 _BOOK_EDITOR_LINE_RE = re.compile(
@@ -142,9 +153,9 @@ _BOOK_EDITOR_LINE_RE = re.compile(
     re.I,
 )
 
-# Ungültige Platzhalter-Titel in alten PDF-Metadaten
+# Ungültige Platzhalter-Titel in alten PDF-Metadaten (inkl. arXiv-Randstempel!)
 _JUNK_PDF_TITLE_RE = re.compile(
-    r"^(?:pii\s*:.*|doi\s*:.*|untitled.*|no\s+job\s+name.*|microsoft\s+word.*|document\d*|"
+    r"^(?:pii\s*:.*|doi\s*:.*|arxiv\s*[:.].*|untitled.*|no\s+job\s+name.*|microsoft\s+word.*|document\d*|"
     r"main|1-s2\.0-.*|layout-.*|slide\s*\d*|powerpoint.*|\d{5,}|.*\.(?:tif|tiff|dvi|doc|docx|ps|tex|pdf))$",
     re.I,
 )
@@ -271,12 +282,15 @@ class _PdfRawInfo:
 
 
 def clean_doi(raw_doi: str) -> str:
-    """Normalisiert eine DOI und entfernt URL-Präfixe sowie Satzzeichen am Ende."""
+    """Normalisiert eine DOI und entfernt URL-Präfixe, Query-Parameter sowie Satzzeichen am Ende."""
     if not raw_doi:
         return ""
     doi = raw_doi.strip()
     doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi, flags=re.I)
     doi = re.sub(r"^do[il]\s*:\s*", "", doi, flags=re.I)
+    # Query-/Fragment-Anhänge aus CrossMark- oder Verlags-URLs abschneiden (z. B. "&domain=pdf&date_stamp=...")
+    doi = re.split(r"[?&#]", doi, maxsplit=1)[0]
+    doi = unquote(doi)
     doi = doi.rstrip(".,;:) ]}>'\"")
     while doi.endswith(")") and doi.count(")") > doi.count("("):
         doi = doi[:-1]
@@ -469,34 +483,23 @@ def _parse_xmp_xml(xml_str: str) -> dict[str, str]:
 
 
 def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
-    """Liest Metadaten, XMP, Front-Seiten (bei Büchern/Scans bis zu 8 Seiten) und letzte Seite lokal aus."""
+    """Liest Metadaten, XMP, Front-Seiten (bei Büchern/Scans bis zu 10 Seiten) und letzte Seite lokal aus."""
     raw = _PdfRawInfo()
-    with pymupdf.open(pdf_path) as doc:
-        raw.page_count = len(doc)
-        meta = doc.metadata or {}
-        raw.pdf_info = {str(k).lower(): str(v).strip() for k, v in meta.items() if v}
-        try:
-            xml_meta = doc.get_xml_metadata()
-            if xml_meta:
-                raw.xmp = _parse_xmp_xml(xml_meta)
-        except Exception:
-            pass
-
-        # Bei Büchern (>= 40 Seiten) oder gescannten leeren Titelseiten bis zu 10 Front-Seiten lesen
-        initial_pages = min(raw.page_count, 3)
-        for idx in range(initial_pages):
-            page = doc[idx]
-            raw.page_texts.append(page.get_text("text") or "")
-            raw.page_dicts.append(page.get_text("dict") or {})
+    with _PYMUPDF_LOCK:
+        with pymupdf.open(pdf_path) as doc:
+            raw.page_count = len(doc)
+            meta = doc.metadata or {}
+            raw.pdf_info = {str(k).lower(): str(v).strip() for k, v in meta.items() if v}
             try:
-                raw.page_links.append(page.get_links() or [])
+                xml_meta = doc.get_xml_metadata()
+                if xml_meta:
+                    raw.xmp = _parse_xmp_xml(xml_meta)
             except Exception:
-                raw.page_links.append([])
+                pass
 
-        low_front_text = sum(len(t.strip()) for t in raw.page_texts[:2]) < 250
-        if raw.page_count >= 40 or low_front_text:
-            extra_limit = min(raw.page_count, 10)
-            for idx in range(initial_pages, extra_limit):
+            # Bei Büchern (>= 40 Seiten) oder gescannten leeren Titelseiten bis zu 10 Front-Seiten lesen
+            initial_pages = min(raw.page_count, 3)
+            for idx in range(initial_pages):
                 page = doc[idx]
                 raw.page_texts.append(page.get_text("text") or "")
                 raw.page_dicts.append(page.get_text("dict") or {})
@@ -505,8 +508,20 @@ def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
                 except Exception:
                     raw.page_links.append([])
 
-        if raw.page_count >= 2:
-            raw.last_page_text = doc[raw.page_count - 1].get_text("text") or ""
+            low_front_text = sum(len(t.strip()) for t in raw.page_texts[:2]) < 250
+            if raw.page_count >= 40 or low_front_text:
+                extra_limit = min(raw.page_count, 10)
+                for idx in range(initial_pages, extra_limit):
+                    page = doc[idx]
+                    raw.page_texts.append(page.get_text("text") or "")
+                    raw.page_dicts.append(page.get_text("dict") or {})
+                    try:
+                        raw.page_links.append(page.get_links() or [])
+                    except Exception:
+                        raw.page_links.append([])
+
+            if raw.page_count >= 2:
+                raw.last_page_text = doc[raw.page_count - 1].get_text("text") or ""
 
     raw.total_front_chars = sum(len(t.strip()) for t in raw.page_texts)
 
@@ -614,6 +629,193 @@ def extract_isbn(raw: _PdfRawInfo) -> str:
     return isbns[0] if isbns else ""
 
 
+def clean_arxiv_id(raw_id: str) -> str:
+    """Normalisiert eine neue ('2401.12345v2') oder klassische ('cond-mat/0110442v1') arXiv-ID."""
+    if not raw_id:
+        return ""
+    s = raw_id.strip().rstrip(".,;:) ]}>'\"")
+    s = re.sub(r"^arXiv\s*[:.]\s*", "", s, flags=re.I)
+    s = re.sub(r"\.pdf$", "", s, flags=re.I)
+    return s.strip()
+
+
+def format_arxiv_article_id(arxiv_id: str) -> str:
+    """Formatiert eine arXiv-ID kompakt als Artikel-ID für den Dateinamen (ohne vN und ohne Kategorie-Slash)."""
+    cleaned = clean_arxiv_id(arxiv_id)
+    if not cleaned:
+        return ""
+    without_ver = re.sub(r"v\d+$", "", cleaned, flags=re.I)
+    if "/" in without_ver:
+        return without_ver.rsplit("/", 1)[-1]
+    return without_ver
+
+
+def _year_from_arxiv_id(arxiv_id: str) -> str:
+    """Leitet das 4-stellige Einreichungsjahr aus einer neuen oder klassischen arXiv-ID ab."""
+    art = format_arxiv_article_id(arxiv_id)
+    m = re.match(r"^(\d{2})\d{2}", art)
+    if not m:
+        return ""
+    yy = int(m.group(1))
+    return f"19{yy:02d}" if yy >= 91 else f"20{yy:02d}"
+
+
+def extract_arxiv_id(raw: _PdfRawInfo, doi: str = "") -> str:
+    """Erkennt sowohl neue ('2401.12345v2') als auch klassische ('cond-mat/0110442v1') arXiv-IDs."""
+    if doi:
+        m_doi = _ARXIV_DOI_RE.match(clean_doi(doi))
+        if m_doi:
+            return clean_arxiv_id(m_doi.group(1))
+
+    # 1. PDF-Info & XMP (z. B. arXiv-Titelstempel "arXiv:cond-mat/0110442v1 [cond-mat.stat-mech] ...")
+    for val in (
+        raw.pdf_info.get("title", ""),
+        raw.pdf_info.get("subject", ""),
+        raw.pdf_info.get("keywords", ""),
+        raw.xmp.get("title", ""),
+        raw.xmp.get("identifier", ""),
+        raw.xmp.get("doi", ""),
+    ):
+        if not val:
+            continue
+        m = _ARXIV_RE.search(val) or _ARXIV_URL_RE.search(val)
+        if m:
+            return clean_arxiv_id(m.group(1))
+
+    # 2. Hyperlinks auf den ersten beiden Seiten (vor References/Cutoff)
+    for links in raw.page_links[:2]:
+        for link in links:
+            uri = str(link.get("uri", ""))
+            if not uri:
+                continue
+            m = _ARXIV_URL_RE.search(uri) or _ARXIV_RE.search(uri)
+            if m:
+                return clean_arxiv_id(m.group(1))
+
+    # 3. Seiten-Text (Seite 1-2, vor Cutoff)
+    for txt in raw.page_texts[:2]:
+        snippet = _slice_before_cutoff(txt)
+        m = _ARXIV_RE.search(snippet) or _ARXIV_URL_RE.search(snippet)
+        if m:
+            return clean_arxiv_id(m.group(1))
+
+    return ""
+
+
+def _parse_arxiv_atom_xml(xml_str: str, arxiv_id: str) -> dict[str, Any] | None:
+    """Parst eine Antwort der offiziellen arXiv Atom API (Option B: immer als arXiv-Preprint, mit DTD-Schutz)."""
+    if not xml_str or len(xml_str) > _MAX_ARXIV_XML_BYTES:
+        return None
+    upper = xml_str.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        return None
+    try:
+        root = ET.fromstring(xml_str)
+    except ET.ParseError:
+        return None
+
+    def _lname(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
+
+    entry = None
+    for child in root:
+        if _lname(child.tag) == "entry":
+            entry = child
+            break
+    if entry is None:
+        return None
+
+    raw_title = ""
+    raw_summary = ""
+    published = ""
+    authors: list[str] = []
+
+    for child in entry:
+        lname = _lname(child.tag)
+        if lname == "title" and child.text:
+            raw_title = re.sub(r"\s+", " ", child.text).strip()
+        elif lname == "summary" and child.text:
+            raw_summary = re.sub(r"\s+", " ", child.text).strip()
+        elif lname == "published" and child.text:
+            published = child.text.strip()
+        elif lname == "author":
+            for sub in child:
+                if _lname(sub.tag) == "name" and sub.text and sub.text.strip():
+                    s = normalize_surname(sub.text.strip())
+                    if s and _is_plausible_author(s):
+                        authors.append(s)
+
+    if not raw_title or raw_title.lower() == "error" or not authors:
+        return None
+
+    full_title = clean_raw_title(raw_title)
+    year = ""
+    ym = re.search(r"\b((?:19|20)\d{2})\b", published)
+    if ym:
+        year = ym.group(1)
+    else:
+        year = _year_from_arxiv_id(arxiv_id)
+
+    abstract = raw_summary[:1200]
+    if len(raw_summary) > 1200 and " " in abstract:
+        abstract = abstract.rsplit(" ", 1)[0]
+
+    return {
+        "arxiv_id": clean_arxiv_id(arxiv_id),
+        "doc_type": "paper",
+        "year": year,
+        "first_author": authors[0],
+        "journal_full": "arXiv",
+        "journal": "arXiv",
+        "volume": "",
+        "pages": format_arxiv_article_id(arxiv_id),
+        "full_title": full_title,
+        "abstract": abstract,
+        "source": "arXiv (API)",
+    }
+
+
+def fetch_arxiv_metadata(
+    arxiv_id: str,
+    timeout: float = 8.0,
+    config_store: ConfigStore | None = None,
+) -> dict[str, Any] | None:
+    """Fragt Metadaten für genau eine arXiv-ID über export.arxiv.org ab (mit lokalem Cache)."""
+    norm_id = clean_arxiv_id(arxiv_id)
+    if not norm_id or any(ch.isspace() for ch in norm_id):
+        return None
+
+    cache_key = f"arxiv:{norm_id.lower()}"
+    if config_store is not None:
+        cached = config_store.load_doi_cache().get(cache_key)
+        if isinstance(cached, dict) and cached:
+            return cached
+
+    try:
+        _ARXIV_LIMITER.wait()
+        resp = requests.get(
+            "https://export.arxiv.org/api/query",
+            params={"id_list": norm_id, "max_results": "1"},
+            headers={"User-Agent": USER_AGENT, "Accept": "application/atom+xml"},
+            timeout=timeout,
+        )
+        if resp.status_code == 429:
+            _ARXIV_LIMITER.backoff(3.0)
+            return None
+        if resp.status_code != 200:
+            return None
+        parsed = _parse_arxiv_atom_xml(resp.text, norm_id)
+    except Exception:
+        return None
+
+    if config_store is not None and parsed:
+        try:
+            config_store.save_doi_cache_entry(cache_key, parsed)
+        except OSError:
+            pass
+    return parsed
+
+
 def extract_doi(raw: _PdfRawInfo) -> str:
     """Sucht gezielt die eigene DOI des Artikels oder Buchs (inkl. Elsevier-PII-Konvertierung)."""
     # 1. XMP-Metadaten
@@ -638,12 +840,24 @@ def extract_doi(raw: _PdfRawInfo) -> str:
         page_height = float(raw.page_dicts[p_idx].get("height", 800)) if p_idx < len(raw.page_dicts) else 800.0
         for link in raw.page_links[p_idx]:
             uri = str(link.get("uri", ""))
-            if "doi.org/" not in uri.lower() and not re.search(r"\b10\.\d{4,9}/", uri):
-                continue
-            m = _DOI_RE.search(uri)
-            if not m:
-                continue
-            doi = clean_doi(m.group(1))
+            doi = ""
+            try:
+                parsed_uri = urlparse(uri)
+                q_dois = parse_qs(parsed_uri.query).get("doi")
+                if q_dois:
+                    m_q = _DOI_RE.search(unquote(q_dois[0]))
+                    if m_q:
+                        doi = clean_doi(m_q.group(1))
+            except Exception:
+                pass
+            if not doi:
+                decoded_uri = unquote(uri)
+                if "doi.org/" not in decoded_uri.lower() and not re.search(r"\b10\.\d{4,9}/", decoded_uri):
+                    continue
+                m = _DOI_RE.search(decoded_uri)
+                if not m:
+                    continue
+                doi = clean_doi(m.group(1))
             if not doi:
                 continue
             if raw.is_cover_page and p_idx == 0:
@@ -1217,13 +1431,18 @@ def _extract_title_and_author_by_layout(page_dict: dict[str, Any]) -> tuple[str,
             spans = line.get("spans") or []
             if not spans:
                 continue
-            text = "".join(str(s.get("text", "")) for s in spans).strip()
+            text = "".join(str(s.get("text", "")) for s in spans)
+            text = _PUA_ICON_RE.sub("", text).strip()
             text = re.sub(r"\s+", " ", text)
             if not text:
                 continue
             bbox = line.get("bbox") or (0, 0, 0, 0)
             y0, y1 = float(bbox[1]), float(bbox[3])
-            sizes = [float(s.get("size", 0)) for s in spans if str(s.get("text", "")).strip()]
+            sizes = [
+                float(s.get("size", 0))
+                for s in spans
+                if _PUA_ICON_RE.sub("", str(s.get("text", ""))).strip()
+            ]
             max_size = max(sizes) if sizes else 0.0
             lines_info.append((y0, y1, max_size, text))
 
@@ -1440,7 +1659,7 @@ def extract_local_metadata(
 
     # 4. Layout-Analyse (Schriftgrößen) auf der eigentlichen Artikel-Startseite (bei Büchern auch Folgeseiten)
     article_page_idx = 1 if (raw.is_cover_page and len(raw.page_dicts) >= 2) else 0
-    if raw.page_count >= 40:
+    if raw.page_count >= 40 and not raw.is_cover_page and not (journal_full and volume):
         for p_idx in range(min(6, len(raw.page_dicts))):
             if full_title and first_author:
                 break
@@ -1472,16 +1691,13 @@ def extract_local_metadata(
                     first_author = cand
                     break
 
-    # 6. arXiv-Erkennung
-    if not journal_full:
-        for p_idx in range(min(2, len(raw.page_texts))):
-            m_arxiv = _ARXIV_RE.search(raw.page_texts[p_idx])
-            if m_arxiv:
-                journal_full = "arXiv"
-                pages = pages or m_arxiv.group(1)
-                if not year:
-                    year = f"20{m_arxiv.group(1)[:2]}"
-                break
+    # 6. arXiv-Erkennung (neue '2401.12345' und klassische 'cond-mat/0110442v1' IDs)
+    arxiv_id = extract_arxiv_id(raw, doi=doi)
+    if arxiv_id and not journal_full:
+        journal_full = "arXiv"
+        pages = format_arxiv_article_id(arxiv_id)
+        if not year:
+            year = _year_from_arxiv_id(arxiv_id)
 
     # 7. Buch-Spezifika (validierte ISBNs, Auflage, Copyright-Jahr, "Edited by ..." auf Seiten 1–10)
     isbns = extract_isbns(raw)
@@ -1531,6 +1747,7 @@ def extract_local_metadata(
         "edition": edition,
         "isbn": isbn,
         "isbns": isbns,
+        "arxiv_id": arxiv_id,
         "full_title": full_title,
     }
 
@@ -1663,21 +1880,46 @@ def extract_fast_stage(
     """
     raw = _read_pdf_raw(pdf_path)
     doi = extract_doi(raw)
+    arxiv_id = extract_arxiv_id(raw, doi=doi)
+    is_arxiv_doi = bool(doi and _ARXIV_DOI_RE.match(clean_doi(doi)))
+
+    local_data = extract_local_metadata(raw, custom_journals=custom_journals, doi=doi)
+    has_local_journal_cite = bool(local_data["journal_full"] and local_data["volume"])
 
     crossref_data: dict[str, Any] | None = None
-    if doi and settings.online_doi_lookup:
+    if doi and not is_arxiv_doi and settings.online_doi_lookup:
         crossref_data = fetch_crossref_metadata(
             doi,
             timeout=settings.crossref_timeout,
             config_store=config_store,
         )
-        # Schutz: Eine im Vorwort eines dicken Buches zitierte Paper-DOI darf nicht das Buch überschreiben
-        if crossref_data and raw.page_count >= 50 and crossref_data.get("doc_type") != "book":
+        # Schutz: Nur bei echten Büchern (mit ISBN und ohne Journal-Deckblatt/-Zitierzeile) darf
+        # eine zitierte Paper-DOI im Vorwort das Buch nicht überschreiben. Lange Review-Paper (z. B. 141 S.) bleiben Paper!
+        if (
+            crossref_data
+            and raw.page_count >= 50
+            and crossref_data.get("doc_type") != "book"
+            and bool(local_data.get("isbns"))
+            and not has_local_journal_cite
+            and not raw.is_cover_page
+        ):
             crossref_data = None
 
-    local_data = extract_local_metadata(raw, custom_journals=custom_journals, doi=doi)
-    has_local_journal_cite = bool(local_data["journal_full"] and local_data["volume"])
     is_book = _detect_is_book(raw, local_data["isbn"], has_local_journal_cite, crossref_data)
+
+    # Stufe 1a-arXiv: Bei arXiv-Preprints (Option B: immer als arXiv kennzeichnen) direkt arXiv-API abfragen
+    arxiv_data: dict[str, Any] | None = None
+    if (
+        not is_book
+        and not crossref_data
+        and arxiv_id
+        and settings.online_doi_lookup
+    ):
+        arxiv_data = fetch_arxiv_metadata(
+            arxiv_id,
+            timeout=settings.crossref_timeout,
+            config_store=config_store,
+        )
 
     # Stufe 1b: Bei Büchern ohne vollständigen Crossref-Treffer per ISBN nachschlagen (DNB / Open Library)
     crossref_incomplete_book = bool(
@@ -1735,6 +1977,17 @@ def extract_fast_stage(
         )
         abstract = pdf_abstract or crossref_data.get("abstract", "")
         source = "Crossref (DOI)"
+    elif arxiv_data:
+        year = arxiv_data.get("year") or local_data["year"]
+        first_author = arxiv_data.get("first_author") or local_data["first_author"]
+        journal_full = "arXiv"
+        journal = abbreviate_journal("arXiv", custom_overrides=custom_journals) or "arXiv"
+        volume = ""
+        pages = arxiv_data.get("pages") or local_data["pages"]
+        edition = ""
+        full_title = arxiv_data.get("full_title") or local_data["full_title"]
+        abstract = arxiv_data.get("abstract") or pdf_abstract
+        source = str(arxiv_data.get("source") or "arXiv (API)")
     elif isbn_data:
         year = isbn_data.get("year") or local_data["year"]
         first_author = isbn_data.get("first_author") or local_data["first_author"]
@@ -1763,7 +2016,7 @@ def extract_fast_stage(
         else:
             source = "Heuristik (Offline)"
 
-    from_verified_online = bool(crossref_data or isbn_data)
+    from_verified_online = bool(crossref_data or arxiv_data or isbn_data)
     no_text_layer = bool(
         raw.page_count > 0
         and raw.total_front_chars < 25
@@ -1815,13 +2068,14 @@ def extract_fast_stage(
         and is_runtime_ready()
         and is_model_ready(settings.local_llm_model_path)
     )
+    is_arxiv_paper = (not is_book) and (journal.strip().lower() == "arxiv" or journal_full.strip().lower() == "arxiv")
     needs_ai_extract = (
         ai_available
         and settings.local_llm_extract_metadata
         and not no_text_layer
         and (
             (not year or not first_author or not full_title)
-            or (not is_book and (not journal or not volume or not pages))
+            or (not is_book and (not journal or (not volume and not is_arxiv_paper) or not pages))
             or (is_book and not from_verified_online)
         )
     )

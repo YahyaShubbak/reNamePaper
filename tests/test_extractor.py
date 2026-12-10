@@ -5,7 +5,12 @@ from pathlib import Path
 import pymupdf
 
 from renamepaper.config import ConfigStore
-from renamepaper.extractor import extract_paper_metadata, normalize_surname
+from renamepaper.extractor import (
+    _parse_arxiv_atom_xml,
+    extract_paper_metadata,
+    format_arxiv_article_id,
+    normalize_surname,
+)
 from renamepaper.formatter import build_filename
 from renamepaper.models import AppSettings
 
@@ -218,3 +223,166 @@ def test_surname_normalization_variants():
     assert normalize_surname("J. van der Ziel") == "van der Ziel"
     assert normalize_surname("AHREND") == "Ahrend"
     assert normalize_surname("DeKieviet, M.") == "DeKieviet"
+
+
+def test_arxiv_classic_and_new_ids_option_b_api_and_no_volume_warning(tmp_path: Path, monkeypatch):
+    # 1) Kompakte Artikel-IDs
+    assert format_arxiv_article_id("cond-mat/0110442v1") == "0110442"
+    assert format_arxiv_article_id("2401.12345v2") == "2401.12345"
+
+    # DTD-Schutz beim arXiv-XML-Parser
+    assert _parse_arxiv_atom_xml('<!DOCTYPE a [<!ENTITY x "1">]><feed/>', "2401.12345") is None
+
+    # 2) Klassisches arXiv-PDF (wie 0110442v1.pdf) mit Randstempel als PDF-Titel und 16 Seiten
+    pdf = tmp_path / "0110442v1.pdf"
+    doc = pymupdf.open()
+    doc.set_metadata({"title": "arXiv:cond-mat/0110442v1  [cond-mat.stat-mech]  21 Oct 2001"})
+    p1 = doc.new_page(width=595, height=842)
+    p1.insert_text((30, 110), "arXiv:cond-mat/0110442v1  [cond-mat.stat-mech]  21 Oct 2001", fontsize=18)
+    p1.insert_text((50, 180), "Kineti Equations for Di usion", fontsize=10)
+    p1.insert_text((50, 210), "D. Reguera and J. M. Rubi", fontsize=10)
+    p1.insert_text((280, 780), "1", fontsize=9)
+    for idx in range(2, 17):
+        p = doc.new_page(width=595, height=842)
+        p.insert_text((280, 780), str(idx), fontsize=9)
+    doc.save(pdf)
+    doc.close()
+
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    calls = {"arxiv": 0, "crossref": 0}
+
+    atom_xml = """<?xml version='1.0' encoding='UTF-8'?>
+    <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+      <entry>
+        <id>http://arxiv.org/abs/cond-mat/0110442v1</id>
+        <title>Kinetic Equations for Diffusion in the Presence of Entropic Barriers</title>
+        <published>2001-10-21T17:50:11Z</published>
+        <summary>We derive the general kinetic equation in the presence of entropic barriers.</summary>
+        <author><name>D. Reguera</name></author>
+        <author><name>J. M. Rubí</name></author>
+        <arxiv:doi>10.1103/PhysRevE.64.061106</arxiv:doi>
+      </entry>
+    </feed>"""
+
+    class FakeResp:
+        status_code = 200
+        text = atom_xml
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        if "export.arxiv.org" in url:
+            calls["arxiv"] += 1
+            assert params["id_list"] == "cond-mat/0110442v1"
+            return FakeResp()
+        calls["crossref"] += 1
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr("renamepaper.extractor.requests.get", fake_get)
+
+    settings = AppSettings(online_doi_lookup=True, local_llm_enabled=False, max_title_length=80)
+    meta1 = extract_paper_metadata(pdf, settings, config_store=store)
+    meta2 = extract_paper_metadata(pdf, settings, config_store=store)
+
+    # Option B: Immer als arXiv ohne Volume und ohne Volume-Warnung!
+    assert meta1.source == "arXiv (API)"
+    assert meta1.year == "2001"
+    assert meta1.first_author == "Reguera"
+    assert meta1.journal == "arXiv"
+    assert meta1.volume == ""
+    assert meta1.pages == "0110442"
+    assert meta1.full_title == "Kinetic Equations for Diffusion in the Presence of Entropic Barriers"
+    assert "entropic barriers" in meta1.abstract
+    assert not meta1.warnings
+    assert not meta1.missing_fields
+    assert (
+        build_filename(meta1, settings)
+        == "2001-Reguera-arXiv-0110442-Kinetic Equations for Diffusion in the Presence of Entropic Barriers.pdf"
+    )
+    assert meta2.full_title == meta1.full_title
+    assert calls["arxiv"] == 1  # Zweiter Aufruf aus lokalem Cache
+    assert calls["crossref"] == 0
+
+    # 3) Offline-Check: arXiv-Stempel darf NIEMALS als Titel akzeptiert werden und arXiv hat keine Volume-Warnung
+    offline_meta = extract_paper_metadata(pdf, AppSettings(online_doi_lookup=False, local_llm_enabled=False))
+    assert offline_meta.journal == "arXiv"
+    assert offline_meta.pages == "0110442"
+    assert "arXiv:" not in offline_meta.title
+    assert "volume" not in offline_meta.missing_fields
+
+
+def test_long_review_paper_with_aip_cover_and_pua_icons(tmp_path: Path, monkeypatch):
+    """Ein 60+ Seiten langes AIP-Review-Paper darf nicht als Buch geblockt werden oder PUA-Icons als Titel übernehmen."""
+    pdf = tmp_path / "231_1_online.pdf"
+    doc = pymupdf.open()
+    # Seite 1: AIP-Cover mit PUA-Icon-Glyph (\ue929) + "View Online" in großer Schrift
+    p1 = doc.new_page(width=595, height=842)
+    p1.insert_text((440, 200), "\ue929 Online", fontsize=26)
+    p1.insert_text((130, 80), "RESEARCH ARTICLE | APRIL 24 2002", fontsize=9)
+    p1.insert_text((130, 105), "Thermodynamic Quantities for the Ionization Reactions of Buffers", fontsize=14)
+    p1.insert_text((130, 130), "Robert N. Goldberg; Nand Kishore; Rebecca M. Lennen", fontsize=10)
+    p1.insert_text((130, 165), "J. Phys. Chem. Ref. Data 31, 231–370 (2002)", fontsize=9)
+    p1.insert_text((130, 180), "https://doi.org/10.1063/1.1416902", fontsize=9)
+    # CrossMark-Hyperlink mit Query-Parametern (&domain=pdf&date_stamp=...) darf DOI nicht verunreinigen
+    p1.insert_link(
+        {
+            "kind": pymupdf.LINK_URI,
+            "from": pymupdf.Rect(100, 170, 300, 190),
+            "uri": "https://crossmark.crossref.org/dialog/?doi=10.1063/1.1416902&domain=pdf&date_stamp=2002-04-24",
+        }
+    )
+    p1.insert_text((130, 290), "Articles You May Be Interested In", fontsize=11)
+    # Seite 2: Echte Artikel-Startseite
+    p2 = doc.new_page(width=595, height=842)
+    p2.insert_text((50, 60), "Thermodynamic Quantities for the Ionization Reactions of Buffers", fontsize=15)
+    p2.insert_text((120, 95), "Robert N. Goldberg, Nand Kishore, and Rebecca M. Lennen", fontsize=10)
+    # Weitere Seiten bis >= 60 (Review-Paper!)
+    for _ in range(58):
+        doc.new_page(width=595, height=842)
+    doc.save(pdf)
+    doc.close()
+
+    # 1) Offline: Seite 2 wird sauber als Artikel-Startseite genommen, kein "Online ▯"!
+    offline = extract_paper_metadata(pdf, AppSettings(online_doi_lookup=False, local_llm_enabled=False))
+    assert offline.doc_type.value == "paper"
+    assert offline.year == "2002"
+    assert offline.first_author == "Goldberg"
+    assert offline.journal == "J. Phys. Chem. Ref. Data"
+    assert offline.volume == "31"
+    assert offline.pages == "231-370"
+    assert "\ue929" not in offline.title
+    assert "Thermodynamic Quantities" in offline.title
+    assert "\ue929" not in build_filename(offline, AppSettings())
+
+    # 2) Online: Crossref-Treffer für das 60-Seiten-Review-Paper wird NICHT verworfen!
+    class FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "message": {
+                    "type": "journal-article",
+                    "published-print": {"date-parts": [[2002, 6]]},
+                    "author": [{"given": "Robert N.", "family": "Goldberg"}],
+                    "container-title": ["Journal of Physical and Chemical Reference Data"],
+                    "short-container-title": ["J. Phys. Chem. Ref. Data"],
+                    "volume": "31",
+                    "page": "231-370",
+                    "title": ["Thermodynamic Quantities for the Ionization Reactions of Buffers"],
+                }
+            }
+
+    seen_urls: list[str] = []
+
+    def fake_get(url, *a, **kw):
+        seen_urls.append(url)
+        return FakeResp()
+
+    monkeypatch.setattr("renamepaper.extractor.requests.get", fake_get)
+    online = extract_paper_metadata(pdf, AppSettings(online_doi_lookup=True, local_llm_enabled=False))
+    assert online.doi == "10.1063/1.1416902"
+    assert seen_urls == ["https://api.crossref.org/works/10.1063%2F1.1416902"]
+    assert online.source == "Crossref (DOI)"
+    assert online.doc_type.value == "paper"
+    assert (
+        build_filename(online, AppSettings())
+        == "2002-Goldberg-J. Phys. Chem. Ref. Data-31-231-370-Thermodynamic Quantities for the Ionization Reactions of Buffers.pdf"
+    )
