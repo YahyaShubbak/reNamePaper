@@ -112,8 +112,61 @@ def _get_win_shell32():
             ctypes.c_uint,
         ]
         shell32.SHGetPathFromIDListEx.restype = ctypes.c_int
+        shell32.SHParseDisplayName.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong),
+        ]
+        shell32.SHParseDisplayName.restype = ctypes.c_long
+        shell32.SHOpenFolderAndSelectItems.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+        ]
+        shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
         _WIN_SHELL32 = shell32
     return _WIN_SHELL32
+
+
+def _win_strip_extended_prefix(path: Path | str) -> str:
+    """Entfernt ggf. vorhandene \\\\?\\-Präfixe und normalisiert Windows-Pfade für Explorer/Shell-API."""
+    s = os.path.abspath(str(path))
+    if s.startswith("\\\\?\\UNC\\"):
+        s = "\\\\" + s[8:]
+    elif s.startswith("\\\\?\\"):
+        s = s[4:]
+    return os.path.normpath(s)
+
+
+def _win_reveal_file(path: Path) -> bool:
+    """Öffnet den Zielordner im Windows Explorer und markiert die Datei per Shell-API (sicher bei Leerzeichen/Kommas)."""
+    if sys.platform != "win32":
+        return False
+    shell32 = _get_win_shell32()
+    if shell32 is None:
+        return False
+    norm = _win_strip_extended_prefix(path)
+    ole32 = ctypes.windll.ole32
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    hr_co = ole32.CoInitializeEx(None, 0x2)  # COINIT_APARTMENTTHREADED
+    pidl = ctypes.c_void_p()
+    try:
+        hr_parse = shell32.SHParseDisplayName(norm, None, ctypes.byref(pidl), 0, None)
+        if hr_parse != 0 or not pidl.value:
+            return False
+        hr_open = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+        return hr_open >= 0
+    except Exception:
+        return False
+    finally:
+        if pidl.value:
+            shell32.ILFree(pidl)
+        if hr_co in (0, 1):
+            ole32.CoUninitialize()
 
 
 def _parse_windows_shell_idlist_bytes(raw: bytes) -> list[str]:
@@ -1395,11 +1448,14 @@ class MainWindow(QMainWindow):
         self._update_summary_and_buttons()
 
     def _open_pdf(self, path: Path) -> None:
-        if not path.is_file() or path.suffix.lower() != ".pdf":
+        io_p = path if _path_exists_safe(path) else path
+        if sys.platform == "win32":
+            io_p = path if path.exists() else _win_io_path(path)
+        if not io_p.is_file() or path.suffix.lower() != ".pdf":
             QMessageBox.warning(self, self._t("file_missing_title"), self._t("file_missing_body", path=path))
             return
         if sys.platform == "win32":
-            os.startfile(str(path))  # type: ignore[attr-defined]
+            os.startfile(str(io_p))  # type: ignore[attr-defined]
         elif sys.platform == "darwin":
             subprocess.Popen(["open", str(path)])
         else:
@@ -1411,10 +1467,14 @@ class MainWindow(QMainWindow):
 
     def _reveal_in_explorer(self, path: Path) -> None:
         if sys.platform == "win32":
-            if path.exists():
-                subprocess.Popen(["explorer", f"/select,{path.resolve()}"])
-            elif path.parent.exists():
-                subprocess.Popen(["explorer", str(path.parent.resolve())])
+            if _path_exists_safe(path):
+                if _win_reveal_file(path):
+                    return
+                norm = _win_strip_extended_prefix(path).replace('"', "")
+                # /select, muss außerhalb der Anführungszeichen stehen, sonst öffnet explorer.exe den Standardordner!
+                subprocess.Popen(f'explorer.exe /select,"{norm}"')
+            elif _path_exists_safe(path.parent):
+                os.startfile(_win_strip_extended_prefix(path.parent))  # type: ignore[attr-defined]
             return
 
         if sys.platform == "darwin":

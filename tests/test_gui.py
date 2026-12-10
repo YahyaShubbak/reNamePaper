@@ -657,3 +657,35 @@ def test_optional_qwen4b_model_selector_ram_notice_and_badge(tmp_path: Path, mon
         assert hdr.sectionResizeMode(col) == QHeaderView.ResizeMode.Interactive
     assert hdr.stretchLastSection() is True
     win.close()
+
+
+def test_reveal_in_explorer_handles_spaces_commas_and_fallback_quoting(tmp_path: Path, monkeypatch):
+    import renamepaper.gui.main_window as mw_mod
+
+    _ensure_qapp()
+    folder = tmp_path / "Brownian Motion"
+    folder.mkdir()
+    pdf = folder / "2024-Doe-Ann. Phys.-10-12-Magnetic beads, forces & flow.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+
+    store = ConfigStore(config_dir=tmp_path / "cfg")
+    win = MainWindow(config_store=store)
+
+    # 1) Primärer Pfad nutzt _win_reveal_file (Shell API SHOpenFolderAndSelectItems)
+    revealed: list[Path] = []
+    monkeypatch.setattr(mw_mod.sys, "platform", "win32")
+    monkeypatch.setattr(mw_mod, "_win_reveal_file", lambda p: revealed.append(p) or True)
+    win._reveal_in_explorer(pdf)
+    assert revealed == [pdf]
+
+    # 2) Fallback auf explorer.exe setzt /select, außerhalb der Anführungszeichen (nie '"/select,..."')
+    popen_calls: list[object] = []
+    monkeypatch.setattr(mw_mod, "_win_reveal_file", lambda _p: False)
+    monkeypatch.setattr(mw_mod.subprocess, "Popen", lambda cmd, *a, **kw: popen_calls.append(cmd))
+    win._reveal_in_explorer(pdf)
+    assert len(popen_calls) == 1
+    cmd = str(popen_calls[0])
+    assert cmd.startswith('explorer.exe /select,"')
+    assert '"/select,' not in cmd
+    assert str(pdf) in cmd
+    win.close()
