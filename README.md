@@ -1,5 +1,11 @@
 # ReNamePaper
 
+[![CI](https://github.com/YahyaShubbak/reNamePaper/actions/workflows/ci.yml/badge.svg)](https://github.com/YahyaShubbak/reNamePaper/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/YahyaShubbak/reNamePaper?color=ff7f0e)](https://github.com/YahyaShubbak/reNamePaper/releases/latest)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-64748b.svg)](#installation-update--uninstall)
+[![Python](https://img.shields.io/badge/Python-3.11%20%E2%80%93%203.14-3776AB.svg)](#installation-update--uninstall)
+
 A lightweight, local desktop tool (**Windows, macOS & Linux**) for automatically renaming scientific PDF papers, preprints, supplemental information files, and books into a clean, customizable filename format:
 
 ```text
