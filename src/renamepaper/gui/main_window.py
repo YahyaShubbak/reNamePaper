@@ -88,6 +88,7 @@ _SKIP_SCAN_DIRS: set[str] = {
     "__pycache__",
     "node_modules",
     ".pytest_cache",
+    "__MACOSX",
 }
 
 
@@ -300,6 +301,11 @@ def _delete_pdf_from_disk(path: Path) -> tuple[bool, str]:
         return False, str(exc)
 
 
+def _is_valid_pdf_filename(name: str) -> bool:
+    """Prüft auf echte PDF-Dateinamen und ignoriert macOS-AppleDouble-Metadaten (._*.pdf)."""
+    return bool(name) and name.lower().endswith(".pdf") and not name.startswith("._")
+
+
 def _has_any_pdf(raw_paths: list[str]) -> bool:
     """Schnelle Vorprüfung für dragEnterEvent: bricht sofort beim ersten gefundenen PDF ab."""
     for rp in raw_paths:
@@ -308,12 +314,14 @@ def _has_any_pdf(raw_paths: list[str]) -> bool:
             io_p = p if p.exists() else _win_io_path(p)
             if not io_p.exists():
                 continue
-            if io_p.is_file() and p.suffix.lower() == ".pdf":
+            if io_p.is_file() and _is_valid_pdf_filename(p.name):
                 return True
             if io_p.is_dir():
+                if p.name in _SKIP_SCAN_DIRS:
+                    continue
                 for _root, dirs, files in os.walk(io_p, followlinks=False):
                     dirs[:] = [d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")]
-                    if any(f.lower().endswith(".pdf") for f in files):
+                    if any(_is_valid_pdf_filename(f) for f in files):
                         return True
         except OSError:
             continue
@@ -341,7 +349,7 @@ def _scan_dropped_paths(raw_paths: list[str]) -> tuple[list[Path], list[Path], i
             is_d = check_p.is_dir()
         except OSError:
             continue
-        if is_f and p.suffix.lower() == ".pdf":
+        if is_f and _is_valid_pdf_filename(p.name):
             try:
                 key = os.path.normcase(str(p.resolve()))
             except OSError:
@@ -350,6 +358,8 @@ def _scan_dropped_paths(raw_paths: list[str]) -> tuple[list[Path], list[Path], i
                 seen.add(key)
                 top_pdfs.append(p)
         elif is_d:
+            if p.name in _SKIP_SCAN_DIRS:
+                continue
             base_resolved = os.path.normcase(_win_strip_extended_prefix(p))
             for root, dirs, files in os.walk(check_p, followlinks=False):
                 dirs[:] = sorted(d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith("."))
@@ -357,7 +367,7 @@ def _scan_dropped_paths(raw_paths: list[str]) -> tuple[list[Path], list[Path], i
                 root_key = os.path.normcase(str(clean_root))
                 is_top = root_key == base_resolved
                 for fname in sorted(files):
-                    if not fname.lower().endswith(".pdf"):
+                    if not _is_valid_pdf_filename(fname):
                         continue
                     fpath = clean_root / fname
                     key = os.path.normcase(str(fpath))
@@ -735,6 +745,9 @@ class MainWindow(QMainWindow):
 
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self.table, self._remove_selected_row)
+        if sys.platform == "darwin":
+            # Auf MacBooks sendet die Taste "Delete" (Rückschritt) Key_Backspace
+            QShortcut(QKeySequence(Qt.Key.Key_Backspace), self.table, self._remove_selected_row)
         QShortcut(QKeySequence(Qt.Key.Key_F2), self.table, self._edit_selected_row)
         QShortcut(QKeySequence(Qt.Key.Key_Return), self.table, self._edit_selected_row)
 
@@ -1457,7 +1470,12 @@ class MainWindow(QMainWindow):
         open_pdf_action.triggered.connect(lambda: self._open_pdf(item.current_path))
         menu.addAction(open_pdf_action)
 
-        reveal_label = self._t("ctx_reveal_win") if sys.platform == "win32" else self._t("ctx_reveal_unix")
+        if sys.platform == "win32":
+            reveal_label = self._t("ctx_reveal_win")
+        elif sys.platform == "darwin":
+            reveal_label = self._t("ctx_reveal_mac")
+        else:
+            reveal_label = self._t("ctx_reveal_unix")
         reveal_action = QAction(reveal_label, self)
         reveal_action.triggered.connect(lambda: self._reveal_in_explorer(item.current_path))
         menu.addAction(reveal_action)

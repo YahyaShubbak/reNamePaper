@@ -243,7 +243,7 @@ def get_app_stylesheet(theme: str | None = "light") -> str:
     QMainWindow, QDialog, QWidget {{
         background-color: {p['bg_base']};
         color: {p['text_body']};
-        font-family: "Segoe UI", "Inter", "Ubuntu", "Noto Sans", "DejaVu Sans", sans-serif;
+        font-family: "Segoe UI", ".AppleSystemUIFont", "SF Pro Text", "Helvetica Neue", "Inter", "Ubuntu", "Noto Sans", "DejaVu Sans", sans-serif;
         font-size: 13px;
     }}
     QLabel {{

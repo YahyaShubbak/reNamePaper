@@ -292,6 +292,52 @@ def cmd_probe_python() -> int:
     return 1
 
 
+def cmd_render_macos_icon(iconset_dir: str) -> int:
+    """Render app_icon.svg into a macOS .iconset directory (16..1024 px PNGs for iconutil)."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    svg_path = REPO_ROOT / "src" / "renamepaper" / "gui" / "app_icon.svg"
+    if not svg_path.is_file():
+        return 1
+
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QGuiApplication, QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
+
+    app = QGuiApplication.instance() or QGuiApplication([])
+    assert app is not None
+    renderer = QSvgRenderer(str(svg_path))
+    if not renderer.isValid():
+        return 1
+
+    out = Path(iconset_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    specs = (
+        ("icon_16x16.png", 16),
+        ("icon_16x16@2x.png", 32),
+        ("icon_32x32.png", 32),
+        ("icon_32x32@2x.png", 64),
+        ("icon_128x128.png", 128),
+        ("icon_128x128@2x.png", 256),
+        ("icon_256x256.png", 256),
+        ("icon_256x256@2x.png", 512),
+        ("icon_512x512.png", 512),
+        ("icon_512x512@2x.png", 1024),
+    )
+    for fname, px in specs:
+        img = QImage(px, px, QImage.Format.Format_ARGB32)
+        img.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        renderer.render(painter, QRectF(0.0, 0.0, float(px), float(px)))
+        painter.end()
+        if not img.save(str(out / fname), "PNG"):
+            return 1
+    return 0
+
+
 def cmd_is_newer(target_ver: str) -> int:
     try:
         target = tuple(int(x) for x in target_ver.strip().split(".")[:3])
@@ -303,7 +349,10 @@ def cmd_is_newer(target_ver: str) -> int:
 
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
-        print("Usage: installer_helper.py [probe-python|is-newer|check-updates|apply-updates|model-status|download-model [qwen3.5-2b|qwen3.5-4b]]")
+        print(
+            "Usage: installer_helper.py [probe-python|is-newer|check-updates|apply-updates|"
+            "model-status|download-model [qwen3.5-2b|qwen3.5-4b]|render-macos-icon <iconset_dir>]"
+        )
         return 1
     cmd = argv[1].lower()
     if cmd == "probe-python":
@@ -318,6 +367,8 @@ def main(argv: list[str]) -> int:
         return cmd_model_status()
     if cmd == "download-model":
         return cmd_download_model(argv[2] if len(argv) >= 3 else "qwen3.5-2b")
+    if cmd == "render-macos-icon" and len(argv) >= 3:
+        return cmd_render_macos_icon(argv[2])
     print(f"Unknown command: {cmd}")
     return 1
 

@@ -1,6 +1,6 @@
 # ReNamePaper
 
-A lightweight, local desktop tool (**Windows & Linux**) for automatically renaming scientific PDF papers, preprints, supplemental information files, and books into a clean, customizable filename format:
+A lightweight, local desktop tool (**Windows, macOS & Linux**) for automatically renaming scientific PDF papers, preprints, supplemental information files, and books into a clean, customizable filename format:
 
 ```text
 Paper:    Year-FirstAuthor-Journal (ISO-4)-Volume-Pages-Title.pdf
@@ -36,7 +36,7 @@ https://github.com/user-attachments/assets/67492f42-bf24-42e0-b4a3-f3491e86d21d
 - **Supplemental Information (`_SI`) Pairing:**
   - Automatically detects *Supporting / Supplemental Information* (ESI) PDFs, pairs them with the matching main paper in the same folder (or lets you link manually via right-click), keeps titles synchronized, and appends a customizable suffix (default: `_SI`).
 - **Integrated Local AI Title & Abstract Summarization (No Ollama Required):**
-  - Powered by the official `llama.cpp` runtime (automatic CPU feature detection for SSE4.2 / AVX2 / AVX-512 / ARM64) running **100% locally** on `127.0.0.1` in non-thinking mode, including **PDF abstract & keywords** while preserving the original language (EN / DE).
+  - Powered by the official `llama.cpp` runtime (automatic hardware detection for SSE4.2 / AVX2 / AVX-512 / ARM64 and **Apple Silicon Metal GPU acceleration**) running **100% locally** on `127.0.0.1` in non-thinking mode, including **PDF abstract & keywords** while preserving the original language (EN / DE).
   - **Soft title length limit:** Short titles stay untouched; long titles are condensed semantically with enough breathing room so the final noun is never cut off mid-phrase. Optional *"Always use summary of abstract as title"* mode.
   - **Two selectable local models** (switchable in Settings and during installation):
 
@@ -56,9 +56,9 @@ https://github.com/user-attachments/assets/67492f42-bf24-42e0-b4a3-f3491e86d21d
   - Drag & drop single files, dozens of PDFs (including Windows paths `> 260` characters), or nested folder trees (with subfolder confirmation).
   - **Two-stage queue (Fast Lane + AI Lane):** Fast metadata jobs finish immediately without waiting behind AI inference. Built-in CPU/RAM monitoring adapts concurrency dynamically, supports **Pause** (including renaming already-`Ready` files while paused) and **Cancel**.
   - Multi-selection (`Shift+Click`, `Ctrl+Click`, `Ctrl+A`) with batch context-menu actions, **Apply to all** for filename collisions, and confirmed **Delete from disk** (moves to OS Recycle Bin / Trash first).
-  - **Open-PDF Lock Queue:** Detects files open in PDF readers (Windows Restart Manager API / Linux `/proc/<pid>/fd`), warns with the app name, and automatically renames them once closed (persisted across restarts).
+  - **Open-PDF Lock Queue:** Detects files open in PDF readers (Windows Restart Manager API / Linux `/proc/<pid>/fd` / macOS `lsof`), warns with the app name, and automatically renames them once closed (persisted across restarts).
 - **Safety & Data Integrity:**
-  - Atomic non-overwriting renames (`os.link` + `unlink` on Linux, non-overwriting `os.rename` on Windows), same-directory & `.pdf`-only guards, Unicode Bidi-spoofing (`U+202E`) and Windows reserved device-name (`CON`, `NUL`, …) protection, UTF-8 255-byte filename limits, and **Undo**.
+  - Atomic non-overwriting renames (`os.link` + `unlink` on Linux/macOS, non-overwriting `os.rename` on Windows), same-directory & `.pdf`-only guards, macOS AppleDouble (`._*.pdf`) & `__MACOSX` filtering, Unicode Bidi-spoofing (`U+202E`) and Windows reserved device-name (`CON`, `NUL`, …) protection, UTF-8 255-byte filename limits, and **Undo**.
 
 ---
 
@@ -84,16 +84,19 @@ Requires **Python 3.11 – 3.14** (both installers automatically detect the newe
      - **Remove:** Cleanly removes `.venv` and the Desktop shortcut, and asks separately before removing settings/models in `%APPDATA%\RenamePaper`.
 2. Launch via **`start.bat`** (you can also drag PDFs directly onto `start.bat`).
 
-### Linux (`install.sh` / `start.sh`)
+### macOS & Linux (`install.sh` / `start.sh`)
 
 ```bash
 chmod +x install.sh start.sh
 ./install.sh
 ```
 
-- **Fresh install:** Automatically detects the newest compatible Python (`3.14` → `3.11`), checks `venv`/`ensurepip`, installs all packages into `.venv`, offers the optional `llama.cpp` (`x86_64` / `aarch64`) + **`Qwen3.5-2B` / `Qwen3.5-4B`** download, and optionally creates an application menu entry (`~/.local/share/applications/renamepaper.desktop`, including right-click *"Open with ReNamePaper"* for PDFs).
+- **Fresh install:** Automatically detects the newest compatible Python (`3.14` → `3.11`, including Homebrew `/opt/homebrew`, python.org, Conda, and pyenv), checks `venv`/`ensurepip`, installs all packages into `.venv`, offers the optional `llama.cpp` (**Apple Silicon `arm64` with Metal** / Intel `x86_64` / Linux `x86_64` & `aarch64`) + **`Qwen3.5-2B` / `Qwen3.5-4B`** download, and optionally creates a native launcher:
+  - **macOS:** Creates **`~/Applications/ReNamePaper.app`** with Retina icon, Finder *"Open With → ReNamePaper"*, and Dock PDF drag & drop.
+  - **Linux:** Creates **`~/.local/share/applications/renamepaper.desktop`** (and optional Desktop shortcut) with right-click *"Open with ReNamePaper"*.
 - **Existing installation (`update` / `remove`):** Same conflict-free update resolver and clean removal.
-- Launch via **`./start.sh`** or your desktop application menu.
+- Launch via **`./start.sh`**, **Spotlight / `~/Applications/ReNamePaper.app`** (macOS), or your desktop application menu (Linux).
+- *macOS Python tip:* If macOS has no Python 3.11–3.14 yet, install via `brew install python@3.13` or from [python.org](https://www.python.org/downloads/macos/).
 - *Debian/Ubuntu (X11) note:* If Qt6 reports a missing XCB library on launch, install `sudo apt install libxcb-cursor0 libegl1`.
 
 ---
@@ -101,6 +104,7 @@ chmod +x install.sh start.sh
 ## Local Data & Model Paths
 
 - **Windows:** `%APPDATA%\RenamePaper\` (`models\Qwen3.5-2B-Q4_K_M.gguf` / optional `models\Qwen3.5-4B-Q4_K_M.gguf`)
+- **macOS:** `~/Library/Application Support/RenamePaper/` (`models/Qwen3.5-2B-Q4_K_M.gguf` / optional `models/Qwen3.5-4B-Q4_K_M.gguf`)
 - **Linux (XDG):** `${XDG_DATA_HOME:-~/.local/share}/renamepaper/` (`models/Qwen3.5-2B-Q4_K_M.gguf` / optional `models/Qwen3.5-4B-Q4_K_M.gguf`)
 
 ---

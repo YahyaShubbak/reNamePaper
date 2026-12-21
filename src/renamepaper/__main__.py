@@ -3,12 +3,41 @@
 from __future__ import annotations
 
 import ctypes
+from pathlib import Path
 import sys
 
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication
 
 from .gui.main_window import MainWindow
 from .gui.styles import load_app_icon
+
+
+class _ReNamePaperApp(QApplication):
+    """QApplication-Unterklasse mit Unterstützung für macOS-FileOpen-Events (Finder / Dock-Drag-&-Drop)."""
+
+    def __init__(self, argv: list[str]) -> None:
+        super().__init__(argv)
+        self._main_window: MainWindow | None = None
+        self._queued_open_paths: list[str] = []
+
+    def attach_window(self, window: MainWindow) -> None:
+        self._main_window = window
+        if self._queued_open_paths:
+            queued = list(self._queued_open_paths)
+            self._queued_open_paths.clear()
+            window.add_pdf_files([Path(p) for p in queued])
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.FileOpen:
+            file_path = event.file()  # type: ignore[attr-defined]
+            if file_path:
+                if self._main_window is not None:
+                    self._main_window.add_pdf_files([Path(file_path)])
+                else:
+                    self._queued_open_paths.append(file_path)
+            return True
+        return super().event(event)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -19,13 +48,15 @@ def main(argv: list[str] | None = None) -> int:
             pass
 
     args = sys.argv if argv is None else argv
-    app = QApplication(args)
+    app = _ReNamePaperApp(args)
     app.setApplicationName("ReNamePaper")
     app.setOrganizationName("ReNamePaper")
     app.setWindowIcon(load_app_icon())
 
-    initial_files = args[1:] if len(args) > 1 else []
+    # macOS LaunchServices übergibt gelegentlich "-psn_..." als Argument -> herausfiltern
+    initial_files = [a for a in args[1:] if a and not a.startswith("-psn_")] if len(args) > 1 else []
     window = MainWindow(initial_files=initial_files)
+    app.attach_window(window)
     window.show()
     return app.exec()
 

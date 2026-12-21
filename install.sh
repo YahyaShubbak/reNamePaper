@@ -4,11 +4,23 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+OS_NAME="$(uname -s)"
+IS_MACOS=0
+if [[ "$OS_NAME" == "Darwin" ]]; then
+    IS_MACOS=1
+    OS_LABEL="macOS"
+    DATA_DIR="$HOME/Library/Application Support/RenamePaper"
+    MACOS_APP_DIR="$HOME/Applications/ReNamePaper.app"
+else
+    OS_LABEL="Linux"
+    DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/renamepaper"
+    MACOS_APP_DIR=""
+fi
+
 CLI_MODE="${1:-}"
 VENV_DIR="$SCRIPT_DIR/.venv"
 VENV_PYTHON="$VENV_DIR/bin/python"
 HELPER="$SCRIPT_DIR/scripts/installer_helper.py"
-DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/renamepaper"
 DESKTOP_APP_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/applications/renamepaper.desktop"
 DESKTOP_SHORTCUT_FILE="$HOME/Desktop/renamepaper.desktop"
 
@@ -17,9 +29,25 @@ BEST_PY_EXE=""
 BEST_PY_SCORE=0
 
 echo "===================================================================="
-echo "  ReNamePaper - Local Installer / Updater / Uninstaller (Linux)"
+echo "  ReNamePaper - Local Installer / Updater / Uninstaller ($OS_LABEL)"
 echo "===================================================================="
 echo ""
+
+# Portable lowercase helper (compatible with macOS's default Bash 3.2)
+to_lower() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+resolve_real_path() {
+    local target="$1"
+    if command -v realpath >/dev/null 2>&1; then
+        realpath "$target" 2>/dev/null || printf '%s' "$target"
+    elif readlink -f "$target" >/dev/null 2>&1; then
+        readlink -f "$target"
+    else
+        printf '%s' "$target"
+    fi
+}
 
 ask_yes_no() {
     local prompt="$1"
@@ -29,7 +57,7 @@ ask_yes_no() {
     local resp=""
     while true; do
         read -r -p "$prompt [Y/n] (Enter = Yes): " resp || resp="n"
-        resp="${resp,,}"
+        resp="$(to_lower "$resp")"
         if [[ -z "$resp" || "$resp" == "y" || "$resp" == "yes" ]]; then
             return 0
         elif [[ "$resp" == "n" || "$resp" == "no" ]]; then
@@ -46,7 +74,7 @@ ask_no_default() {
     fi
     local resp=""
     read -r -p "$prompt [y/N] (Enter = No): " resp || resp="n"
-    resp="${resp,,}"
+    resp="$(to_lower "$resp")"
     [[ "$resp" == "y" || "$resp" == "yes" ]]
 }
 
@@ -69,7 +97,7 @@ choose_and_download_ai_model() {
     local mresp=""
     while true; do
         read -r -p "Choose AI model [1 = 2B / 2 = 4B / n = skip] (Enter = 1): " mresp || mresp="n"
-        mresp="${mresp,,}"
+        mresp="$(to_lower "$mresp")"
         case "$mresp" in
             ""|1|2b|y|yes)
                 "$VENV_PYTHON" "$HELPER" download-model qwen3.5-2b || true
@@ -125,8 +153,13 @@ find_newest_python() {
 
     local path
     for path in \
+        /opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.11 /opt/homebrew/bin/python3 \
+        /usr/local/bin/python3.14 /usr/local/bin/python3.13 /usr/local/bin/python3.12 /usr/local/bin/python3.11 /usr/local/bin/python3 \
+        /Library/Frameworks/Python.framework/Versions/3.14/bin/python3 \
+        /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 \
+        /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 \
+        /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 \
         /usr/bin/python3.14 /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11 \
-        /usr/local/bin/python3.14 /usr/local/bin/python3.13 /usr/local/bin/python3.12 /usr/local/bin/python3.11 \
         "$HOME/.local/bin/python3.14" "$HOME/.local/bin/python3.13" "$HOME/.local/bin/python3.12" "$HOME/.local/bin/python3.11" \
         "$HOME/miniconda3/bin/python" "$HOME/anaconda3/bin/python" "$HOME/.pyenv/shims/python3"; do
         if [[ -x "$path" ]]; then
@@ -138,7 +171,7 @@ find_newest_python() {
     local c
     for c in "${candidates[@]}"; do
         local real=""
-        real="$(readlink -f "$c" 2>/dev/null || echo "$c")"
+        real="$(resolve_real_path "$c")"
         if [[ ":$seen:" == *":$real:"* ]]; then
             continue
         fi
@@ -153,16 +186,25 @@ check_venv_support() {
     local minor="${py_ver%.*}"
     if ! "$py_exe" -c "import venv, ensurepip" >/dev/null 2>&1; then
         echo "[ERROR] The detected Python ($py_ver) is missing the venv/ensurepip module."
-        echo "        On Debian/Ubuntu, install it with:"
-        echo "          sudo apt update && sudo apt install python${minor}-venv"
-        echo "        On Fedora: sudo dnf install python3"
-        echo "        On Arch:   sudo pacman -S python"
+        if (( IS_MACOS )); then
+            echo "        On macOS, install Python via Homebrew or python.org:"
+            echo "          brew install python@3.13"
+            echo "          https://www.python.org/downloads/macos/"
+        else
+            echo "        On Debian/Ubuntu, install it with:"
+            echo "          sudo apt update && sudo apt install python${minor}-venv"
+            echo "        On Fedora: sudo dnf install python3"
+            echo "        On Arch:   sudo pacman -S python"
+        fi
         return 1
     fi
     return 0
 }
 
 check_qt_linux_hint() {
+    if (( IS_MACOS )); then
+        return 0
+    fi
     # Non-blocking hint for typical Qt6 X11 runtime libraries (e.g. libxcb-cursor0 on Debian/Ubuntu)
     if command -v ldconfig >/dev/null 2>&1; then
         if ! ldconfig -p 2>/dev/null | grep -q "libxcb-cursor\.so\.0"; then
@@ -174,6 +216,82 @@ check_qt_linux_hint() {
             echo "         Arch:          sudo pacman -S xcb-util-cursor"
         fi
     fi
+}
+
+create_macos_app() {
+    local app_contents="$MACOS_APP_DIR/Contents"
+    local app_macos="$app_contents/MacOS"
+    local app_res="$app_contents/Resources"
+    local app_ver="0.11.0"
+    app_ver="$("$VENV_PYTHON" -c "import renamepaper; print(renamepaper.__version__)" 2>/dev/null || echo "0.11.0")"
+
+    mkdir -p "$app_macos" "$app_res"
+    chmod +x "$SCRIPT_DIR/start.sh" "$SCRIPT_DIR/install.sh" 2>/dev/null || true
+
+    cat > "$app_macos/ReNamePaper" <<EOF
+#!/usr/bin/env bash
+exec "$SCRIPT_DIR/start.sh" "\$@"
+EOF
+    chmod +x "$app_macos/ReNamePaper"
+
+    local icon_key=""
+    if command -v iconutil >/dev/null 2>&1; then
+        local tmp_iconset=""
+        tmp_iconset="$(mktemp -d)/ReNamePaper.iconset"
+        if "$VENV_PYTHON" "$HELPER" render-macos-icon "$tmp_iconset" >/dev/null 2>&1; then
+            if iconutil -c icns "$tmp_iconset" -o "$app_res/ReNamePaper.icns" >/dev/null 2>&1; then
+                icon_key="    <key>CFBundleIconFile</key>
+    <string>ReNamePaper</string>"
+            fi
+        fi
+        rm -rf "$(dirname "$tmp_iconset")" 2>/dev/null || true
+    fi
+
+    cat > "$app_contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>ReNamePaper</string>
+    <key>CFBundleDisplayName</key>
+    <string>ReNamePaper</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.yahyashubbak.renamepaper</string>
+    <key>CFBundleVersion</key>
+    <string>$app_ver</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$app_ver</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleExecutable</key>
+    <string>ReNamePaper</string>
+$icon_key
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>PDF Document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.adobe.pdf</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>
+EOF
+
+    echo "[OK] macOS app launcher created: $MACOS_APP_DIR"
+    echo "     (Launch via Spotlight/Applications, drag PDFs onto it, or use Finder 'Open With'.)"
 }
 
 create_desktop_entry() {
@@ -209,15 +327,29 @@ EOF
     fi
 }
 
+launch_app() {
+    if (( IS_MACOS )) && [[ -d "$MACOS_APP_DIR" ]]; then
+        open "$MACOS_APP_DIR"
+    else
+        nohup "$SCRIPT_DIR/start.sh" >/dev/null 2>&1 &
+    fi
+}
+
 do_fresh_install() {
     if [[ -z "$BEST_PY_EXE" ]]; then
         echo "[ERROR] No compatible Python version found on this system."
         echo "        Required: Python 3.11 to 3.14 (for PyMuPDF / PySide6)."
         echo ""
-        echo "Please install e.g. Python 3.13 or 3.12 via your package manager:"
-        echo "  Ubuntu/Debian: sudo apt install python3 python3-venv"
-        echo "  Fedora:        sudo dnf install python3"
-        echo "  Arch:          sudo pacman -S python"
+        if (( IS_MACOS )); then
+            echo "Please install e.g. Python 3.13 via Homebrew or python.org:"
+            echo "  Homebrew:   brew install python@3.13"
+            echo "  python.org: https://www.python.org/downloads/macos/"
+        else
+            echo "Please install e.g. Python 3.13 or 3.12 via your package manager:"
+            echo "  Ubuntu/Debian: sudo apt install python3 python3-venv"
+            echo "  Fedora:        sudo dnf install python3"
+            echo "  Arch:          sudo pacman -S python"
+        fi
         exit 1
     fi
 
@@ -238,7 +370,11 @@ do_fresh_install() {
     echo "     - Qwen3.5-2B (~1.3 GB, ~2 GB RAM, fast - Default)"
     echo "     - Qwen3.5-4B (~2.6 GB, ~4-5 GB RAM, ~2x slower, higher accuracy - Optional)"
     echo "     for semantic title/abstract summarization and metadata fallback (no Ollama)."
-    echo "  5. Optional: Create an application menu / Desktop launcher (.desktop)."
+    if (( IS_MACOS )); then
+        echo "  5. Optional: Create a native macOS app launcher (~/Applications/ReNamePaper.app)."
+    else
+        echo "  5. Optional: Create an application menu / Desktop launcher (.desktop)."
+    fi
     echo ""
     echo "Note: Your system-wide Python packages will NOT be modified."
     echo ""
@@ -291,13 +427,19 @@ do_fresh_install() {
         exit 0
     fi
 
-    if ask_yes_no "Create an application menu entry (.desktop) for ReNamePaper?"; then
-        create_desktop_entry
+    if (( IS_MACOS )); then
+        if ask_yes_no "Create a macOS app launcher in ~/Applications (ReNamePaper.app)?"; then
+            create_macos_app
+        fi
+    else
+        if ask_yes_no "Create an application menu entry (.desktop) for ReNamePaper?"; then
+            create_desktop_entry
+        fi
     fi
 
     echo ""
     if ask_yes_no "Launch ReNamePaper now?"; then
-        nohup "$SCRIPT_DIR/start.sh" >/dev/null 2>&1 &
+        launch_app
     fi
 }
 
@@ -348,6 +490,9 @@ do_update() {
     "$VENV_PYTHON" -m pip install --no-deps -e . --quiet
     "$VENV_PYTHON" -c "import PySide6, pymupdf, requests, renamepaper"
     chmod +x "$SCRIPT_DIR/start.sh" "$SCRIPT_DIR/install.sh" 2>/dev/null || true
+    if (( IS_MACOS )) && [[ -d "$MACOS_APP_DIR" ]]; then
+        create_macos_app
+    fi
     echo "[OK] ReNamePaper is up to date and ready."
 
     if [[ "$CLI_MODE" != "--no-prompt" ]]; then
@@ -357,7 +502,7 @@ do_update() {
         fi
         echo ""
         if ask_yes_no "Launch ReNamePaper now?"; then
-            nohup "$SCRIPT_DIR/start.sh" >/dev/null 2>&1 &
+            launch_app
         fi
     fi
 }
@@ -367,7 +512,11 @@ do_remove() {
     echo "--- Uninstall (Remove) ---"
     echo "What this will do:"
     echo "  1. Completely remove the virtual environment \".venv\" from this folder."
-    echo "  2. Remove the menu/Desktop launcher (.desktop), if present."
+    if (( IS_MACOS )); then
+        echo "  2. Remove the macOS app launcher (~/Applications/ReNamePaper.app), if present."
+    else
+        echo "  2. Remove the menu/Desktop launcher (.desktop), if present."
+    fi
     echo "  3. Ask separately whether to delete saved settings & local AI model in:"
     echo "     \"$DATA_DIR\""
     echo "  Note: Your PDF files and source code will NOT be touched."
@@ -384,17 +533,24 @@ do_remove() {
     rm -rf "$VENV_DIR"
     echo "[OK] Virtual environment \".venv\" removed."
 
-    if [[ -f "$DESKTOP_APP_FILE" ]]; then
-        rm -f "$DESKTOP_APP_FILE"
-        if command -v update-desktop-database >/dev/null 2>&1; then
-            update-desktop-database "$(dirname "$DESKTOP_APP_FILE")" >/dev/null 2>&1 || true
+    if (( IS_MACOS )); then
+        if [[ -d "$MACOS_APP_DIR" ]]; then
+            rm -rf "$MACOS_APP_DIR"
+            echo "[OK] macOS app launcher removed ($MACOS_APP_DIR)."
         fi
-        echo "[OK] Application menu entry removed."
-    fi
+    else
+        if [[ -f "$DESKTOP_APP_FILE" ]]; then
+            rm -f "$DESKTOP_APP_FILE"
+            if command -v update-desktop-database >/dev/null 2>&1; then
+                update-desktop-database "$(dirname "$DESKTOP_APP_FILE")" >/dev/null 2>&1 || true
+            fi
+            echo "[OK] Application menu entry removed."
+        fi
 
-    if [[ -f "$DESKTOP_SHORTCUT_FILE" ]]; then
-        rm -f "$DESKTOP_SHORTCUT_FILE"
-        echo "[OK] Desktop shortcut removed."
+        if [[ -f "$DESKTOP_SHORTCUT_FILE" ]]; then
+            rm -f "$DESKTOP_SHORTCUT_FILE"
+            echo "[OK] Desktop shortcut removed."
+        fi
     fi
 
     if [[ -d "$DATA_DIR" ]]; then
@@ -446,7 +602,7 @@ if [[ -x "$VENV_PYTHON" ]]; then
     echo ""
     ACTION=""
     read -r -p "Choose an option (update / remove / n) [Enter = update]: " ACTION || ACTION="n"
-    ACTION="${ACTION,,}"
+    ACTION="$(to_lower "$ACTION")"
     if [[ -z "$ACTION" ]]; then
         ACTION="update"
     fi

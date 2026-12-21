@@ -1,4 +1,4 @@
-"""Sicheres Umbenennen auf Windows und Linux inkl. Lock-Erkennung (Restart Manager / /proc) und Warteschlange."""
+"""Sicheres Umbenennen auf Windows, Linux und macOS inkl. Lock-Erkennung (Restart Manager / /proc / lsof)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 import errno
 import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
 import uuid
 
@@ -30,6 +33,26 @@ _IGNORED_LINUX_PROCS: set[str] = {
     "baloo_file_extr",
     "gvfsd-metadata",
     "tumblerd",
+}
+
+# Harmlose macOS-Hintergrundprozesse (Spotlight, QuickLook, Cloud-Sync), die nicht blockieren sollen
+_IGNORED_MACOS_PROCS: set[str] = {
+    "mds",
+    "mds_stores",
+    "mdworker",
+    "mdworker_shared",
+    "corespotlightd",
+    "spotlight",
+    "quicklookuiservice",
+    "qlmanage",
+    "finder",
+    "bird",
+    "cloudd",
+    "fileproviderd",
+    "revisiond",
+    "fseventsd",
+    "backupd",
+    "tmutil",
 }
 
 
@@ -221,12 +244,62 @@ def _get_linux_locking_processes(path: Path, proc_root: Path = Path("/proc")) ->
     return found
 
 
+def _parse_macos_lsof_output(output: str, *, own_pid: int | None = None) -> list[str]:
+    """Parst die maschinenlesbare Ausgabe von `lsof -F pc -- <path>` und filtert macOS-Indexer."""
+    if not output:
+        return []
+    me = os.getpid() if own_pid is None else own_pid
+    found: list[str] = []
+    cur_pid: int | None = None
+    for raw_line in output.splitlines():
+        if not raw_line:
+            continue
+        tag, val = raw_line[0], raw_line[1:]
+        if tag == "p":
+            cur_pid = int(val) if val.isdigit() else None
+        elif tag == "c":
+            if cur_pid == me:
+                continue
+            # lsof maskiert Leerzeichen in Prozessnamen als \x20
+            name = re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), val).strip()
+            if not name or name.lower() in _IGNORED_MACOS_PROCS:
+                continue
+            if name not in found:
+                found.append(name)
+    return found
+
+
+def _get_macos_locking_processes(path: Path) -> list[str]:
+    """Ermittelt unter macOS über `lsof`, welche Nutzerprogramme (z. B. Preview, Skim, Acrobat) eine PDF öffnen."""
+    lsof_exe = shutil.which("lsof") or ("/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else None)
+    if not lsof_exe:
+        return []
+    try:
+        target = str(path.resolve())
+    except OSError:
+        target = str(path)
+    try:
+        res = subprocess.run(
+            [lsof_exe, "-F", "pc", "--", target],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2.0,
+        )
+    except Exception:
+        return []
+    return _parse_macos_lsof_output(res.stdout)
+
+
 def get_locking_processes(path: Path) -> list[str]:
     """Ermittelt plattformübergreifend, welche Programme eine Datei derzeit geöffnet haben."""
     if sys.platform == "win32":
         return _get_windows_locking_processes(path)
     if sys.platform.startswith("linux"):
         return _get_linux_locking_processes(path)
+    if sys.platform == "darwin":
+        return _get_macos_locking_processes(path)
     return []
 
 
@@ -300,6 +373,9 @@ def is_file_locked(path: Path) -> tuple[bool, list[str]]:
         return False, []
     if sys.platform.startswith("linux"):
         procs = _get_linux_locking_processes(path)
+        return (bool(procs), procs)
+    if sys.platform == "darwin":
+        procs = _get_macos_locking_processes(path)
         return (bool(procs), procs)
     try:
         with open(io_path, "r+b"):
@@ -406,9 +482,9 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
             ),
         )
 
-    # Unter Linux erlaubt POSIX ein Umbenennen offener Dateien; wir prüfen /proc proaktiv,
-    # damit offene PDFs (z. B. in Evince/Okular/Firefox) konsistent in die Warteschlange gehen.
-    if sys.platform.startswith("linux"):
+    # Unter Linux und macOS erlaubt POSIX ein Umbenennen offener Dateien; wir prüfen proaktiv
+    # (/proc bzw. lsof), damit offene PDFs (z. B. Preview/Evince/Okular/Acrobat) sauber warten.
+    if sys.platform.startswith("linux") or sys.platform == "darwin":
         open_procs = get_locking_processes(source)
         if open_procs:
             return RenameResult(

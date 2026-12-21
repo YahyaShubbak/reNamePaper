@@ -1,8 +1,8 @@
-"""Integriertes lokales Sprachmodell (Qwen3.5-2B GGUF) über offizielle llama.cpp Runtime (Windows & Linux).
+"""Integriertes lokales Sprachmodell (Qwen3.5 GGUF) über offizielle llama.cpp Runtime (Windows, Linux & macOS).
 
-Nutzt die offiziellen vorgebauten llama.cpp-Binaries mit automatischer CPU-Feature-Erkennung
-(SSE4.2 / AVX2 / Alder Lake / AVX-512 / ARM64) als gekapselten Hintergrundprozess auf 127.0.0.1 –
-ohne Ollama, ohne C++-Compiler und ohne AVX-512-Abstürze auf Intel 12./13./14. Gen oder Ryzen CPUs.
+Nutzt die offiziellen vorgebauten llama.cpp-Binaries mit automatischer Hardware-Erkennung
+(SSE4.2 / AVX2 / Alder Lake / AVX-512 / ARM64 / Apple Silicon Metal) als gekapselten Hintergrundprozess
+auf 127.0.0.1 – ohne Ollama und ohne C++-Compiler.
 """
 
 from __future__ import annotations
@@ -458,10 +458,24 @@ def download_llama_runtime(
     if server_exe is None:
         raise RuntimeError("llama-server wurde im heruntergeladenen Archiv nicht gefunden.")
 
-    # Auf Linux/macOS Ausführungsrechte sicherstellen
+    # Auf Linux/macOS Ausführungsrechte sicherstellen (und unter macOS ggf. Quarantäne-Attribut entfernen)
     if sys.platform != "win32":
         mode = server_exe.stat().st_mode
         server_exe.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        if sys.platform == "darwin":
+            try:
+                for lib in server_exe.parent.glob("*.dylib"):
+                    if lib.is_file() and not lib.is_symlink():
+                        lib.chmod(lib.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                if shutil.which("xattr"):
+                    subprocess.run(
+                        ["xattr", "-dr", "com.apple.quarantine", str(rt_dir)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5,
+                    )
+            except Exception:
+                pass
 
     return server_exe
 
@@ -790,7 +804,12 @@ class LocalTitleLLM:
         ctx_per_slot = 1536
         ctx_total = ctx_per_slot * parallel_slots
 
-        cmd = [
+        is_apple_silicon = sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64")
+        # Auf Apple Silicon nutzt llama.cpp Metal GPU über Unified Memory (5-10x schneller);
+        # falls Metal nicht verfügbar ist (z. B. headless VM), automatischer Fallback auf CPU (-ngl 0).
+        ngl_attempts = ["99", "0"] if is_apple_silicon else ["0"]
+
+        base_cmd = [
             str(server_exe),
             "-m", resolved,
             "--host", "127.0.0.1",
@@ -800,7 +819,6 @@ class LocalTitleLLM:
             "-c", str(ctx_total),
             "-b", "256",
             "-t", str(n_threads),
-            "-ngl", "0",
             "--reasoning-budget", "0",
             "--no-webui",
         ]
@@ -819,46 +837,56 @@ class LocalTitleLLM:
             popen_kwargs["preexec_fn"] = _lower_posix_priority
 
         env = os.environ.copy()
-        if sys.platform != "win32":
+        if sys.platform == "darwin":
+            existing_dyld = env.get("DYLD_LIBRARY_PATH", "")
+            env["DYLD_LIBRARY_PATH"] = (
+                f"{server_exe.parent}:{existing_dyld}" if existing_dyld else str(server_exe.parent)
+            )
+            popen_kwargs["env"] = env
+        elif sys.platform != "win32":
             existing_ld = env.get("LD_LIBRARY_PATH", "")
             env["LD_LIBRARY_PATH"] = f"{server_exe.parent}:{existing_ld}" if existing_ld else str(server_exe.parent)
             popen_kwargs["env"] = env
 
-        try:
-            proc = subprocess.Popen(cmd, **popen_kwargs)
-        except OSError:
-            return None
-
         base_url = f"http://127.0.0.1:{port}"
         auth_headers = {"Authorization": f"Bearer {api_key}"}
-        deadline = time.monotonic() + 30.0
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                return None
-            try:
-                r = _LOCAL_SESSION.get(f"{base_url}/health", headers=auth_headers, timeout=1.0)
-                if r.status_code == 200:
-                    cls._proc = proc
-                    cls._port = port
-                    cls._loaded_path = resolved
-                    cls._api_key = api_key
-                    cls._parallel_slots = parallel_slots
-                    cls._slot_sem = threading.Semaphore(parallel_slots)
-                    cls._last_used_monotonic = time.monotonic()
-                    return base_url
-            except Exception:
-                pass
-            time.sleep(0.15)
 
-        # Timeout -> aufräumen
-        try:
-            proc.terminate()
-            proc.wait(timeout=2.0)
-        except Exception:
+        for ngl in ngl_attempts:
+            cmd = [*base_cmd, "-ngl", ngl]
             try:
-                proc.kill()
+                proc = subprocess.Popen(cmd, **popen_kwargs)
+            except OSError:
+                return None
+
+            deadline = time.monotonic() + 30.0
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                try:
+                    r = _LOCAL_SESSION.get(f"{base_url}/health", headers=auth_headers, timeout=1.0)
+                    if r.status_code == 200:
+                        cls._proc = proc
+                        cls._port = port
+                        cls._loaded_path = resolved
+                        cls._api_key = api_key
+                        cls._parallel_slots = parallel_slots
+                        cls._slot_sem = threading.Semaphore(parallel_slots)
+                        cls._last_used_monotonic = time.monotonic()
+                        return base_url
+                except Exception:
+                    pass
+                time.sleep(0.15)
+
+            # Timeout oder Fehlstart -> Prozess sauber aufräumen, ggf. CPU-Fallback probieren
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
             except Exception:
-                pass
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
         return None
 
     @classmethod

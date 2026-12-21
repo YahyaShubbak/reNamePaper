@@ -2,7 +2,7 @@
 
 - Windows: Win32 API via ctypes (GlobalMemoryStatusEx + GetSystemTimes)
 - Linux:   /proc/meminfo + /proc/stat
-- macOS / Fallback: sichere Standardwerte
+- macOS:   sysctl + vm_stat (RAM) und Mach host_statistics via libSystem (CPU)
 """
 
 from __future__ import annotations
@@ -11,6 +11,8 @@ import ctypes
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import threading
 
@@ -154,12 +156,115 @@ def _read_linux_cpu_ticks(stat_path: Path = Path("/proc/stat")) -> tuple[int, in
         return None
 
 
+def _parse_macos_vm_stat(vm_stat_text: str, total_bytes: int = 0) -> tuple[float, float]:
+    """Parst die Ausgabe von macOS `vm_stat` (+ Gesamtspeicher) -> (available_mb, total_mb)."""
+    page_size = 4096
+    m_ps = re.search(r"page\s+size\s+of\s+(\d+)\s+bytes", vm_stat_text, re.I)
+    if m_ps:
+        page_size = int(m_ps.group(1))
+
+    pages: dict[str, int] = {}
+    for line in vm_stat_text.splitlines():
+        if ":" not in line:
+            continue
+        key, rest = line.split(":", 1)
+        m_num = re.search(r"(\d+)", rest)
+        if m_num:
+            pages[key.strip().lower()] = int(m_num.group(1))
+
+    # Auf macOS sind free + inactive + speculative + purgeable unmittelbar für Apps/LLMs verfügbar
+    avail_pages = (
+        pages.get("pages free", 0)
+        + pages.get("pages inactive", 0)
+        + pages.get("pages speculative", 0)
+        + pages.get("pages purgeable", 0)
+    )
+    avail_mb = (avail_pages * page_size) / (1024.0 * 1024.0)
+
+    if total_bytes > 0:
+        total_mb = total_bytes / (1024.0 * 1024.0)
+    else:
+        sum_pages = (
+            avail_pages
+            + pages.get("pages active", 0)
+            + pages.get("pages wired down", 0)
+            + pages.get("pages occupied by compressor", 0)
+        )
+        total_mb = (sum_pages * page_size) / (1024.0 * 1024.0)
+
+    if total_mb > 0:
+        return max(0.0, min(avail_mb, total_mb)), total_mb
+    return 4096.0, 8192.0
+
+
+def _read_macos_memory_mb() -> tuple[float, float]:
+    total_bytes = 0
+    try:
+        res_mem = subprocess.run(
+            ["sysctl", "-n", "hw.memsize"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        if res_mem.returncode == 0 and res_mem.stdout.strip().isdigit():
+            total_bytes = int(res_mem.stdout.strip())
+    except Exception:
+        pass
+    try:
+        res_vm = subprocess.run(
+            ["vm_stat"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        if res_vm.returncode == 0 and res_vm.stdout:
+            return _parse_macos_vm_stat(res_vm.stdout, total_bytes=total_bytes)
+    except Exception:
+        pass
+    if total_bytes > 0:
+        total_mb = total_bytes / (1024.0 * 1024.0)
+        return total_mb * 0.5, total_mb
+    return 4096.0, 8192.0
+
+
+def _read_macos_cpu_ticks() -> tuple[int, int] | None:
+    """Liest kumulative CPU-Ticks (idle, total) unter macOS via Mach host_statistics (HOST_CPU_LOAD_INFO)."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        libc.mach_host_self.restype = ctypes.c_uint
+        host = libc.mach_host_self()
+        # HOST_CPU_LOAD_INFO = 3, CPU_STATE_MAX = 4 ([USER=0, SYSTEM=1, IDLE=2, NICE=3])
+        cpu_ticks = (ctypes.c_uint * 4)()
+        count = ctypes.c_uint(4)
+        kr = libc.host_statistics(
+            ctypes.c_uint(host),
+            ctypes.c_int(3),
+            ctypes.byref(cpu_ticks),
+            ctypes.byref(count),
+        )
+        if kr == 0:
+            user_t = int(cpu_ticks[0])
+            sys_t = int(cpu_ticks[1])
+            idle_t = int(cpu_ticks[2])
+            nice_t = int(cpu_ticks[3])
+            total_t = user_t + sys_t + idle_t + nice_t
+            if total_t > 0:
+                return idle_t, total_t
+    except Exception:
+        pass
+    return None
+
+
 def read_memory_mb() -> tuple[float, float]:
     """Gibt (ram_available_mb, ram_total_mb) für das aktuelle Betriebssystem zurück."""
     if sys.platform == "win32":
         return _read_windows_memory_mb()
     if sys.platform.startswith("linux"):
         return _read_linux_memory_mb()
+    if sys.platform == "darwin":
+        return _read_macos_memory_mb()
     try:
         page_size = os.sysconf("SC_PAGE_SIZE")
         total_pages = os.sysconf("SC_PHYS_PAGES")
@@ -194,6 +299,8 @@ class ResourceMonitor:
             return _read_windows_cpu_ticks()
         if sys.platform.startswith("linux"):
             return _read_linux_cpu_ticks()
+        if sys.platform == "darwin":
+            return _read_macos_cpu_ticks()
         return None
 
     def sample(self) -> SystemResources:
