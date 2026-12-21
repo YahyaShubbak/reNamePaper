@@ -71,7 +71,8 @@ def test_format_underscores_option():
     assert name == "2013-Holzinger-J._Appl._Phys.-114-013908-Tailored_domain_wall_charges.pdf"
 
 
-def test_format_respects_windows_max_path():
+def test_format_respects_windows_max_path(monkeypatch):
+    monkeypatch.setattr("renamepaper.formatter.sys.platform", "win32")
     meta = PaperMetadata(
         year="2025",
         first_author="Ahrend",

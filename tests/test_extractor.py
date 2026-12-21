@@ -80,7 +80,7 @@ def test_offline_elsevier_extraction(tmp_path: Path):
     pdf = tmp_path / "1-s2.0-S0304885315000128-main.pdf"
     _create_elsevier_pdf(pdf)
 
-    settings = AppSettings(online_doi_lookup=False, max_title_length=70)
+    settings = AppSettings(online_doi_lookup=False, local_llm_enabled=False, max_title_length=70)
     meta = extract_paper_metadata(pdf, settings)
 
     assert meta.doi == "10.1016/j.jmmm.2015.01.003"
@@ -147,7 +147,7 @@ def test_hybrid_crossref_lookup_uses_api_and_caches(tmp_path: Path, monkeypatch)
 
     monkeypatch.setattr("renamepaper.extractor.requests.get", fake_get)
 
-    settings = AppSettings(online_doi_lookup=True, max_title_length=70)
+    settings = AppSettings(online_doi_lookup=True, local_llm_enabled=False, max_title_length=70)
     meta1 = extract_paper_metadata(pdf, settings, config_store=store)
     meta2 = extract_paper_metadata(pdf, settings, config_store=store)
 
@@ -162,7 +162,7 @@ def test_incomplete_pdf_triggers_missing_field_warnings(tmp_path: Path):
     pdf = tmp_path / "draft.pdf"
     _create_incomplete_pdf(pdf)
 
-    settings = AppSettings(online_doi_lookup=False)
+    settings = AppSettings(online_doi_lookup=False, local_llm_enabled=False)
     meta = extract_paper_metadata(pdf, settings)
 
     assert meta.year == "2024"

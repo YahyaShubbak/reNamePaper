@@ -1,7 +1,6 @@
 """Tests für Windows File-Lock-Erkennung und sicheres Umbenennen."""
 
 import ctypes
-from ctypes import wintypes
 from pathlib import Path
 import sys
 
@@ -64,6 +63,8 @@ def test_rename_missing_file(tmp_path: Path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows exclusive lock test")
 def test_windows_exclusive_lock_detected_and_unlocked_rename_succeeds(tmp_path: Path):
+    from ctypes import wintypes
+
     src = tmp_path / "open_in_reader.pdf"
     src.write_bytes(b"%PDF-1.4 dummy content")
     dst = tmp_path / "2015-Ahrend-Locked-Test.pdf"

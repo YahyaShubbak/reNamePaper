@@ -1799,6 +1799,7 @@ def extract_local_metadata(
             r"(?:published\s+online|available\s+online|published|accepted)[^\n]{0,45}\b((?:18|19|20)\d{2})\b",
             r"(?:\u00a9|copyright|\(c\))[^\n]{0,30}\b((?:18|19|20)\d{2})\b",
             r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+((?:18|19|20)\d{2})\b",
+            r"(?:created|written|submitted|dated|revised|draft|stand)[^\n]{0,30}\b((?:19|20)\d{2})\b",
         ):
             ym = re.search(ypat, head_text, re.I)
             if ym:
