@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -41,6 +42,42 @@ BOOK_CORE_FIELDS: tuple[str, ...] = (
 
 # Kompatibilitäts-Alias
 CORE_FIELDS = PAPER_CORE_FIELDS
+
+_LEGACY_FIELD_ORDERS: dict[str, tuple[str, ...]] = {
+    "year_first": ("year", "first_author", "journal", "volume", "pages", "title"),
+    "author_first": ("first_author", "year", "journal", "volume", "pages", "title"),
+    "title_before_journal": ("year", "first_author", "title", "journal", "volume", "pages"),
+}
+
+
+def resolve_field_order(raw_order: str | None) -> tuple[str, ...]:
+    """Löst Legacy-Presets oder benutzerdefinierte Feldreihenfolgen in ein vollständiges 6-Feld-Tupel auf."""
+    key = (raw_order or "").strip().lower()
+    if key in _LEGACY_FIELD_ORDERS:
+        return _LEGACY_FIELD_ORDERS[key]
+    if key:
+        seen: list[str] = []
+        for token in key.split(","):
+            field_name = token.strip()
+            if field_name == "author":
+                field_name = "first_author"
+            if field_name in PAPER_CORE_FIELDS and field_name not in seen:
+                seen.append(field_name)
+        for default_field in PAPER_CORE_FIELDS:
+            if default_field not in seen:
+                seen.append(default_field)
+        if seen:
+            return tuple(seen)
+    return PAPER_CORE_FIELDS
+
+
+def serialize_field_order(order: Sequence[str]) -> str:
+    """Serialisiert eine Feldreihenfolge als String (erhält bekannte Legacy-Preset-Namen bei exakter Übereinstimmung)."""
+    resolved = resolve_field_order(",".join(order))
+    for legacy_name, legacy_tuple in _LEGACY_FIELD_ORDERS.items():
+        if resolved == legacy_tuple:
+            return legacy_name
+    return ",".join(resolved)
 
 _ORDINAL_WORDS: dict[str, str] = {
     "first": "1",
@@ -214,7 +251,7 @@ class AppSettings:
     always_summarize_from_abstract: bool = False
     use_underscores: bool = False
     field_separator: str = "-"
-    field_order: str = "year_first"  # "year_first" | "author_first" | "title_before_journal"
+    field_order: str = "year_first"  # Legacy-Preset oder kommaseparierte Reihenfolge, z. B. "year,first_author,..."
     pages_format: str = "full"  # "full" (16525-16528) | "first" (16525)
     journal_strip_dots: bool = False
     edition_format: str = "Auf."  # Deutsch: "Auf." | "Aufl." | "Ed." | "omit"

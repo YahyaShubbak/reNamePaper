@@ -139,6 +139,27 @@ def test_personalization_separator_order_dots_and_field_toggles():
     assert build_filename(meta, s2) == "2021 - Ahrend - Stray fields - J. Appl. Phys.pdf"
     assert "Seite" not in format_pattern_summary(s2, "de")
 
+    # Beliebige benutzerdefinierte Feldreihenfolge (per Drag-&-Drop-Kacheln gespeichert)
+    meta.volume = "129"
+    s3 = AppSettings(
+        field_order="year,volume,journal,first_author,pages,title",
+        pages_format="first",
+    )
+    assert build_filename(meta, s3) == "2021-129-J. Appl. Phys.-Ahrend-16525-Stray fields.pdf"
+    assert format_pattern_summary(s3, "en").startswith("Paper: Year-Vol-Journal-Author-Page-Title")
+
+    # Bücher übernehmen die relative Reihenfolge von Jahr / Autor / Titel aus der benutzerdefinierten Reihenfolge
+    book = PaperMetadata(
+        doc_type=DocumentType.BOOK,
+        year="2003",
+        first_author="Bergmann-Schaefer",
+        title="Experimentalphysik 4",
+        edition="Auf.2",
+        language="de",
+    )
+    s_book_custom = AppSettings(field_order="first_author,title,year,journal,volume,pages")
+    assert build_filename(book, s_book_custom) == "Bergmann-Schaefer-Experimentalphysik 4-2003-Auf.2.pdf"
+
 
 def test_book_edition_format_personalizations():
     book = PaperMetadata(

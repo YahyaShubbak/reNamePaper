@@ -887,3 +887,69 @@ def test_collision_dialog_apply_to_all_yes_and_no(tmp_path: Path, monkeypatch):
     assert (tmp_path / "dup_no_0.pdf").exists()
     assert (tmp_path / "dup_no_1.pdf").exists()
     win.close()
+
+
+def test_field_order_tiles_drag_drop_swap_insert_and_checkbox_sync():
+    from PySide6.QtCore import QByteArray, QMimeData, QPointF, Qt
+    from PySide6.QtGui import QDropEvent
+    from renamepaper.gui.settings_dialog import _FIELD_TILE_MIME
+
+    _ensure_qapp()
+    dlg = SettingsDialog(AppSettings(language="en"), {})
+    dlg.tabs.setCurrentIndex(1)
+    dlg.resize(680, 680)
+    dlg.show()
+    QApplication.processEvents()
+
+    w = dlg.field_order_widget
+    assert w.get_visible_order() == ["year", "first_author", "journal", "volume", "pages", "title"]
+
+    # 1) Element 4 (volume) AUF Element 2 (first_author) droppen -> Plätze tauschen!
+    author_rect = w._tiles[1].geometry()
+    mime_vol = QMimeData()
+    mime_vol.setData(_FIELD_TILE_MIME, QByteArray(b"volume"))
+    ev_swap = QDropEvent(
+        QPointF(author_rect.center()),
+        Qt.DropAction.MoveAction,
+        mime_vol,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    w.dropEvent(ev_swap)
+    assert ev_swap.isAccepted() is True
+    assert w.get_visible_order() == ["year", "volume", "journal", "first_author", "pages", "title"]
+    assert dlg.preview_paper_lbl.text().startswith("2021-129-J. Appl. Phys.-Ahrend-")
+
+    # 2) Zurück auf Standard, dann Element 4 (volume) VOR Element 2 (first_author) droppen -> einfügen & nachrücken!
+    dlg._on_reset_formatting()
+    QApplication.processEvents()
+    assert w.get_visible_order() == ["year", "first_author", "journal", "volume", "pages", "title"]
+
+    gap_x = (w._tiles[0].geometry().right() + w._tiles[1].geometry().left()) / 2.0
+    gap_y = w._tiles[1].geometry().center().y()
+    ev_ins = QDropEvent(
+        QPointF(gap_x, gap_y),
+        Qt.DropAction.MoveAction,
+        mime_vol,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    w.dropEvent(ev_ins)
+    assert ev_ins.isAccepted() is True
+    assert w.get_visible_order() == ["year", "volume", "first_author", "journal", "pages", "title"]
+    assert dlg.preview_paper_lbl.text().startswith("2021-129-Ahrend-J. Appl. Phys.-")
+
+    # 3) Checkbox abwählen blendet die Kachel sofort aus, aber Reihenfolge der übrigen bleibt erhalten
+    dlg.inc_journal_cb.setChecked(False)
+    assert w.get_visible_order() == ["year", "volume", "first_author", "pages", "title"]
+    assert "J. Appl. Phys." not in dlg.preview_paper_lbl.text()
+
+    # Wieder anhaken stellt die Kachel an ihrer Position wieder her
+    dlg.inc_journal_cb.setChecked(True)
+    assert w.get_visible_order() == ["year", "volume", "first_author", "journal", "pages", "title"]
+
+    # Speichern persistiert die benutzerdefinierte Reihenfolge sauber in AppSettings.field_order
+    dlg._on_save()
+    saved, _ = dlg.get_results()
+    assert saved.field_order == "year,volume,first_author,journal,pages,title"
+    dlg.close()

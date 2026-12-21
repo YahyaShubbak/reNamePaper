@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sys
 
-from .models import AppSettings, DocumentType, PaperMetadata, normalize_edition
+from .models import AppSettings, DocumentType, PaperMetadata, normalize_edition, resolve_field_order
 from .title_shortener import _word_boundary_trim
 
 # Auf Windows (und für plattformübergreifende Portabilität auch auf Linux) bereinigte Zeichen
@@ -235,15 +235,9 @@ def format_pattern_summary(settings: AppSettings, lang: str = "de") -> str:
         "edition": "Edition" if is_en else "Auflage",
     }
 
-    if settings.field_order == "author_first":
-        paper_order = ("first_author", "year", "journal", "volume", "pages", "title")
-        book_order = ("first_author", "year", "title", "edition")
-    elif settings.field_order == "title_before_journal":
-        paper_order = ("year", "first_author", "title", "journal", "volume", "pages")
-        book_order = ("year", "first_author", "title", "edition")
-    else:
-        paper_order = ("year", "first_author", "journal", "volume", "pages", "title")
-        book_order = ("year", "first_author", "title", "edition")
+    paper_order = resolve_field_order(settings.field_order)
+    book_core = tuple(k for k in paper_order if k in ("year", "first_author", "title"))
+    book_order = (*book_core, "edition")
 
     paper_parts = [labels[k] for k in paper_order if settings.is_field_enabled(k, DocumentType.PAPER)]
     book_parts = [labels[k] for k in book_order if settings.is_field_enabled(k, DocumentType.BOOK)]
@@ -297,11 +291,8 @@ def build_filename(
             "title": title,
             "edition": edition,
         }
-        order = (
-            ("first_author", "year", "title", "edition")
-            if settings.field_order == "author_first"
-            else ("year", "first_author", "title", "edition")
-        )
+        book_core = tuple(k for k in resolve_field_order(settings.field_order) if k in ("year", "first_author", "title"))
+        order = (*book_core, "edition")
     else:
         journal = (
             format_journal(
@@ -323,12 +314,7 @@ def build_filename(
             "pages": pages,
             "title": title,
         }
-        if settings.field_order == "author_first":
-            order = ("first_author", "year", "journal", "volume", "pages", "title")
-        elif settings.field_order == "title_before_journal":
-            order = ("year", "first_author", "title", "journal", "volume", "pages")
-        else:
-            order = ("year", "first_author", "journal", "volume", "pages", "title")
+        order = resolve_field_order(settings.field_order)
 
     active_items = [(k, field_values[k]) for k in order if field_values.get(k)]
     if not active_items:

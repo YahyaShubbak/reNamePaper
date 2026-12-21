@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from copy import deepcopy
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QByteArray, QMimeData, QPoint, Qt, QThread, Signal
+from PySide6.QtGui import QColor, QDrag, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -21,6 +24,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -44,7 +48,14 @@ from ..local_llm import (
     normalize_model_key,
     resolve_model_path,
 )
-from ..models import AppSettings, DocumentType, PaperMetadata
+from ..models import (
+    PAPER_CORE_FIELDS,
+    AppSettings,
+    DocumentType,
+    PaperMetadata,
+    resolve_field_order,
+    serialize_field_order,
+)
 from .styles import (
     apply_window_titlebar_theme,
     get_app_stylesheet,
@@ -87,6 +98,419 @@ _SAMPLE_BOOK_EN = PaperMetadata(
     edition="Auf.2",
     language="en",
 )
+
+
+_FIELD_TILE_MIME = "application/x-renamepaper-field"
+
+_FIELD_I18N_KEYS: dict[str, str] = {
+    "year": "fld_year",
+    "first_author": "fld_author",
+    "journal": "fld_journal",
+    "volume": "fld_volume",
+    "pages": "fld_pages",
+    "title": "fld_title",
+}
+
+
+class _FieldTile(QFrame):
+    """Einzelne per Drag & Drop verschiebbare Feld-Kachel (mit 6-Punkt-Griff)."""
+
+    def __init__(
+        self,
+        field_key: str,
+        label_text: str,
+        theme: str = "light",
+        parent: FieldOrderWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.field_key = field_key
+        self._owner = parent
+        self._theme = normalize_theme(theme)
+        self._dragging = False
+        self._swap_target = False
+        self._drag_start_pos: QPoint | None = None
+
+        self.setAcceptDrops(False)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+        layout = QHBoxLayout(self)
+        # Links Platz für die gezeichneten 2×3 Griffpunkte lassen
+        layout.setContentsMargins(17, 4, 10, 4)
+        layout.setSpacing(0)
+        self.label = QLabel(label_text)
+        self.label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout.addWidget(self.label)
+
+        self._apply_style()
+
+    def set_theme(self, theme: str) -> None:
+        self._theme = normalize_theme(theme)
+        self._apply_style()
+
+    def set_dragging(self, dragging: bool) -> None:
+        if self._dragging != dragging:
+            self._dragging = dragging
+            self._apply_style()
+
+    def set_swap_target(self, active: bool) -> None:
+        if self._swap_target != active:
+            self._swap_target = active
+            self._apply_style()
+
+    def _apply_style(self) -> None:
+        p = get_theme_palette(self._theme)
+        if self._swap_target:
+            bg = p["selection_bg"]
+            border = f"1.5px solid {p['accent']}"
+            fg = p["text_primary"]
+            hover_bg = p["selection_bg"]
+            hover_border = p["accent"]
+        elif self._dragging:
+            bg = p["bg_readonly"]
+            border = f"1px dashed {p['border_strong']}"
+            fg = p["text_muted"]
+            hover_bg = bg
+            hover_border = p["border_strong"]
+        else:
+            bg = p["bg_surface"]
+            border = f"1px solid {p['border_input']}"
+            fg = p["text_primary"]
+            hover_bg = p["bg_hover"]
+            hover_border = p["accent"]
+
+        self.setStyleSheet(
+            f"_FieldTile {{ background-color: {bg}; border: {border}; border-radius: 4px; }}"
+            f"_FieldTile:hover {{ background-color: {hover_bg}; border-color: {hover_border}; }}"
+        )
+        self.label.setStyleSheet(
+            f"color: {fg}; font-size: 12px; font-weight: 500; background: transparent; border: none;"
+        )
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        p = get_theme_palette(self._theme)
+        dot_color = QColor(p["accent"] if self._swap_target else p["text_faint"])
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(dot_color)
+        cy = self.height() / 2.0
+        for col_x in (6.5, 10.5):
+            for dy in (-4.0, 0.0, 4.0):
+                painter.drawEllipse(QPoint(int(round(col_x)), int(round(cy + dy))), 1, 1)
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_start_pos = event.position().toPoint()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_start_pos = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().mouseReleaseEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if not (event.buttons() & Qt.MouseButton.LeftButton) or self._drag_start_pos is None:
+            super().mouseMoveEvent(event)
+            return
+        cur = event.position().toPoint()
+        if (cur - self._drag_start_pos).manhattanLength() < QApplication.startDragDistance():
+            return
+
+        hotspot = self._drag_start_pos
+        self._drag_start_pos = None
+
+        # Leicht transparente Drag-Vorschau der Kachel erzeugen
+        src_pix = self.grab()
+        ghost = QPixmap(src_pix.size())
+        ghost.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(ghost)
+        painter.setOpacity(0.86)
+        painter.drawPixmap(0, 0, src_pix)
+        painter.end()
+
+        mime = QMimeData()
+        mime.setData(_FIELD_TILE_MIME, QByteArray(self.field_key.encode("utf-8")))
+
+        self.set_dragging(True)
+        if self._owner is not None:
+            self._owner._begin_drag(self.field_key)
+
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.setPixmap(ghost)
+        drag.setHotSpot(
+            QPoint(
+                max(0, min(hotspot.x(), max(0, ghost.width() - 1))),
+                max(0, min(hotspot.y(), max(0, ghost.height() - 1))),
+            )
+        )
+        try:
+            drag.exec(Qt.DropAction.MoveAction)
+        finally:
+            if self._owner is not None:
+                self._owner._end_drag()
+            try:
+                self.set_dragging(False)
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            except RuntimeError:
+                pass
+
+
+class FieldOrderWidget(QFrame):
+    """Interaktives Drag-&-Drop-Kachelfeld für die Dateinamen-Reihenfolge.
+
+    - Auf eine andere Kachel droppen: beide Kacheln tauschen ihre Plätze.
+    - Vor/zwischen/hinter Kacheln droppen: gezogene Kachel wird eingefügt, übrige rücken nach.
+    """
+
+    order_changed = Signal(list)
+
+    def __init__(self, lang: str = "de", theme: str = "light", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._lang = norm_lang(lang)
+        self._theme = normalize_theme(theme)
+        self._full_order: list[str] = list(PAPER_CORE_FIELDS)
+        self._enabled: set[str] = set(PAPER_CORE_FIELDS)
+        self._tiles: list[_FieldTile] = []
+        self._dragging_key: str | None = None
+        self._drag_active: bool = False
+        self._drop_indicator: tuple[str, str, int] | None = None  # (mode, target_key, line_x)
+
+        self.setAcceptDrops(True)
+        self.setMinimumHeight(40)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setToolTip(tr(self._lang, "set_field_order_hint"))
+
+        self._row = QHBoxLayout(self)
+        self._row.setContentsMargins(8, 5, 8, 5)
+        self._row.setSpacing(10)
+
+        self._empty_lbl = QLabel(tr(self._lang, "set_field_order_empty"))
+        self._empty_lbl.setObjectName("mutedSmall")
+
+        self._apply_container_style()
+        self._rebuild_tiles()
+
+    def get_order(self) -> list[str]:
+        """Gibt die vollständige 6-Feld-Reihenfolge (inkl. aktuell deaktivierter Felder) zurück."""
+        return list(self._full_order)
+
+    def get_visible_order(self) -> list[str]:
+        """Gibt nur die aktuell angehakten (sichtbaren) Felder in Anzeigereihenfolge zurück."""
+        return [k for k in self._full_order if k in self._enabled]
+
+    def set_order(self, order: Sequence[str], *, emit: bool = False) -> None:
+        resolved = list(resolve_field_order(",".join(order)))
+        changed = resolved != self._full_order
+        self._full_order = resolved
+        self._rebuild_tiles()
+        if emit and changed:
+            self.order_changed.emit(self.get_order())
+
+    def set_enabled_fields(self, enabled_keys: Iterable[str]) -> None:
+        new_set = {k for k in enabled_keys if k in PAPER_CORE_FIELDS}
+        if new_set != self._enabled:
+            self._enabled = new_set
+            self._rebuild_tiles()
+
+    def set_theme(self, theme: str) -> None:
+        self._theme = normalize_theme(theme)
+        self._apply_container_style()
+        for tile in self._tiles:
+            tile.set_theme(self._theme)
+        self.update()
+
+    def _apply_container_style(self) -> None:
+        p = get_theme_palette(self._theme)
+        border = p["accent"] if self._drag_active else p["border_input"]
+        self.setStyleSheet(
+            f"FieldOrderWidget {{ background-color: {p['bg_input']}; border: 1px solid {border}; border-radius: 4px; }}"
+        )
+
+    def _clear_layout(self) -> None:
+        while self._row.count():
+            item = self._row.takeAt(0)
+            w = item.widget()
+            if w is not None and w is not self._empty_lbl:
+                w.setParent(None)
+                w.deleteLater()
+
+    def _rebuild_tiles(self) -> None:
+        self._clear_layout()
+        self._tiles = []
+        visible = self.get_visible_order()
+        if not visible:
+            self._empty_lbl.setText(tr(self._lang, "set_field_order_empty"))
+            self._empty_lbl.show()
+            self._row.addWidget(self._empty_lbl)
+            self._row.addStretch(1)
+            return
+
+        self._empty_lbl.hide()
+        for field_key in visible:
+            lbl = tr(self._lang, _FIELD_I18N_KEYS[field_key])
+            tile = _FieldTile(field_key, lbl, theme=self._theme, parent=self)
+            self._tiles.append(tile)
+            self._row.addWidget(tile)
+        self._row.addStretch(1)
+
+    def _begin_drag(self, field_key: str) -> None:
+        self._dragging_key = field_key
+
+    def _end_drag(self) -> None:
+        self._dragging_key = None
+        self._drag_active = False
+        self._set_drop_indicator(None)
+        self._apply_container_style()
+
+    def _set_drop_indicator(self, indicator: tuple[str, str, int] | None) -> None:
+        if indicator == self._drop_indicator:
+            return
+        self._drop_indicator = indicator
+        swap_key = indicator[1] if (indicator and indicator[0] == "swap") else None
+        for tile in self._tiles:
+            tile.set_swap_target(tile.field_key == swap_key)
+        self.update()
+
+    def compute_drop_target(self, x: int, src_key: str) -> tuple[str, str, int] | None:
+        """Berechnet aus der X-Position das Drop-Ziel: ('swap' | 'insert_before' | 'insert_after', target_key, line_x)."""
+        tiles = self._tiles
+        if len(tiles) < 2:
+            return None
+        src_idx = next((i for i, t in enumerate(tiles) if t.field_key == src_key), -1)
+        if src_idx < 0:
+            return None
+
+        rects = [t.geometry() for t in tiles]
+        edges = [max(8, min(14, int(r.width() * 0.24))) for r in rects]
+
+        # 1) Vor der ersten Kachel einfügen
+        if x < rects[0].left() + edges[0]:
+            if src_idx == 0:
+                return None
+            return ("insert_before", tiles[0].field_key, max(3, rects[0].left() - 4))
+
+        # 2) Hinter der letzten Kachel einfügen
+        if x > rects[-1].right() - edges[-1]:
+            if src_idx == len(tiles) - 1:
+                return None
+            return ("insert_after", tiles[-1].field_key, min(self.width() - 4, rects[-1].right() + 5))
+
+        # 3) Mitte einer Kachel -> Plätze tauschen (Swap)
+        for i, r in enumerate(rects):
+            if (r.left() + edges[i]) <= x <= (r.right() - edges[i]):
+                if i == src_idx:
+                    return None
+                return ("swap", tiles[i].field_key, -1)
+
+        # 4) Lücke / Randzone zwischen zwei Kacheln -> davor einfügen (Shift)
+        for i in range(len(rects) - 1):
+            if (rects[i].right() - edges[i]) < x < (rects[i + 1].left() + edges[i + 1]):
+                if src_idx in (i, i + 1):
+                    return None
+                mid_x = (rects[i].right() + rects[i + 1].left()) // 2
+                return ("insert_before", tiles[i + 1].field_key, mid_x)
+
+        return None
+
+    def apply_drop(self, src_key: str, mode: str, target_key: str) -> bool:
+        """Wendet Tauschen ('swap') oder Einfügen ('insert_before' / 'insert_after') auf die Feldreihenfolge an."""
+        if src_key not in self._full_order or target_key not in self._full_order or src_key == target_key:
+            return False
+
+        new_order = list(self._full_order)
+        if mode == "swap":
+            i_src = new_order.index(src_key)
+            i_tgt = new_order.index(target_key)
+            new_order[i_src], new_order[i_tgt] = new_order[i_tgt], new_order[i_src]
+        elif mode == "insert_before":
+            new_order.remove(src_key)
+            i_tgt = new_order.index(target_key)
+            new_order.insert(i_tgt, src_key)
+        elif mode == "insert_after":
+            new_order.remove(src_key)
+            i_tgt = new_order.index(target_key)
+            new_order.insert(i_tgt + 1, src_key)
+        else:
+            return False
+
+        if new_order == self._full_order:
+            return False
+        self._full_order = new_order
+        self._rebuild_tiles()
+        self.order_changed.emit(self.get_order())
+        return True
+
+    @staticmethod
+    def _extract_field_key(mime: QMimeData | None) -> str:
+        if mime is None or not mime.hasFormat(_FIELD_TILE_MIME):
+            return ""
+        return bytes(mime.data(_FIELD_TILE_MIME)).decode("utf-8", errors="ignore").strip()
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        src_key = self._extract_field_key(event.mimeData())
+        if src_key and src_key in self._full_order:
+            self._drag_active = True
+            self._apply_container_style()
+            x = int(round(event.position().x()))
+            self._set_drop_indicator(self.compute_drop_target(x, src_key))
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        src_key = self._extract_field_key(event.mimeData())
+        if src_key and src_key in self._full_order:
+            x = int(round(event.position().x()))
+            self._set_drop_indicator(self.compute_drop_target(x, src_key))
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self._drag_active = False
+        self._set_drop_indicator(None)
+        self._apply_container_style()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        src_key = self._extract_field_key(event.mimeData())
+        x = int(round(event.position().x()))
+        indicator = self.compute_drop_target(x, src_key) if src_key else None
+        self._drag_active = False
+        self._set_drop_indicator(None)
+        self._apply_container_style()
+        if src_key and indicator is not None:
+            mode, target_key, _ = indicator
+            self.apply_drop(src_key, mode, target_key)
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._drop_indicator and self._drop_indicator[0] in ("insert_before", "insert_after"):
+            line_x = self._drop_indicator[2]
+            if line_x >= 0:
+                p = get_theme_palette(self._theme)
+                accent = QColor(p["accent"])
+                painter = QPainter(self)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                pen = QPen(accent, 2.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+                painter.setPen(pen)
+                top_y = 7
+                bot_y = max(top_y + 4, self.height() - 7)
+                painter.drawLine(line_x, top_y, line_x, bot_y)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(accent)
+                painter.drawEllipse(QPoint(line_x, top_y), 3, 3)
+                painter.drawEllipse(QPoint(line_x, bot_y), 3, 3)
+                painter.end()
 
 
 class _ModelDownloadThread(QThread):
@@ -191,6 +615,8 @@ class SettingsDialog(QDialog):
             self.model_sources_lbl.setText(self._t("set_llm_sources", link_color=p["accent_text"]))
         if hasattr(self, "model_status_lbl"):
             self._refresh_model_status()
+        if hasattr(self, "field_order_widget"):
+            self.field_order_widget.set_theme(self._active_theme)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -319,11 +745,16 @@ class SettingsDialog(QDialog):
         s_form.setSpacing(8)
         s_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-        self.field_order_combo = QComboBox()
-        self.field_order_combo.addItem(self._t("ord_year_first"), "year_first")
-        self.field_order_combo.addItem(self._t("ord_author_first"), "author_first")
-        self.field_order_combo.addItem(self._t("ord_title_before_journal"), "title_before_journal")
-        s_form.addRow(self._t("set_field_order"), self.field_order_combo)
+        order_col_widget = QWidget()
+        order_col = QVBoxLayout(order_col_widget)
+        order_col.setContentsMargins(0, 0, 0, 0)
+        order_col.setSpacing(3)
+        self.field_order_widget = FieldOrderWidget(lang=self.lang, theme=self._active_theme)
+        self.field_order_hint_lbl = QLabel(self._t("set_field_order_hint"))
+        self.field_order_hint_lbl.setObjectName("mutedSmall")
+        order_col.addWidget(self.field_order_widget)
+        order_col.addWidget(self.field_order_hint_lbl)
+        s_form.addRow(self._t("set_field_order"), order_col_widget)
 
         fields_row_widget = QWidget()
         fields_row = QHBoxLayout(fields_row_widget)
@@ -586,7 +1017,7 @@ class SettingsDialog(QDialog):
         self._update_llm_labels()
         self._refresh_model_status()
 
-        self._set_combo_by_data(self.field_order_combo, s.field_order)
+        self.field_order_widget.set_order(resolve_field_order(s.field_order))
         self._set_combo_by_data(self.separator_combo, s.field_separator)
         self._set_combo_by_data(self.pages_format_combo, s.pages_format)
         self._set_combo_by_data(self.edition_format_combo, s.edition_format)
@@ -613,8 +1044,8 @@ class SettingsDialog(QDialog):
         self._update_journal_count()
 
     def _connect_format_preview_signals(self) -> None:
+        self.field_order_widget.order_changed.connect(self._update_format_preview)
         for combo in (
-            self.field_order_combo,
             self.separator_combo,
             self.pages_format_combo,
             self.edition_format_combo,
@@ -641,6 +1072,21 @@ class SettingsDialog(QDialog):
         self._update_format_preview()
 
     def _sync_format_controls(self) -> None:
+        enabled_fields: list[str] = []
+        if self.inc_year_cb.isChecked():
+            enabled_fields.append("year")
+        if self.inc_author_cb.isChecked():
+            enabled_fields.append("first_author")
+        if self.inc_journal_cb.isChecked():
+            enabled_fields.append("journal")
+        if self.inc_volume_cb.isChecked():
+            enabled_fields.append("volume")
+        if self.inc_pages_cb.isChecked():
+            enabled_fields.append("pages")
+        if self.inc_title_cb.isChecked():
+            enabled_fields.append("title")
+        self.field_order_widget.set_enabled_fields(enabled_fields)
+
         self.pages_format_combo.setEnabled(self.inc_pages_cb.isChecked())
         self.strip_dots_cb.setEnabled(self.inc_journal_cb.isChecked())
         title_on = self.inc_title_cb.isChecked()
@@ -671,7 +1117,7 @@ class SettingsDialog(QDialog):
         draft = deepcopy(self.settings)
         draft.theme = normalize_theme(self.theme_combo.currentData())
         draft.local_llm_model = self._selected_model_key()
-        draft.field_order = self.field_order_combo.currentData() or "year_first"
+        draft.field_order = serialize_field_order(self.field_order_widget.get_order())
         draft.field_separator = self.separator_combo.currentData() or "-"
         draft.pages_format = self.pages_format_combo.currentData() or "full"
         draft.edition_format = self.edition_format_combo.currentData() or "Auf."
@@ -702,7 +1148,7 @@ class SettingsDialog(QDialog):
 
     def _on_reset_formatting(self) -> None:
         defaults = AppSettings()
-        self._set_combo_by_data(self.field_order_combo, defaults.field_order)
+        self.field_order_widget.set_order(resolve_field_order(defaults.field_order))
         self._set_combo_by_data(self.separator_combo, defaults.field_separator)
         self._set_combo_by_data(self.pages_format_combo, defaults.pages_format)
         self._set_combo_by_data(self.edition_format_combo, defaults.edition_format)

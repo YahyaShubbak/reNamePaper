@@ -29,7 +29,7 @@ Buch:  Jahr-Autor-Titel-Auflage.pdf
 - **Personalisierbare Formatierung (mit Live-Vorschau) & Dark Theme:**
   - Seitenzahlen vollständig (`16525-16528`) oder nur Startseite (`16525`)
   - Enthaltene Felder einzeln wählbar (Jahr, Autor, Journal, Volume, Seiten, Titel)
-  - Feldreihenfolge (`Jahr–Autor–…`, `Autor–Jahr–…`, `Jahr–Autor–Titel–Journal–…`)
+  - Feldreihenfolge frei per **Drag & Drop-Kacheln** anpassbar (auf eine Kachel droppen = tauschen, dazwischen droppen = einfügen)
   - Trennzeichen (`-`, `_`, Leerzeichen, ` - `), Unterstriche statt Leerzeichen, Journal-Punkte entfernen, SI-Suffix (`_SI`), getrennte Buch-Auflagenstile für DE & EN (`Auf.2` / `Ed.2`) mit automatischer Spracherkennung
   - Farbschema wählbar: **Hell (Light)**, **Dunkel (Dark)** oder **System (Automatisch)**
 - **Automatisch wachsende Journal-Liste (ISO-4):** Eingebautes Wörterbuch + LTWA-Regelwerk. Journals geladener Paper werden automatisch in den Einstellungen ergänzt (mit Filter) und können jederzeit individuell überschrieben werden — Änderungen aktualisieren alle geladenen Vorschauen sofort live.
