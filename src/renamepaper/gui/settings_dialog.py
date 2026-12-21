@@ -290,7 +290,7 @@ class FieldOrderWidget(QFrame):
         self._row.setContentsMargins(8, 5, 8, 5)
         self._row.setSpacing(10)
 
-        self._empty_lbl = QLabel(tr(self._lang, "set_field_order_empty"))
+        self._empty_lbl = QLabel(tr(self._lang, "set_field_order_empty"), self)
         self._empty_lbl.setObjectName("mutedSmall")
 
         self._apply_container_style()
@@ -337,27 +337,33 @@ class FieldOrderWidget(QFrame):
             item = self._row.takeAt(0)
             w = item.widget()
             if w is not None and w is not self._empty_lbl:
-                w.setParent(None)
+                # Ohne setParent(None) verstecken und per deleteLater() freigeben,
+                # sonst blitzen abgetrennte Kacheln unter Windows kurz als Top-Level-Fenster auf.
+                w.hide()
                 w.deleteLater()
 
     def _rebuild_tiles(self) -> None:
-        self._clear_layout()
-        self._tiles = []
-        visible = self.get_visible_order()
-        if not visible:
-            self._empty_lbl.setText(tr(self._lang, "set_field_order_empty"))
-            self._empty_lbl.show()
-            self._row.addWidget(self._empty_lbl)
-            self._row.addStretch(1)
-            return
+        self.setUpdatesEnabled(False)
+        try:
+            self._clear_layout()
+            self._tiles = []
+            visible = self.get_visible_order()
+            if not visible:
+                self._empty_lbl.setText(tr(self._lang, "set_field_order_empty"))
+                self._empty_lbl.show()
+                self._row.addWidget(self._empty_lbl)
+                self._row.addStretch(1)
+                return
 
-        self._empty_lbl.hide()
-        for field_key in visible:
-            lbl = tr(self._lang, _FIELD_I18N_KEYS[field_key])
-            tile = _FieldTile(field_key, lbl, theme=self._theme, parent=self)
-            self._tiles.append(tile)
-            self._row.addWidget(tile)
-        self._row.addStretch(1)
+            self._empty_lbl.hide()
+            for field_key in visible:
+                lbl = tr(self._lang, _FIELD_I18N_KEYS[field_key])
+                tile = _FieldTile(field_key, lbl, theme=self._theme, parent=self)
+                self._tiles.append(tile)
+                self._row.addWidget(tile)
+            self._row.addStretch(1)
+        finally:
+            self.setUpdatesEnabled(True)
 
     def _begin_drag(self, field_key: str) -> None:
         self._dragging_key = field_key

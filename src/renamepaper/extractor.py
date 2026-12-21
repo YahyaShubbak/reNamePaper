@@ -21,6 +21,7 @@ import requests
 
 from . import __version__
 from .config import ConfigStore
+from .file_lock import win_io_path
 from .formatter import detect_document_language
 from .journals import abbreviate_journal
 from .local_llm import (
@@ -545,11 +546,22 @@ def _parse_xmp_xml(xml_str: str) -> dict[str, str]:
     return result
 
 
+def _open_pdf_doc(pdf_path: Path):
+    """Öffnet eine PDF-Datei sicher über PyMuPDF (auch bei langen Windows-Pfaden >= 255 Zeichen)."""
+    io_path = win_io_path(pdf_path)
+    try:
+        return pymupdf.open(io_path)
+    except Exception:
+        if io_path != pdf_path:
+            return pymupdf.open(stream=io_path.read_bytes(), filetype="pdf")
+        raise
+
+
 def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
     """Liest Metadaten, XMP, Front-Seiten (bei Büchern/Scans bis zu 10 Seiten) und letzte Seite lokal aus."""
     raw = _PdfRawInfo()
     with _PYMUPDF_LOCK:
-        with pymupdf.open(pdf_path) as doc:
+        with _open_pdf_doc(pdf_path) as doc:
             raw.page_count = len(doc)
             meta = doc.metadata or {}
             raw.pdf_info = {str(k).lower(): str(v).strip() for k, v in meta.items() if v}
@@ -2027,7 +2039,7 @@ def _extract_distinctive_terms(text: str, limit: int = 45) -> set[str]:
 def _read_pdf_first_page_probe(pdf_path: Path) -> tuple[str, str, int]:
     """Liest sehr schnell nur Seite 1 (Text + ggf. DOI aus Links/Metadaten) für das SI-Ordner-Pairing."""
     with _PYMUPDF_LOCK:
-        with pymupdf.open(pdf_path) as doc:
+        with _open_pdf_doc(pdf_path) as doc:
             page_count = len(doc)
             if page_count <= 0:
                 return "", "", 0

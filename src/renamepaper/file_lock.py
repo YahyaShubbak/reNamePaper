@@ -58,6 +58,37 @@ if sys.platform == "win32":
         ]
 
 
+def win_io_path(path: Path) -> Path:
+    """Ergänzt unter Windows bei Pfaden >= 255 Zeichen bei Bedarf den \\\\?\\-Präfix für Datei-I/O."""
+    if sys.platform != "win32":
+        return path
+    s = str(path)
+    if s.startswith("\\\\?\\"):
+        return path
+    abs_s = os.path.abspath(s)
+    if len(abs_s) >= 255:
+        if abs_s.startswith("\\\\"):
+            return Path("\\\\?\\UNC\\" + abs_s[2:])
+        return Path("\\\\?\\" + abs_s)
+    return path
+
+
+def _norm_dir_key(path: Path) -> str:
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = os.path.abspath(str(path))
+    if resolved.startswith("\\\\?\\UNC\\"):
+        resolved = "\\\\" + resolved[8:]
+    elif resolved.startswith("\\\\?\\"):
+        resolved = resolved[4:]
+    return os.path.normcase(os.path.normpath(resolved))
+
+
+def _is_en(lang: str | None) -> bool:
+    return bool(lang and lang.strip().lower().startswith("en"))
+
+
 def _get_windows_locking_processes(path: Path) -> list[str]:
     """Ermittelt unter Windows über die Restart Manager API, welche Programme eine Datei sperren."""
     if sys.platform != "win32":
@@ -75,7 +106,11 @@ def _get_windows_locking_processes(path: Path) -> list[str]:
         return []
 
     try:
-        file_array = (ctypes.c_wchar_p * 1)(str(path.resolve()))
+        try:
+            rm_path = str(path.resolve())
+        except OSError:
+            rm_path = os.path.abspath(str(path))
+        file_array = (ctypes.c_wchar_p * 1)(rm_path)
         res = rstrtmgr.RmRegisterResources(
             session_handle,
             1,
@@ -213,14 +248,14 @@ def _is_same_path_case_insensitive(a: Path, b: Path) -> bool:
 
 def suggest_unique_target(target: Path) -> Path:
     """Erzeugt einen eindeutigen Zieldateinamen wie 'Name (2).pdf', falls die Datei schon existiert."""
-    if not os.path.lexists(target):
+    if not os.path.lexists(win_io_path(target)):
         return target
     stem = target.stem
     suffix = target.suffix
     parent = target.parent
     for counter in range(2, 10_000):
         candidate = parent / f"{stem} ({counter}){suffix}"
-        if not os.path.lexists(candidate):
+        if not os.path.lexists(win_io_path(candidate)):
             return candidate
     raise RuntimeError(f"Konnte keinen eindeutigen Zieldateinamen fuer {target.name} erzeugen.")
 
@@ -229,7 +264,7 @@ def _atomic_rename_no_overwrite(source: Path, target: Path) -> None:
     """Benennt source -> target um, ohne auf POSIX bestehende Dateien/Symlinks still zu ueberschreiben."""
     if sys.platform == "win32":
         # Windows os.rename schlaegt bei existierendem Ziel mit FileExistsError fehl (kein Ueberschreiben)
-        os.rename(source, target)
+        os.rename(win_io_path(source), win_io_path(target))
         return
 
     # Auf POSIX (Linux/macOS) ueberschreibt os.rename still bestehende Dateien;
@@ -260,13 +295,14 @@ def _atomic_rename_no_overwrite(source: Path, target: Path) -> None:
 
 def is_file_locked(path: Path) -> tuple[bool, list[str]]:
     """Prüft nicht-destruktiv, ob eine Datei derzeit geöffnet bzw. gesperrt ist."""
-    if not path.exists():
+    io_path = win_io_path(path)
+    if not io_path.exists():
         return False, []
     if sys.platform.startswith("linux"):
         procs = _get_linux_locking_processes(path)
         return (bool(procs), procs)
     try:
-        with open(path, "r+b"):
+        with open(io_path, "r+b"):
             return False, []
     except PermissionError:
         return True, get_locking_processes(path)
@@ -276,27 +312,34 @@ def is_file_locked(path: Path) -> tuple[bool, list[str]]:
         return False, []
 
 
-def try_rename_pdf(source: Path, target: Path) -> RenameResult:
+def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameResult:
     """Versucht eine PDF-Datei sicher umzubenennen, ohne bestehende Dateien zu überschreiben
     und ohne den Ursprungsordner zu verlassen.
     """
     source = Path(source)
     target = Path(target)
+    en = _is_en(lang)
+    src_io = win_io_path(source)
+    tgt_io = win_io_path(target)
 
-    if not source.exists():
+    if not src_io.exists():
         return RenameResult(
             outcome="missing",
             source=source,
             target=target,
-            message="Quelldatei wurde nicht gefunden (evtl. verschoben oder gelöscht).",
+            message=(
+                "Source file was not found (it may have been moved or deleted)."
+                if en
+                else "Quelldatei wurde nicht gefunden (evtl. verschoben oder gelöscht)."
+            ),
         )
 
-    if not source.is_file():
+    if not src_io.is_file():
         return RenameResult(
             outcome="error",
             source=source,
             target=target,
-            message="Quelle ist keine reguläre Datei.",
+            message="Source is not a regular file." if en else "Quelle ist keine reguläre Datei.",
         )
 
     # Schutz vor Path-Traversal, Verzeichniswechsel oder fehlerhafter Dateiendung
@@ -311,28 +354,37 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
             outcome="error",
             source=source,
             target=target,
-            message=f"Ungültiger Ziel-PDF-Dateiname: {target.name}",
+            message=(
+                f"Invalid target PDF filename: {target.name}"
+                if en
+                else f"Ungültiger Ziel-PDF-Dateiname: {target.name}"
+            ),
         )
 
-    try:
-        same_parent = source.parent.resolve() == target.parent.resolve()
-    except OSError:
-        same_parent = False
+    same_parent = _norm_dir_key(source.parent) == _norm_dir_key(target.parent)
     if not same_parent:
         return RenameResult(
             outcome="error",
             source=source,
             target=target,
-            message="Sicherheitsabbruch: Zielpfad liegt außerhalb des Quellordners.",
+            message=(
+                "Security abort: target path is outside the source folder."
+                if en
+                else "Sicherheitsabbruch: Zielpfad liegt außerhalb des Quellordners."
+            ),
         )
 
     # Exakt identischer Name
-    if str(source.resolve()) == str(target.resolve()) and source.name == target.name:
+    if _norm_dir_key(source) == _norm_dir_key(target) and source.name == target.name:
         return RenameResult(
             outcome="unchanged",
             source=source,
             target=target,
-            message="Dateiname entspricht bereits dem Zielnamen.",
+            message=(
+                "Filename already matches the target name."
+                if en
+                else "Dateiname entspricht bereits dem Zielnamen."
+            ),
         )
 
     # Case-only Umbenennung nur auf case-insensitiven Dateisystemen (Windows / macOS)
@@ -342,12 +394,16 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
         and _is_same_path_case_insensitive(source, target)
         and source.name != target.name
     )
-    if not case_only and os.path.lexists(target):
+    if not case_only and os.path.lexists(tgt_io):
         return RenameResult(
             outcome="collision",
             source=source,
             target=target,
-            message=f"Zieldatei existiert bereits: {target.name}",
+            message=(
+                f"Target file already exists: {target.name}"
+                if en
+                else f"Zieldatei existiert bereits: {target.name}"
+            ),
         )
 
     # Unter Linux erlaubt POSIX ein Umbenennen offener Dateien; wir prüfen /proc proaktiv,
@@ -359,21 +415,22 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
                 outcome="locked",
                 source=source,
                 target=target,
-                message=_format_lock_message(open_procs),
+                message=format_lock_message(open_procs, lang=lang),
                 blocking_processes=open_procs,
             )
 
     try:
         if case_only:
             tmp = source.with_name(f".__rp_tmp_{uuid.uuid4().hex[:8]}_{source.name}")
-            while os.path.lexists(tmp):
+            while os.path.lexists(win_io_path(tmp)):
                 tmp = source.with_name(f".__rp_tmp_{uuid.uuid4().hex[:8]}_{source.name}")
-            os.rename(source, tmp)
+            tmp_io = win_io_path(tmp)
+            os.rename(src_io, tmp_io)
             try:
-                os.rename(tmp, target)
+                os.rename(tmp_io, tgt_io)
             except Exception:
                 try:
-                    os.rename(tmp, source)
+                    os.rename(tmp_io, src_io)
                 except Exception:
                     pass
                 raise
@@ -384,14 +441,18 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
             outcome="renamed",
             source=source,
             target=target,
-            message="Erfolgreich umbenannt.",
+            message="Renamed successfully." if en else "Erfolgreich umbenannt.",
         )
     except FileExistsError:
         return RenameResult(
             outcome="collision",
             source=source,
             target=target,
-            message=f"Zieldatei existiert bereits: {target.name}",
+            message=(
+                f"Target file already exists: {target.name}"
+                if en
+                else f"Zieldatei existiert bereits: {target.name}"
+            ),
         )
     except PermissionError:
         procs = get_locking_processes(source)
@@ -399,7 +460,7 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
             outcome="locked",
             source=source,
             target=target,
-            message=_format_lock_message(procs),
+            message=format_lock_message(procs, lang=lang),
             blocking_processes=procs,
         )
     except OSError as exc:
@@ -409,19 +470,28 @@ def try_rename_pdf(source: Path, target: Path) -> RenameResult:
                 outcome="locked",
                 source=source,
                 target=target,
-                message=_format_lock_message(procs),
+                message=format_lock_message(procs, lang=lang),
                 blocking_processes=procs,
             )
         return RenameResult(
             outcome="error",
             source=source,
             target=target,
-            message=f"Fehler beim Umbenennen: {exc}",
+            message=(f"Rename failed: {exc}" if en else f"Fehler beim Umbenennen: {exc}"),
         )
 
 
-def _format_lock_message(procs: list[str]) -> str:
+def format_lock_message(procs: list[str], *, lang: str = "de") -> str:
+    en = _is_en(lang)
     if procs:
         app_list = ", ".join(procs[:2])
+        if en:
+            return f"PDF is still open ({app_list}) – please close it. It will be renamed automatically."
         return f"PDF ist noch geöffnet ({app_list}) – bitte schließen. Wird automatisch umbenannt."
+    if en:
+        return "PDF is still open – please close it. It will be renamed automatically once closed."
     return "PDF ist noch geöffnet – bitte schließen. Wird nach dem Schließen automatisch umbenannt."
+
+
+# Abwärtskompatibler Alias
+_format_lock_message = format_lock_message

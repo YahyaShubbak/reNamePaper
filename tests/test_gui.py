@@ -394,7 +394,7 @@ def test_changing_journal_abbreviation_updates_all_loaded_papers_with_visible_fl
 
 def test_drag_and_drop_accepts_many_pdfs_and_windows_shell_idlist_fallback(tmp_path: Path):
     import sys
-    from PySide6.QtCore import QByteArray, QMimeData, QPoint, QPointF, Qt, QUrl
+    from PySide6.QtCore import QByteArray, QMimeData, QPointF, Qt, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
     from renamepaper.gui.main_window import _SHELL_IDLIST_MIME, _extract_dropped_paths
 
@@ -419,7 +419,7 @@ def test_drag_and_drop_accepts_many_pdfs_and_windows_shell_idlist_fallback(tmp_p
     assert ev_enter.isAccepted() is True
 
     ev_move = QDragMoveEvent(
-        QPoint(25, 25), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+        QPointF(25, 25), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
     )
     win.drop_zone.dragMoveEvent(ev_move)
     assert ev_move.isAccepted() is True
@@ -904,7 +904,9 @@ def test_field_order_tiles_drag_drop_swap_insert_and_checkbox_sync():
     w = dlg.field_order_widget
     assert w.get_visible_order() == ["year", "first_author", "journal", "volume", "pages", "title"]
 
-    # 1) Element 4 (volume) AUF Element 2 (first_author) droppen -> Plätze tauschen!
+    # 1) Element 4 (volume) AUF Element 2 (first_author) droppen -> Plätze tauschen (ohne Top-Level-Fenster-Flash!)
+    before_top = set(QApplication.topLevelWidgets())
+    old_tiles = list(w._tiles)
     author_rect = w._tiles[1].geometry()
     mime_vol = QMimeData()
     mime_vol.setData(_FIELD_TILE_MIME, QByteArray(b"volume"))
@@ -916,6 +918,8 @@ def test_field_order_tiles_drag_drop_swap_insert_and_checkbox_sync():
         Qt.KeyboardModifier.NoModifier,
     )
     w.dropEvent(ev_swap)
+    assert set(QApplication.topLevelWidgets()) <= before_top
+    assert all((not t.isWindow()) and (not t.isVisible()) for t in old_tiles)
     assert ev_swap.isAccepted() is True
     assert w.get_visible_order() == ["year", "volume", "journal", "first_author", "pages", "title"]
     assert dlg.preview_paper_lbl.text().startswith("2021-129-J. Appl. Phys.-Ahrend-")

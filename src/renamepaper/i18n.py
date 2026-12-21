@@ -10,7 +10,6 @@ from .models import DocumentType, RenameStatus
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "de": {
         "window_title": "ReNamePaper – PDF Umbenennen",
-        "format_subtitle": "Paper: Jahr-Autor-Journal-Vol-Pages-Titel  |  Buch: Jahr-Autor-Titel-Auflage",
         "online_doi": "Online DOI / ISBN",
         "online_doi_tip": (
             "Fragt erkannte DOIs (Crossref), arXiv-IDs (arXiv API) und Buch-ISBNs (DNB / Open Library) online ab. "
@@ -246,8 +245,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "Es werden ausschließlich erkannte DOI-, arXiv- oder ISBN-Nummern abgefragt – "
             "niemals die PDF-Datei. Ohne ID oder ohne Internet greifen Offline-Parser und lokale KI."
         ),
-        "grp_behavior": "Verhalten",
-        "grp_formatting": "Dateinamen-Formatierung",
         "grp_structure": "Felder und Reihenfolge",
         "set_field_order": "Reihenfolge:",
         "set_field_order_hint": "Kacheln ziehen: auf eine Kachel = Plätze tauschen · dazwischen = einfügen",
@@ -362,7 +359,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "en": {
         "window_title": "ReNamePaper – Rename PDF Papers",
-        "format_subtitle": "Paper: Year-Author-Journal-Vol-Pages-Title  |  Book: Year-Author-Title-Edition",
         "online_doi": "Online DOI / ISBN",
         "online_doi_tip": (
             "Looks up detected DOIs (Crossref), arXiv IDs (arXiv API), and book ISBNs (DNB / Open Library) online. "
@@ -598,8 +594,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "Only detected DOI, arXiv, or ISBN identifiers are queried – never the PDF file itself. "
             "Falls back to offline parsing and local AI without an ID or internet."
         ),
-        "grp_behavior": "Behavior",
-        "grp_formatting": "Filename Formatting",
         "grp_structure": "Fields and Order",
         "set_field_order": "Field order:",
         "set_field_order_hint": "Drag tiles: drop onto a tile to swap · drop between tiles to insert",

@@ -7,7 +7,13 @@ import sys
 
 import pytest
 
-from renamepaper.file_lock import get_locking_processes, suggest_unique_target, try_rename_pdf
+from renamepaper.file_lock import (
+    format_lock_message,
+    get_locking_processes,
+    suggest_unique_target,
+    try_rename_pdf,
+    win_io_path,
+)
 
 
 def test_rename_success_and_unchanged(tmp_path: Path):
@@ -99,3 +105,29 @@ def test_windows_exclusive_lock_detected_and_unlocked_rename_succeeds(tmp_path: 
     assert res_ok.outcome == "renamed"
     assert dst.exists()
     assert not src.exists()
+
+
+def test_file_lock_english_messages_and_win_long_path_helper(tmp_path: Path, monkeypatch):
+    res_missing = try_rename_pdf(tmp_path / "nope.pdf", tmp_path / "target.pdf", lang="en")
+    assert res_missing.outcome == "missing"
+    assert "not found" in res_missing.message.lower()
+
+    src = tmp_path / "a.pdf"
+    dst = tmp_path / "b.pdf"
+    src.write_bytes(b"%PDF-1.4")
+    dst.write_bytes(b"%PDF-1.4")
+    res_col = try_rename_pdf(src, dst, lang="en")
+    assert res_col.outcome == "collision"
+    assert "already exists" in res_col.message.lower()
+
+    msg_en = format_lock_message(["AcroRd32.exe"], lang="en")
+    assert "still open" in msg_en.lower() and "AcroRd32.exe" in msg_en
+    msg_de = format_lock_message(["AcroRd32.exe"], lang="de")
+    assert "geöffnet" in msg_de.lower() and "AcroRd32.exe" in msg_de
+
+    # Windows extended-path helper adds \\?\ prefix only for paths >= 255 chars on win32
+    long_p = Path("C:/" + "/".join(["very_long_folder_name"] * 12) + "/paper.pdf")
+    monkeypatch.setattr("renamepaper.file_lock.sys.platform", "win32")
+    assert str(win_io_path(long_p)).startswith("\\\\?\\")
+    short_p = tmp_path / "short.pdf"
+    assert not str(win_io_path(short_p)).startswith("\\\\?\\")

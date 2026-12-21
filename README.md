@@ -1,70 +1,78 @@
 # ReNamePaper
 
-Kleines, lokales Desktop-Tool (**Windows & Linux**) zum automatischen Umbenennen wissenschaftlicher PDF-Paper und Bücher in ein sauberes, frei anpassbares Format:
+A lightweight, local desktop tool (**Windows & Linux**) for automatically renaming scientific PDF papers, preprints, supplemental information files, and books into a clean, customizable filename format:
 
 ```text
-Paper: Jahr-Erstautor-Journal (ISO-4)-Volume-Pages-Titel.pdf
-Buch:  Jahr-Autor-Titel-Auflage.pdf
+Paper: Year-FirstAuthor-Journal (ISO-4)-Volume-Pages-Title.pdf
+SI:    Year-FirstAuthor-Journal (ISO-4)-Volume-Pages-Title_SI.pdf
+Book:  Year-Author-Title-Edition.pdf
 ```
 
-**Beispiele:**
+**Examples:**
 - `2015-Ahrend-J. Magn. Magn. Mater.-381-292-296-Stray fields above artificial magnetic in-plane domains.pdf`
 - `1981-Gregory-J. Colloid Interface Sci.-83-138-145-Approximate expressions for retarded van der waals interaction.pdf`
+- `2013-Li-Lab Chip-13-4400-Flow enhanced nonlinear magnetophoretic separation of beads_SI.pdf`
 - `2003-Bergmann-Schaefer-Lehrbuch der Experimentalphysik 4-Auf.2.pdf`
-- `1983-Happel-Brenner-Low Reynolds number hydrodynamics-Auf.2.pdf`
+- `1983-Happel-Brenner-Low Reynolds number hydrodynamics-Ed.2.pdf`
 
 ---
 
-## Funktionen
+## Features
 
-- **Hybrid-Extraktion (Paper, arXiv, Supplemental Info & Bücher):** Liest PDFs lokal mit `PyMuPDF` aus (inkl. Abstract, Keywords, Buch-Impressum, arXiv-IDs und automatischer Konvertierung alter Elsevier-PIIs wie `PII: 0021-9797(81)90018-7` → DOI `10.1016/...`). Fragt bei aktiviertem Online-Modus DOI (**Crossref**), arXiv-ID (**arXiv API**) und Buch-ISBN (**DNB / Open Library**) ab und nutzt ohne ID oder bei fehlenden Feldern optional das lokale **`Qwen3.5`-KI-Modell** als Metadaten-Fallback.
-- **Supplemental Information (`_SI`):** Erkennt *Supporting / Supplemental Information* (ESI) automatisch, ordnet sie dem passenden Hauptpaper im selben Ordner zu (oder per Rechtsklick manuell verknüpfbar) und hängt das anpassbare Suffix (Standard: `_SI`) an.
-- **Integrierte lokale KI-Titelzusammenfassung (`Qwen3.5-2B` Standard · `Qwen3.5-4B` optional, non-thinking):**
-  - Läuft lokal über die offizielle `llama.cpp`-Engine (ohne Ollama, mit automatischer CPU-Erkennung für SSE4.2/AVX2/AVX-512/ARM64) **unter Einbezug von Abstract und Keywords** in der Originalsprache (DE/EN).
-  - **Weiches Wort-/Zeichenlimit:** Kurze Titel bleiben unverändert; bei langen Titeln sind einige Zeichen Spielraum erlaubt, damit das letzte Substantiv nie sinnentstellend abgeschnitten wird. Optional steht *„Immer Abstract-Zusammenfassung als Titel“* bereit.
-  - **Zwei wählbare Modellgrößen** (im Installer und in den Einstellungen umschaltbar):
-    - **`Qwen3.5-2B (Q4_K_M)`** *(Standard)*: ~1,3 GB Download, ~2,0–2,6 GB RAM, schnell.
-    - **`Qwen3.5-4B (Q4_K_M)`** *(Optional)*: ~2,6 GB Download, ~4,0–5,0 GB RAM, ca. 2× langsamer auf CPU — liefert merklich präzisere Titel- und Abstract-Zusammenfassungen bei komplexen Fachbegriffen.
-  - Ohne Modell oder bei knappem RAM greift automatisch der schnelle 0-MB-Offline-Regelkürzer.
-- **Personalisierbare Formatierung (mit Live-Vorschau) & Dark Theme:**
-  - Seitenzahlen vollständig (`16525-16528`) oder nur Startseite (`16525`)
-  - Enthaltene Felder einzeln wählbar (Jahr, Autor, Journal, Volume, Seiten, Titel)
-  - Feldreihenfolge frei per **Drag & Drop-Kacheln** anpassbar (auf eine Kachel droppen = tauschen, dazwischen droppen = einfügen)
-  - Trennzeichen (`-`, `_`, Leerzeichen, ` - `), Unterstriche statt Leerzeichen, Journal-Punkte entfernen, SI-Suffix (`_SI`), getrennte Buch-Auflagenstile für DE & EN (`Auf.2` / `Ed.2`) mit automatischer Spracherkennung
-  - Farbschema wählbar: **Hell (Light)**, **Dunkel (Dark)** oder **System (Automatisch)**
-- **Automatisch wachsende Journal-Liste (ISO-4):** Eingebautes Wörterbuch + LTWA-Regelwerk. Journals geladener Paper werden automatisch in den Einstellungen ergänzt (mit Filter) und können jederzeit individuell überschrieben werden — Änderungen aktualisieren alle geladenen Vorschauen sofort live.
-- **Zweisprachige Oberfläche (DE / EN):** Direkter Sprachumschalter (Flagge) in der Kopfzeile.
-- **Drag & Drop (inkl. langer Windows-Pfade > 260 Zeichen & Unterordner) & adaptiver Ressourcen-Scheduler:**
-  - Einzelne PDFs, ganze Ordner oder verschachtelte Unterordner ablegen (bei Unterordnern mit Rückfrage).
-  - **Zweistufige Queue (Fast Lane + KI Lane):** Schnelle PDFs (PyMuPDF/Crossref) werden sofort fertig, ohne hinter KI-Jobs zu warten. Ein eingebauter CPU-/RAM-Monitor (ohne Zusatzpakete) passt Parallelität und Pacing dynamisch an die Systemlast und das gewählte Modell an (z. B. 1 Slot für 4B zur RAM-Schonung), weicht bei knappem RAM automatisch auf den 0-MB-Regelkürzer aus, bietet **Pause / Abbrechen** und gibt den Modell-RAM nach 60 s Leerlauf automatisch wieder frei.
-  - Vorschau prüfen, per **Rechtsklick / Doppelklick** bearbeiten.
-  - Fehlende Felder werden hervorgehoben (nachtragbar oder ignorierbar).
-  - Noch geöffnete PDFs werden erkannt (Windows: Restart Manager API; Linux: `/proc/<pid>/fd`, z. B. Evince, Okular, Firefox), lösen eine Warnung inkl. Programmnamen aus und werden automatisch umbenannt, sobald die Datei geschlossen wird (Warteschlange bleibt auch über Neustarts erhalten).
-- **Sicherheitsnetz & Datenintegrität:** Kein Überschreiben bestehender Dateien (atomares Umbenennen ohne Overwrite auf Linux/macOS & Windows), Schutz vor Path-Traversal/Symlink-Überschreibungen, Windows-/Linux-Pfad- und UTF-8-Byte-Limits sowie **Rückgängig**-Funktion.
+- **Hybrid Metadata Extraction (Papers, arXiv, Supplemental Info & Books):**
+  - Reads PDFs locally with `PyMuPDF` (including abstracts, keywords, book imprints, arXiv IDs, and automatic conversion of legacy Elsevier PIIs such as `PII: 0021-9797(81)90018-7` → DOI `10.1016/...`).
+  - When Online Lookup is enabled, queries detected identifiers via **Crossref (DOI)**, **arXiv API**, and **DNB / Open Library (ISBN)** with local caching.
+  - Three-tier book recognition (imprint/ISBN lookup → offline heuristics → optional local AI fallback) plus clean detection of scanned PDFs without a text layer.
+- **Supplemental Information (`_SI`) Pairing:**
+  - Automatically detects *Supporting / Supplemental Information* (ESI) PDFs, pairs them with the matching main paper in the same folder (or lets you link manually via right-click), keeps titles synchronized, and appends a customizable suffix (default: `_SI`).
+- **Integrated Local AI Title & Abstract Summarization (No Ollama Required):**
+  - Powered by the official `llama.cpp` runtime (automatic CPU feature detection for SSE4.2 / AVX2 / AVX-512 / ARM64) running **100% locally** on `127.0.0.1` in non-thinking mode, including **PDF abstract & keywords** while preserving the original language (EN / DE).
+  - **Soft title length limit:** Short titles stay untouched; long titles are condensed semantically with enough breathing room so the final noun is never cut off mid-phrase. Optional *"Always use summary of abstract as title"* mode.
+  - **Two selectable local models** (switchable in Settings and during installation):
 
----
+    | Model | Download | Measured RAM | Speed (CPU) | Best for |
+    | --- | --- | --- | --- | --- |
+    | **`Qwen3.5-2B (Q4_K_M)`** *(Default)* | ~1.3 GB | ~2.0 GB | Fast | Everyday use & large batches |
+    | **`Qwen3.5-4B (Q4_K_M)`** *(Optional)* | ~2.6 GB | ~4.4 GB | ~2× slower | Complex titles & abstract summaries |
 
-## Datenschutz & Sicherheit
-
-- **PDF-Dateien bleiben immer lokal:** Es werden niemals PDF-Inhalte oder Dateinamen ins Internet hochgeladen.
-- **Nur optionale ID-Abfrage:** Wenn *Online DOI / ISBN* aktiv ist, werden ausschließlich erkannte DOI- (`api.crossref.org`), arXiv- (`export.arxiv.org`) oder ISBN-Nummern (DNB / Open Library) abgefragt (abschaltbar für 100 % Offline-Betrieb).
-- **Gekapselte lokale KI:** Der optionale Download der offiziellen `llama.cpp`-Engine (~25 MB, GitHub) sowie von `Qwen3.5-2B` (~1,3 GB) oder optional `Qwen3.5-4B` (~2,6 GB, Hugging Face) erfolgt ausschließlich über HTTPS mit Archiv-/Path-Traversal-Schutz, SHA-256-Prüfung (sofern von GitHub bereitgestellt) und GGUF-Header-Validierung. `llama-server` läuft ausschließlich auf `127.0.0.1` mit zufälligem Sitzungs-API-Key, ohne WebUI und ohne System-Proxy.
-- **Keine Veränderung am PDF-Inhalt:** ReNamePaper liest PDFs nur lesend aus und ändert ausschließlich Dateinamen innerhalb desselben Ordners.
+  - Automatically unloads the model from RAM after 60 s of inactivity and falls back gracefully to a fast 0 MB offline rule-based shortener when no model is installed or free RAM is low.
+- **Customizable Formatting (Live Preview) & Dark Theme:**
+  - **Drag-and-drop field order tiles:** Drag a tile onto another tile to **swap** positions, or between tiles to **insert** and shift.
+  - Toggle individual paper fields (Year, Author, Journal, Volume, Pages, Title), separator (`-`, `_`, space, ` - `), full page ranges (`16525-16528`) vs. start page only (`16525`), underscores instead of spaces, journal dots, SI suffix, and separate DE / EN book edition prefixes (`Auf.2` / `Ed.2`) with automatic language detection.
+  - **Light**, **Dark**, and **System (Auto)** themes with bilingual **EN / DE** UI switcher in the header.
+- **Auto-Growing Journal List (ISO-4):**
+  - Built-in dictionary + LTWA rules. Journals from loaded papers are automatically added to Settings (searchable), and editing any abbreviation immediately updates all loaded previews live.
+- **Batch Workflow & Adaptive Resource Scheduler:**
+  - Drag & drop single files, dozens of PDFs (including Windows paths `> 260` characters), or nested folder trees (with subfolder confirmation).
+  - **Two-stage queue (Fast Lane + AI Lane):** Fast metadata jobs finish immediately without waiting behind AI inference. Built-in CPU/RAM monitoring adapts concurrency dynamically, supports **Pause** (including renaming already-`Ready` files while paused) and **Cancel**.
+  - Multi-selection (`Shift+Click`, `Ctrl+Click`, `Ctrl+A`) with batch context-menu actions, **Apply to all** for filename collisions, and confirmed **Delete from disk** (moves to OS Recycle Bin / Trash first).
+  - **Open-PDF Lock Queue:** Detects files open in PDF readers (Windows Restart Manager API / Linux `/proc/<pid>/fd`), warns with the app name, and automatically renames them once closed (persisted across restarts).
+- **Safety & Data Integrity:**
+  - Atomic non-overwriting renames (`os.link` + `unlink` on Linux, non-overwriting `os.rename` on Windows), same-directory & `.pdf`-only guards, Unicode Bidi-spoofing (`U+202E`) and Windows reserved device-name (`CON`, `NUL`, …) protection, UTF-8 255-byte filename limits, and **Undo**.
 
 ---
 
-## Installation, Update & Remove
+## Privacy & Security
 
-Voraussetzung auf beiden Systemen: Python **3.11 – 3.14** (die Installer wählen automatisch die neueste kompatible Version auf dem System).
+- **PDF files never leave your computer:** No PDF content or filenames are ever uploaded.
+- **Identifier-only online lookups:** When *Online DOI / ISBN* is enabled, only the extracted DOI (`api.crossref.org`), arXiv ID (`export.arxiv.org`), or ISBN (DNB / Open Library) is queried. Disable the checkbox for 100% offline operation.
+- **Hardened local AI downloads & runtime:** Optional downloads of `llama.cpp` (~25 MB, GitHub) and `Qwen3.5-2B` / `Qwen3.5-4B` (Hugging Face) enforce HTTPS on allowlisted domains, Zip-Slip / Tar-Symlink extraction guards, SHA-256 verification (when provided by GitHub), and GGUF magic-header checks. `llama-server` binds strictly to `127.0.0.1` with a random session API key, `--no-webui`, and system proxies disabled.
+- **Read-only PDF access:** ReNamePaper never modifies PDF contents — it only renames files within their existing folder.
+
+---
+
+## Installation, Update & Uninstall
+
+Requires **Python 3.11 – 3.14** (both installers automatically detect the newest compatible Python on your system and create an isolated `.venv` without touching system or Conda packages).
 
 ### Windows (`install.bat` / `start.bat`)
 
-1. Doppelklick auf **`install.bat`**:
-   - **Neuinstallation:** Erklärt jeden Schritt vorab und fragt per **`Y` (oder Enter) / `n`** nach deiner Bestätigung. Erstellt `.venv` sauber über `python -m venv`, installiert alle Pakete und bietet optional den Download der offiziellen `llama.cpp`-Engine (~25 MB) + **`Qwen3.5-2B` (~1,3 GB, Standard)** oder **`Qwen3.5-4B` (~2,6 GB, optional, höherer RAM-Bedarf)** sowie eine Desktop-Verknüpfung an.
-   - **Bereits installiert (`update` / `remove`):**
-     - **Update:** Prüft per `pip`-Abhängigkeits-Resolver (Dry-Run), welche Pakete sich **ohne Verletzung von Abhängigkeiten** aktualisieren lassen, holt deine Bestätigung ein und prüft danach mit `pip check`.
-     - **Remove:** Entfernt `.venv` und Desktop-Verknüpfung sauber; fragt separat, ob auch KI-Modell & Einstellungen in `%APPDATA%\RenamePaper` gelöscht werden sollen.
-2. Starten über **`start.bat`** (PDFs können auch direkt auf `start.bat` gezogen werden).
+1. Double-click **`install.bat`**:
+   - **Fresh install:** Explains every step upfront and asks for confirmation (`Y` / `Enter` or `n`). Creates `.venv`, installs dependencies, runs a self-test, and optionally downloads `llama.cpp` (~25 MB) + **`Qwen3.5-2B` (~1.3 GB, Default)** or **`Qwen3.5-4B` (~2.6 GB, Optional)** and creates a Desktop shortcut.
+   - **Existing installation (`update` / `remove`):**
+     - **Update:** Uses `pip`'s dependency resolver (`--dry-run --report`) to upgrade only conflict-free packages after confirmation, followed by `pip check`.
+     - **Remove:** Cleanly removes `.venv` and the Desktop shortcut, and asks separately before removing settings/models in `%APPDATA%\RenamePaper`.
+2. Launch via **`start.bat`** (you can also drag PDFs directly onto `start.bat`).
 
 ### Linux (`install.sh` / `start.sh`)
 
@@ -73,28 +81,40 @@ chmod +x install.sh start.sh
 ./install.sh
 ```
 
-- **Neuinstallation:** Sucht automatisch die neueste kompatible Python-Version (`3.14` → `3.11`), prüft `venv`/`ensurepip` (mit passendem Distro-Hinweis falls `python3.X-venv` fehlt), erklärt alle Schritte auf Englisch mit **`Y` (oder Enter) / `n`**-Bestätigung, installiert alle Pakete, bietet den Download der offiziellen `llama.cpp`-Engine (~25 MB, `x86_64` / `aarch64`) + **`Qwen3.5-2B` (~1,3 GB, Standard)** oder **`Qwen3.5-4B` (~2,6 GB, optional)** an und erstellt auf Wunsch einen **Anwendungsmenü-Starter** (`~/.local/share/applications/renamepaper.desktop`, inkl. Rechtsklick-Integration *„Open with ReNamePaper“* für PDFs).
-- **Bereits installiert (`update` / `remove`):** Identischer konfliktfreier Update-Resolver (`pip --dry-run --report` + `pip check`) sowie sauberes Entfernen von `.venv`, `.desktop`-Starter und optional `~/.local/share/renamepaper`.
-- Starten über **`./start.sh`** oder über das Linux-Anwendungsmenü.
-- *Hinweis für Debian/Ubuntu (X11):* Falls Qt6 beim Start eine fehlende XCB-Bibliothek meldet, einmalig `sudo apt install libxcb-cursor0 libegl1` installieren.
+- **Fresh install:** Automatically detects the newest compatible Python (`3.14` → `3.11`), checks `venv`/`ensurepip`, installs all packages into `.venv`, offers the optional `llama.cpp` (`x86_64` / `aarch64`) + **`Qwen3.5-2B` / `Qwen3.5-4B`** download, and optionally creates an application menu entry (`~/.local/share/applications/renamepaper.desktop`, including right-click *"Open with ReNamePaper"* for PDFs).
+- **Existing installation (`update` / `remove`):** Same conflict-free update resolver and clean removal.
+- Launch via **`./start.sh`** or your desktop application menu.
+- *Debian/Ubuntu (X11) note:* If Qt6 reports a missing XCB library on launch, install `sudo apt install libxcb-cursor0 libegl1`.
 
 ---
 
-## Lokale Daten & Modellpfad
+## Local Data & Model Paths
 
-- **Windows:** `%APPDATA%\RenamePaper\` (Modelle: `models\Qwen3.5-2B-Q4_K_M.gguf` / optional `models\Qwen3.5-4B-Q4_K_M.gguf`)
-- **Linux (XDG):** `${XDG_DATA_HOME:-~/.local/share}/renamepaper/` (Modelle: `models/Qwen3.5-2B-Q4_K_M.gguf` / optional `models/Qwen3.5-4B-Q4_K_M.gguf`)
+- **Windows:** `%APPDATA%\RenamePaper\` (`models\Qwen3.5-2B-Q4_K_M.gguf` / optional `models\Qwen3.5-4B-Q4_K_M.gguf`)
+- **Linux (XDG):** `${XDG_DATA_HOME:-~/.local/share}/renamepaper/` (`models/Qwen3.5-2B-Q4_K_M.gguf` / optional `models/Qwen3.5-4B-Q4_K_M.gguf`)
 
 ---
 
-## Lizenz & Drittanbieter-Komponenten
+## Development & Tests
 
-Dieses Projekt steht unter der **GNU Affero General Public License v3.0 (AGPL-3.0)** – siehe [LICENSE](LICENSE).
+```bash
+# Run test suite (offscreen Qt)
+QT_QPA_PLATFORM=offscreen pytest -v
 
-Verwendete Drittanbieter-Komponenten:
-- [PyMuPDF](https://github.com/pymupdf/PyMuPDF) – **AGPL-3.0**
-- [PySide6-Essentials](https://doc.qt.io/qtforpython-6/) – **LGPL-3.0**
-- [requests](https://github.com/psf/requests) – **Apache-2.0**
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) (optionaler Download) – **MIT**
-- [Qwen3.5-2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) (optionaler Download, Standard) – **Apache-2.0**
-- [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) (optionaler Download, höhere Genauigkeit) – **Apache-2.0**
+# Static lint check
+ruff check src scripts tests
+```
+
+---
+
+## License & Third-Party Components
+
+Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE).
+
+Third-party components:
+- [PyMuPDF](https://github.com/pymupdf/PyMuPDF) — **AGPL-3.0**
+- [PySide6-Essentials](https://doc.qt.io/qtforpython-6/) — **LGPL-3.0**
+- [requests](https://github.com/psf/requests) — **Apache-2.0**
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) *(optional download)* — **MIT**
+- [Qwen3.5-2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) *(optional download, default)* — **Apache-2.0**
+- [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) *(optional download, higher accuracy)* — **Apache-2.0**

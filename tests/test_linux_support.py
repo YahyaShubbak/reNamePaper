@@ -3,8 +3,6 @@
 from pathlib import Path
 import os
 
-import pytest
-
 from renamepaper import config, file_lock
 from renamepaper.formatter import sanitize_filename
 

@@ -1,0 +1,6 @@
+# Static checks - run with: python -m ruff check src scripts tests
+target-version = "py311"
+extend-exclude = [".venv", "venv", "build", "dist"]
+
+[lint]
+select = ["E9", "F"]

@@ -4,20 +4,44 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "renamepaper"
-version = "0.9.6"
-description = "Lokales Tool zum automatischen Umbenennen wissenschaftlicher PDF-Paper inkl. lokalem KI-Titelkürzer"
+version = "0.9.7"
+description = "Local desktop tool for automatically renaming scientific PDF papers and books with optional local AI title summarization"
 readme = "README.md"
 license = {text = "AGPL-3.0-or-later"}
 requires-python = ">=3.11,<3.15"
+authors = [
+    {name = "Yahya Shubbak"},
+]
+keywords = ["pdf", "academic", "papers", "rename", "doi", "arxiv", "isbn", "crossref", "llama-cpp", "pyside6"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Utilities",
+]
 dependencies = [
     "PySide6-Essentials>=6.7.0",
     "PyMuPDF>=1.24.0",
     "requests>=2.31.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/YahyaShubbak/reNamePaper"
+Repository = "https://github.com/YahyaShubbak/reNamePaper"
+Issues = "https://github.com/YahyaShubbak/reNamePaper/issues"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
+    "ruff>=0.8.0",
 ]
 
 [project.gui-scripts]

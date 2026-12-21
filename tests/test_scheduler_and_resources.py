@@ -13,11 +13,10 @@ from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication
 
 from renamepaper.config import ConfigStore
-from renamepaper.extractor import FastExtractionResult
 from renamepaper.gui.main_window import MainWindow, _has_any_pdf, _scan_dropped_paths
 from renamepaper.gui.scheduler import AnalysisScheduler
 from renamepaper.local_llm import LocalTitleLLM
-from renamepaper.models import AppSettings, DocumentType, PaperMetadata, RenameStatus
+from renamepaper.models import AppSettings, PaperMetadata, RenameStatus
 from renamepaper.resources import (
     ResourceMonitor,
     SystemResources,

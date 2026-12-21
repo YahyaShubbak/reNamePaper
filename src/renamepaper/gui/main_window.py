@@ -46,7 +46,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..config import ConfigStore
 from ..extractor import copy_main_metadata_to_si, extract_paper_metadata
-from ..file_lock import suggest_unique_target, try_rename_pdf
+from ..file_lock import format_lock_message, suggest_unique_target, try_rename_pdf, win_io_path
 from ..formatter import build_filename, format_pattern_summary, sanitize_filename
 from ..i18n import format_missing_warning, localize_source, make_flag_icon, norm_lang, status_label, tr
 from ..journals import abbreviate_journal
@@ -253,15 +253,7 @@ def _extract_dropped_paths(mime_data: QMimeData | None) -> list[str]:
 
 def _win_io_path(p: Path) -> Path:
     """Ergänzt unter Windows bei Pfaden >= 255 Zeichen bei Bedarf den \\\\?\\-Prefix."""
-    if sys.platform != "win32":
-        return p
-    s = str(p)
-    if len(s) >= 255 and not s.startswith("\\\\?\\"):
-        abs_s = os.path.abspath(s)
-        if abs_s.startswith("\\\\"):
-            return Path("\\\\?\\UNC\\" + abs_s[2:])
-        return Path("\\\\?\\" + abs_s)
-    return p
+    return win_io_path(p)
 
 
 def _path_exists_safe(p: Path) -> bool:
@@ -358,19 +350,17 @@ def _scan_dropped_paths(raw_paths: list[str]) -> tuple[list[Path], list[Path], i
                 seen.add(key)
                 top_pdfs.append(p)
         elif is_d:
-            base_resolved = os.path.normcase(str(p.resolve()))
-            for root, dirs, files in os.walk(p, followlinks=False):
+            base_resolved = os.path.normcase(_win_strip_extended_prefix(p))
+            for root, dirs, files in os.walk(check_p, followlinks=False):
                 dirs[:] = sorted(d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith("."))
-                root_path = Path(root)
-                is_top = os.path.normcase(str(root_path.resolve())) == base_resolved
+                clean_root = Path(_win_strip_extended_prefix(root)) if sys.platform == "win32" else Path(root)
+                root_key = os.path.normcase(str(clean_root))
+                is_top = root_key == base_resolved
                 for fname in sorted(files):
                     if not fname.lower().endswith(".pdf"):
                         continue
-                    fpath = root_path / fname
-                    try:
-                        key = os.path.normcase(str(fpath.resolve()))
-                    except OSError:
-                        continue
+                    fpath = clean_root / fname
+                    key = os.path.normcase(str(fpath))
                     if key in seen:
                         continue
                     seen.add(key)
@@ -378,7 +368,7 @@ def _scan_dropped_paths(raw_paths: list[str]) -> tuple[list[Path], list[Path], i
                         top_pdfs.append(fpath)
                     else:
                         sub_pdfs.append(fpath)
-                        sub_dirs_with_pdfs.add(os.path.normcase(str(root_path.resolve())))
+                        sub_dirs_with_pdfs.add(root_key)
 
     return top_pdfs, sub_pdfs, len(sub_dirs_with_pdfs)
 
@@ -797,7 +787,9 @@ class MainWindow(QMainWindow):
                 item.status_message = self._t("ai_queued_msg") if item.target_filename else self._t("analyzing_msg")
             elif item.status == RenameStatus.RENAMED:
                 item.status_message = self._t("renamed_msg")
-            elif item.status not in (RenameStatus.LOCKED_PENDING, RenameStatus.ERROR):
+            elif item.status == RenameStatus.LOCKED_PENDING:
+                item.status_message = format_lock_message(item.blocking_processes, lang=lang)
+            elif item.status != RenameStatus.ERROR:
                 self._recompute_item_status(item)
             self._populate_row(row, item)
 
@@ -1775,7 +1767,7 @@ class MainWindow(QMainWindow):
                 continue
 
             target = item.target_path
-            res = try_rename_pdf(item.current_path, target)
+            res = try_rename_pdf(item.current_path, target, lang=self.lang)
 
             if res.outcome == "collision":
                 unique_target = suggest_unique_target(target)
@@ -1792,7 +1784,7 @@ class MainWindow(QMainWindow):
 
                 if accept:
                     item.target_filename = unique_target.name
-                    res = try_rename_pdf(item.current_path, unique_target)
+                    res = try_rename_pdf(item.current_path, unique_target, lang=self.lang)
                 else:
                     item.status = RenameStatus.ERROR
                     item.status_message = res.message
@@ -1859,7 +1851,7 @@ class MainWindow(QMainWindow):
 
         completed_pairs: list[tuple[Path, Path]] = []
         for item in locked_items:
-            res = try_rename_pdf(item.current_path, item.target_path)
+            res = try_rename_pdf(item.current_path, item.target_path, lang=self.lang)
             if res.outcome == "renamed":
                 old_p = item.current_path
                 item.current_path = res.target
@@ -1946,7 +1938,7 @@ class MainWindow(QMainWindow):
         restored_count = 0
 
         for new_path, old_path in reversed(batch):
-            res = try_rename_pdf(new_path, old_path)
+            res = try_rename_pdf(new_path, old_path, lang=self.lang)
             if res.outcome == "renamed":
                 restored_count += 1
                 for row, it in enumerate(self.items):
@@ -2149,7 +2141,7 @@ class MainWindow(QMainWindow):
             if (
                 item.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.UNCHANGED)
                 and not item.metadata.custom_filename
-                and item.current_path.is_file()
+                and _path_exists_safe(item.current_path)
             ):
                 item.status = RenameStatus.ANALYZING
                 item.status_message = self._t("updating_preview_msg")
