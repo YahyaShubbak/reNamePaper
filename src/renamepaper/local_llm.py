@@ -702,7 +702,7 @@ class LocalTitleLLM:
     _parallel_slots: int = 1
     _slot_sem: threading.Semaphore = threading.Semaphore(1)
     _in_flight: int = 0
-    _last_used_monotonic: float = 0.0
+    _last_used_monotonic: float | None = None
 
     @classmethod
     def _stop_server_unlocked(cls) -> None:
@@ -712,7 +712,7 @@ class LocalTitleLLM:
         cls._loaded_path = ""
         cls._api_key = ""
         cls._parallel_slots = 1
-        cls._last_used_monotonic = 0.0
+        cls._last_used_monotonic = None
         if proc is None:
             return
         try:
@@ -757,7 +757,7 @@ class LocalTitleLLM:
                 return False
             if cls._in_flight > 0:
                 return False
-            if cls._last_used_monotonic > 0.0 and (time.monotonic() - cls._last_used_monotonic) >= idle_seconds:
+            if cls._last_used_monotonic is not None and (time.monotonic() - cls._last_used_monotonic) >= idle_seconds:
                 cls._stop_server_unlocked()
                 return True
             return False

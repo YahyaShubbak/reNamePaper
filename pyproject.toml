@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "renamepaper"
-version = "0.9.8"
+version = "0.9.9"
 description = "Local desktop tool for automatically renaming scientific PDF papers and books with optional local AI title summarization"
 readme = "README.md"
 license = {text = "AGPL-3.0-or-later"}

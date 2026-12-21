@@ -163,9 +163,10 @@ def test_local_llm_idle_unload_respects_in_flight_guard():
     assert LocalTitleLLM.unload_if_idle(60.0) is False
     assert proc.terminated is False
 
-    # Sobald kein Request mehr läuft -> sauber entladen!
+    # Sobald kein Request mehr läuft -> sauber entladen (auch bei frisch gebooteter VM mit time.monotonic() < 120s)!
     with LocalTitleLLM._lock:
         LocalTitleLLM._in_flight = 0
+        LocalTitleLLM._last_used_monotonic = -70.0
     assert LocalTitleLLM.unload_if_idle(60.0) is True
     assert proc.terminated is True
     assert LocalTitleLLM.is_loaded() is False
