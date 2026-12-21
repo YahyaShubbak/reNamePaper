@@ -33,6 +33,7 @@ import requests
 
 from . import __version__
 from .config import get_config_dir
+from .models import normalize_document_date
 from .resources import recommended_llama_parallel_slots
 
 _USER_AGENT = f"ReNamePaper/{__version__}"
@@ -1089,10 +1090,11 @@ class LocalTitleLLM:
         *,
         page_count: int = 0,
         hint_doc_type: str = "",
+        allow_general_document: bool = False,
         custom_model_path: str = "",
         model_key: str = DEFAULT_MODEL_KEY,
     ) -> dict[str, str] | None:
-        """Extrahiert fehlende Metadaten (Paper oder Buch) lokal via Qwen3.5 als strukturiertes JSON."""
+        """Extrahiert fehlende Metadaten (Paper, Buch oder sonstiges Dokument) lokal via Qwen3.5 als JSON."""
         model_path = resolve_model_path(custom_model_path, model_key)
         if not front_text or not front_text.strip():
             return None
@@ -1100,26 +1102,63 @@ class LocalTitleLLM:
             return None
 
         excerpt = front_text.strip()[:2800]
-        system_prompt = (
-            "You extract bibliographic metadata from OCR/text of the first pages of a scientific PDF "
-            "(either a journal paper or a textbook/book).\n"
-            "Return ONLY a single valid JSON object with these exact string keys:\n"
-            '{"doc_type": "paper" or "book", "year": "", "author": "", "journal": "", '
-            '"volume": "", "pages": "", "edition": "", "title": ""}\n'
-            "Rules:\n"
-            "- Use empty string \"\" for any field not clearly present in the text. NEVER invent values.\n"
-            "- year: 4-digit PUBLICATION or COPYRIGHT year (NOT the Received date and NOT a scan date).\n"
-            "- author: For papers, ONLY the first author's surname (e.g. \"Gregory\", \"de Gennes\"). "
-            "For books with 1 or 3+ authors (or 'Edited by ...' editors), first author's/editor's surname; "
-            "for 2-author books, \"Author1-Author2\" (e.g. \"Bergmann-Schaefer\", \"Butt-Kappl\", \"Happel-Brenner\"). "
-            "NEVER put publishers, universities, research schools, subtitles, or corrupted text as author.\n"
-            "- journal: Full or abbreviated journal name (empty for books).\n"
-            "- volume: Volume number only, e.g. \"83\" (empty for books).\n"
-            "- pages: Page range or article ID, e.g. \"138-145\" or \"114809\" (empty for books).\n"
-            "- edition: Only for books with edition >= 2, as number only e.g. \"2\" or \"3\" (empty for 1st edition or papers).\n"
-            "- title: Clean full MAIN title of the paper or book (NEVER a publisher name like Wiley-VCH, Springer, or Elsevier; fix obvious OCR spacing if needed).\n"
-            "- Output ONLY raw JSON, no markdown code fences, no explanation."
-        )
+        if allow_general_document:
+            system_prompt = (
+                "You analyze OCR/text from the first pages of a PDF and return structured naming metadata.\n"
+                "Return ONLY a single valid JSON object with these exact string keys:\n"
+                '{"doc_type": "paper" or "book" or "document", "year": "", "date": "", "author": "", '
+                '"journal": "", "volume": "", "pages": "", "edition": "", "title": ""}\n'
+                "Rules for doc_type:\n"
+                '- "paper": scientific journal article, conference paper, preprint, or academic thesis '
+                "(Bachelor/Master/PhD thesis, Dissertation, Diplomarbeit).\n"
+                '- "book": textbook, monograph, scientific handbook, or university lecture notes.\n'
+                '- "document": ONLY when the PDF is clearly NONE of paper, thesis, or textbook/book '
+                "(e.g. invoice/Rechnung, receipt/Quittung, tax return/Steuererklärung, user manual/Anleitung, "
+                "contract/Vertrag, official letter/Bescheid, bank statement, ticket, travel reimbursement, email, certificate).\n"
+                "Rules for paper/book:\n"
+                '- Use empty string "" for any field not clearly present. NEVER invent values. Leave "date" empty.\n'
+                "- year: 4-digit PUBLICATION or COPYRIGHT year (NOT Received date, NOT scan date).\n"
+                '- author: For papers, ONLY first author surname (e.g. "Gregory", "de Gennes"). '
+                'For 2-author books, "Author1-Author2" (e.g. "Bergmann-Schaefer"). '
+                "NEVER put publishers, universities, or corrupted text as author.\n"
+                '- journal, volume, pages: for papers only (empty for books). edition: book edition >= 2 as number only ("2").\n'
+                "- title: Clean full MAIN title of the paper or book.\n"
+                'Rules for doc_type "document":\n'
+                '- Leave "year", "author", "journal", "volume", "pages", "edition" empty ("").\n'
+                '- date: Include ONLY when a date is genuinely helpful for filing this document:\n'
+                '  * "YYYY_MM" (e.g. "2026_12") for invoices, bills, receipts, bank statements, letters, tickets, claims.\n'
+                '  * "YYYY" (e.g. "2024") for annual documents like tax returns or yearly certificates.\n'
+                '  * "" (empty) when a date is NOT helpful (e.g. user manuals, product guides, brochures, recipes).\n'
+                "- title: Short, clear hyphen-separated summary in the document's OWN language (2-5 words, max 50 chars, "
+                "NO date inside title), e.g.:\n"
+                '  * German invoice from Röstmarket (Dec 2026) -> "date": "2026_12", "title": "Rechnung-Röstmarket"\n'
+                '  * German 2024 tax return -> "date": "2024", "title": "Steuererklärung"\n'
+                '  * German coffee machine manual -> "date": "", "title": "Anleitung-Kaffeemaschine"\n'
+                '  * English electricity bill (Oct 2025) -> "date": "2025_10", "title": "Invoice-Electricity"\n'
+                '  * English camera user manual -> "date": "", "title": "Manual-Sony-A7IV"\n'
+                "- Output ONLY raw JSON, no markdown code fences, no explanation."
+            )
+        else:
+            system_prompt = (
+                "You extract bibliographic metadata from OCR/text of the first pages of a scientific PDF "
+                "(either a journal paper or a textbook/book).\n"
+                "Return ONLY a single valid JSON object with these exact string keys:\n"
+                '{"doc_type": "paper" or "book", "year": "", "author": "", "journal": "", '
+                '"volume": "", "pages": "", "edition": "", "title": ""}\n'
+                "Rules:\n"
+                '- Use empty string "" for any field not clearly present in the text. NEVER invent values.\n'
+                "- year: 4-digit PUBLICATION or COPYRIGHT year (NOT the Received date and NOT a scan date).\n"
+                '- author: For papers, ONLY the first author\'s surname (e.g. "Gregory", "de Gennes"). '
+                "For books with 1 or 3+ authors (or 'Edited by ...' editors), first author's/editor's surname; "
+                'for 2-author books, "Author1-Author2" (e.g. "Bergmann-Schaefer", "Butt-Kappl", "Happel-Brenner"). '
+                "NEVER put publishers, universities, research schools, subtitles, or corrupted text as author.\n"
+                "- journal: Full or abbreviated journal name (empty for books).\n"
+                '- volume: Volume number only, e.g. "83" (empty for books).\n'
+                '- pages: Page range or article ID, e.g. "138-145" or "114809" (empty for books).\n'
+                '- edition: Only for books with edition >= 2, as number only e.g. "2" or "3" (empty for 1st edition or papers).\n'
+                "- title: Clean full MAIN title of the paper or book (NEVER a publisher name like Wiley-VCH, Springer, or Elsevier; fix obvious OCR spacing if needed).\n"
+                "- Output ONLY raw JSON, no markdown code fences, no explanation."
+            )
 
         hint_line = f"PDF page count: {page_count}."
         if hint_doc_type:
@@ -1175,7 +1214,7 @@ def _parse_llm_metadata_json(raw: str) -> dict[str, str] | None:
         return None
 
     result: dict[str, str] = {}
-    for key in ("doc_type", "year", "author", "journal", "volume", "pages", "edition", "title"):
+    for key in ("doc_type", "year", "date", "author", "journal", "volume", "pages", "edition", "title"):
         val = data.get(key)
         if val is None:
             result[key] = ""
@@ -1190,10 +1229,19 @@ def _parse_llm_metadata_json(raw: str) -> dict[str, str] | None:
         ym = re.search(r"\b((?:18|19|20)\d{2})\b", result["year"])
         result["year"] = ym.group(1) if ym else ""
 
-    if result["doc_type"].lower() not in ("paper", "book"):
-        result["doc_type"] = ""
+    # Optionales Dokument-Datum normalisieren ('YYYY_MM' oder 'YYYY')
+    if result["date"]:
+        result["date"] = normalize_document_date(result["date"])
+
+    dt_low = result["doc_type"].lower()
+    if dt_low in ("paper", "article", "preprint", "thesis", "dissertation"):
+        result["doc_type"] = "paper"
+    elif dt_low in ("book", "textbook", "monograph", "handbook"):
+        result["doc_type"] = "book"
+    elif dt_low in ("document", "other", "general", "invoice", "manual", "letter", "receipt", "contract", "bill", "form"):
+        result["doc_type"] = "document"
     else:
-        result["doc_type"] = result["doc_type"].lower()
+        result["doc_type"] = ""
 
     return result
 

@@ -679,6 +679,7 @@ class SettingsDialog(QDialog):
         self.llm_enabled_cb = QCheckBox(self._t("set_llm_enable", model=initial_spec.short_name))
         self.llm_abstract_cb = QCheckBox(self._t("set_llm_abstract"))
         self.llm_extract_cb = QCheckBox(self._t("set_llm_extract"))
+        self.llm_general_docs_cb = QCheckBox(self._t("set_llm_general_docs"))
         llm_layout.addWidget(self.llm_enabled_cb)
 
         model_row = QHBoxLayout()
@@ -699,6 +700,7 @@ class SettingsDialog(QDialog):
 
         llm_layout.addWidget(self.llm_abstract_cb)
         llm_layout.addWidget(self.llm_extract_cb)
+        llm_layout.addWidget(self.llm_general_docs_cb)
 
         self.model_status_lbl = QLabel()
         self.model_status_lbl.setWordWrap(True)
@@ -1019,6 +1021,7 @@ class SettingsDialog(QDialog):
         self.model_preset_combo.blockSignals(False)
         self.llm_abstract_cb.setChecked(s.local_llm_use_abstract)
         self.llm_extract_cb.setChecked(s.local_llm_extract_metadata)
+        self.llm_general_docs_cb.setChecked(s.local_llm_general_documents)
         self._sync_llm_controls(s.local_llm_enabled)
         self._update_llm_labels()
         self._refresh_model_status()
@@ -1178,6 +1181,7 @@ class SettingsDialog(QDialog):
         self.model_preset_combo.setEnabled(enabled and not dl_active)
         self.llm_abstract_cb.setEnabled(enabled)
         self.llm_extract_cb.setEnabled(enabled)
+        self.llm_general_docs_cb.setEnabled(enabled)
         if hasattr(self, "always_abstract_cb"):
             self._sync_format_controls()
 
@@ -1349,6 +1353,7 @@ class SettingsDialog(QDialog):
         updated.local_llm_model = self._selected_model_key()
         updated.local_llm_use_abstract = self.llm_abstract_cb.isChecked()
         updated.local_llm_extract_metadata = self.llm_extract_cb.isChecked()
+        updated.local_llm_general_documents = self.llm_general_docs_cb.isChecked()
         self.settings = updated
 
         new_llm_cfg = (

@@ -33,7 +33,7 @@ from .local_llm import (
     is_runtime_ready,
     normalize_model_key,
 )
-from .models import AppSettings, DocumentType, PaperMetadata, normalize_edition
+from .models import AppSettings, DocumentType, PaperMetadata, normalize_document_date, normalize_edition
 from .title_shortener import clean_raw_title, summarize_title_detailed
 
 USER_AGENT = f"ReNamePaper/{__version__} (https://github.com/YahyaShubbak/reNamePaper)"
@@ -85,6 +85,8 @@ class FastExtractionResult:
     needs_ai_title: bool = False
     front_matter_text: str = ""
     has_local_journal_cite: bool = False
+    has_academic_markers: bool = False
+    non_academic_hint: bool = False
     from_crossref: bool = False
     from_verified_online: bool = False
 
@@ -1631,11 +1633,384 @@ def _extract_book_year(texts: list[str]) -> str:
     return ""
 
 
+_THESIS_MARKER_RE = re.compile(
+    r"\b(?:"
+    r"bachelor(?:'s)?\s*(?:of\s+science\s+)?thesis|"
+    r"master(?:'s)?\s*(?:of\s+science\s+)?thesis|"
+    r"ph\.?\s*d\.?\s*thesis|doctoral\s+(?:thesis|dissertation)|"
+    r"dissertation|kumulative\s+dissertation|"
+    r"bachelorarbeit|masterarbeit|diplomarbeit|magisterarbeit|"
+    r"doktorarbeit|habilitationsschrift|studienarbeit|abschlussarbeit|"
+    r"in\s+partial\s+fulfillment\s+of\s+the\s+requirements|"
+    r"zur\s+erlangung\s+des\s+(?:akademischen\s+)?grades|"
+    r"erstgutachter|zweitgutachter|gutachter\s*:|vorgelegt\s+von"
+    r")\b",
+    re.I,
+)
+
+_ACADEMIC_STRONG_RE = re.compile(
+    r"\b(?:"
+    r"issn\s*[:.]?\s*\d{4}-?\d{3}[\dX]|"
+    r"proceedings\s+of\s+the|transactions\s+on|preprint\s+submitted\s+to|"
+    r"lecture\s+notes|vorlesungsskript|lehrbuch\s+der|handbook\s+of|"
+    r"international\s+max\s+planck\s+research\s+school"
+    r")\b",
+    re.I,
+)
+
+_ACADEMIC_ABSTRACT_RE = re.compile(r"\b(?:abstract|zusammenfassung|keywords?\s*:)\b", re.I)
+_ACADEMIC_SECTION_RE = re.compile(
+    r"\b(?:references|bibliography|literaturverzeichnis|"
+    r"1\.?\s+introduction|i\.?\s+introduction|1\.?\s+einleitung|"
+    r"materials\s+and\s+methods|experimental\s+section|acknowledgements?|acknowledgments?)\b",
+    re.I,
+)
+
+_NON_ACADEMIC_STRONG_RE = re.compile(
+    r"\b(?:"
+    # Rechnungen, Quittungen, Bestellungen (DE & EN)
+    r"rechnungsnummer|rechnungs-?nr\.?|rechnungsdatum|kundennummer|"
+    r"umsatzsteuer|ust-?id(?:nr)?\.?|mehrwertsteuer|mwst\.?|"
+    r"nettobetrag|bruttobetrag|gesamtbetrag|zahlungsziel|sepa-?lastschrift|"
+    r"kassenbon|quittung|lieferschein|auftragsbestätigung|bestellbestätigung|"
+    r"invoice\s*(?:no\.?|number|#|date)|billing\s+address|amount\s+due|payment\s+due|"
+    r"vat\s*(?:id|no\.?|number)|order\s+confirmation|purchase\s+order|"
+    # Steuer, Behörden, Finanzen, Reisen, Verträge
+    r"steuererklärung|einkommensteuer|steuerbescheid|finanzamt|elster|"
+    r"lohnsteuerbescheinigung|gehaltsabrechnung|entgeltabrechnung|kontoauszug|"
+    r"versicherungsschein|beitragsrechnung|mietvertrag|arbeitsvertrag|"
+    r"kündigungsbestätigung|nebenkostenabrechnung|reisekostenabrechnung|"
+    r"annahmeerklärung|meldebestätigung|buchungsbestätigung|online-?ticket|bahnticket|"
+    r"boarding\s+pass|tax\s+return|bank\s+statement|flight\s+confirmation|booking\s+confirmation|"
+    # Anleitungen & Handbücher (Alltagsgeräte)
+    r"bedienungsanleitung|gebrauchsanweisung|montageanleitung|kurzanleitung|"
+    r"betriebsanleitung|inbetriebnahme|sicherheitshinweise|"
+    r"user(?:'s)?\s+manual|owner(?:'s)?\s+manual|instruction\s+manual|"
+    r"operating\s+instructions|quick\s+start\s+guide|safety\s+instructions"
+    r")\b",
+    re.I,
+)
+
+_NON_ACADEMIC_CUE_RE = re.compile(
+    r"\b(?:"
+    r"rechnung|invoice|receipt|iban|bic|vertrag|contract|bescheid|kündigung|"
+    r"anleitung|manual|garantie|warranty|bestellung|lieferung|abrechnung|"
+    r"zahlungsbetrag|überweisung|kundenservice|hotline|seriennummer|artikelnummer|"
+    r"e-?mail|betreff|absender"
+    r")\b",
+    re.I,
+)
+
+_TIMELESS_DOC_TITLE_RE = re.compile(
+    r"\b(?:anleitung|bedienungsanleitung|gebrauchsanweisung|montageanleitung|kurzanleitung|"
+    r"manual|guide|instructions|handbuch|rezept|recipe|broschüre|brochure|datenblatt|datasheet)\b",
+    re.I,
+)
+
+_DB_CANCEL_RE = re.compile(r"\b(?:stornierungsbestätigung|stornierungsbeleg|cancellation\s+confirmation)\b", re.I)
+_DB_TRAVEL_DATE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"ihre\s+reiseverbindung[^\n]{0,80}?(?:einfache\s+fahrt|hinfahrt|reise)\s+am\s+"
+        r"(\d{1,2})\.(\d{1,2})\.((?:19|20)\d{2})",
+        re.I,
+    ),
+    re.compile(
+        r"your\s+itinerary[^\n]{0,80}?(?:outward|single)\s+journey\s+on\s+"
+        r"(\d{1,2})\.(\d{1,2})\.((?:19|20)\d{2})",
+        re.I,
+    ),
+    re.compile(r"fahrtantritt\s+am\s+(\d{1,2})\.(\d{1,2})\.((?:19|20)\d{2})", re.I),
+    re.compile(
+        r"(?:einfache\s+fahrt|hinfahrt|gültig\s+ab|valid\s+from)\s+(?:am\s+)?"
+        r"(\d{1,2})\.(\d{1,2})\.((?:19|20)\d{2})",
+        re.I,
+    ),
+)
+_DB_TICKET_CONTENT_RE = re.compile(
+    r"\b(?:online-?ticket|fahrkarte|normalpreis|sparpreis|super\s+sparpreis|flexpreis|"
+    r"fahrtantritt|barcode\s+bitte\s+nicht\s+knicken)\b",
+    re.I,
+)
+_DB_STOP_SECTION_RE = re.compile(
+    r"(?:rückfahrt|return\s+journey|wichtige\s+nutzungshinweise|nutzungshinweise|"
+    r"important\s+notes|bitte\s+informieren\s+sie\s+sich|gesamtpreis|auftragsnummer|ticketcode)",
+    re.I,
+)
+_DB_DATE_CELL_RE = re.compile(r"^\d{1,2}\.\d{1,2}\.(?:(?:\d{2}|\d{4}))?$")
+_DB_TIME_CELL_RE = re.compile(r"^(?:ab|an|dep|arr)\s+\d{1,2}:\d{2}$", re.I)
+
+
+def _clean_db_station_name(raw_station: str) -> str:
+    """Normalisiert einen DB-Bahnhofsnamen für Dateinamen (behält Bindestriche, Hbf und Umlaute)."""
+    s = re.sub(r"\s+", " ", (raw_station or "").strip())
+    s = s.replace("/", "-")
+    s = re.sub(r'[<>:"\\|?*]', "", s)
+    return s.strip(" -_.,;:")
+
+
+def _is_deutsche_bahn_ticket(raw: _PdfRawInfo) -> bool:
+    """Prüft eindeutig, ob es sich um ein Deutsche Bahn Online-Ticket oder eine DB-Reservierung handelt."""
+    if not raw.page_texts:
+        return False
+    p1 = raw.page_texts[0]
+    if not p1.strip() or _DB_CANCEL_RE.search(p1):
+        return False
+
+    pdf_title = (raw.pdf_info.get("title") or "").lower()
+    has_db_title = "deutsche bahn" in pdf_title and any(
+        k in pdf_title for k in ("online-ticket", "reservierung", "fahrkarte", "ticket")
+    )
+    has_civ = bool(re.search(r"\bCIV\s*1080\b", p1))
+    has_db_brand = bool(re.search(r"(?:www\.bahn\.de|db\s+navigator|deutsche\s+bahn)", p1, re.I))
+    has_ticket_structure = bool(
+        re.search(r"(?:ihre\s+reiseverbindung|your\s+itinerary|fahrtantritt\s+am)", p1, re.I)
+        or (re.search(r"\bauftragsnummer\b", p1, re.I) and re.search(r"\bticketcode\b", p1, re.I))
+    )
+    return has_db_title or ((has_civ or has_db_brand) and has_ticket_structure)
+
+
+def _extract_db_stations_from_layout(page_dict: dict[str, Any]) -> tuple[str, str]:
+    """Liest Abfahrts- und Ankunftsbahnhof koordinatenbasiert aus der 'Halt'-Spalte der DB-Verbindungstabelle."""
+    # Alle Textzeilen mit Bounding-Box aus PyMuPDF-dict sammeln
+    lines: list[tuple[float, float, float, float, str]] = []
+    for block in page_dict.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            bbox = line.get("bbox")
+            if not bbox:
+                continue
+            txt = "".join(str(sp.get("text", "")) for sp in line.get("spans", [])).strip()
+            if txt:
+                lines.append((float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]), txt))
+    if not lines:
+        return "", ""
+
+    # Kopfzeile "Halt" / "Stop" (der ersten Verbindung / Hinfahrt) finden
+    halt_hdr = None
+    for item in sorted(lines, key=lambda ln: (ln[1], ln[0])):
+        if item[4].lower() in ("halt", "stop"):
+            halt_hdr = item
+            break
+    if halt_hdr is None:
+        return "", ""
+
+    x_halt, y_halt = halt_hdr[0], halt_hdr[1]
+    # Rechte Grenze über "Datum"/"Date"-Spaltenkopf auf gleicher Höhe bestimmen
+    x_col_end = x_halt + 125.0
+    for item in lines:
+        if item[4].lower() in ("datum", "date") and abs(item[1] - y_halt) <= 6.0 and item[0] > x_halt + 30.0:
+            x_col_end = item[0] - 6.0
+            break
+
+    # Vertikales Ende der ersten Reiseverbindung (vor Rückfahrt oder Nutzungshinweisen)
+    y_stop = 9999.0
+    for item in lines:
+        if item[1] <= y_halt + 4.0:
+            continue
+        if _DB_STOP_SECTION_RE.search(item[4]):
+            y_stop = min(y_stop, item[1])
+
+    # Zeilen in der Datum/Zeit-Spalte zur Erkennung umbrochener zweizeiliger Bahnhofsnamen sammeln
+    date_ys = [
+        item[1]
+        for item in lines
+        if (y_halt + 2.0) < item[1] < (y_stop - 1.0)
+        and item[0] >= x_col_end
+        and (_DB_DATE_CELL_RE.match(item[4]) or _DB_TIME_CELL_RE.match(item[4]))
+    ]
+
+    raw_halt_lines = sorted(
+        (
+            item
+            for item in lines
+            if (y_halt + 2.0) < item[1] < (y_stop - 1.0)
+            and (x_halt - 10.0) <= item[0] < x_col_end
+        ),
+        key=lambda ln: (ln[1], ln[0]),
+    )
+
+    stations: list[tuple[float, str]] = []
+    for x0, y0, _x1, _y1, txt in raw_halt_lines:
+        if txt.lower() in ("halt", "stop") or _DB_DATE_CELL_RE.match(txt) or _DB_TIME_CELL_RE.match(txt):
+            continue
+        if re.fullmatch(r"\d+[A-Za-z]?", txt):
+            continue
+        if stations and abs(y0 - stations[-1][0]) <= 3.0:
+            # Gleiche visuelle Zeile -> Spans verbinden
+            stations[-1] = (stations[-1][0], f"{stations[-1][1]} {txt}".strip())
+        elif stations and date_ys and not any(abs(y0 - dy) <= 4.5 for dy in date_ys) and (y0 - stations[-1][0]) < 15.0:
+            # Fortsetzungszeile eines langen, umbrochenen Bahnhofsnamens
+            stations[-1] = (stations[-1][0], f"{stations[-1][1]} {txt}".strip())
+        else:
+            stations.append((y0, txt))
+
+    cleaned = [_clean_db_station_name(s) for _, s in stations if _clean_db_station_name(s)]
+    if len(cleaned) >= 2:
+        return cleaned[0], cleaned[-1]
+    return "", ""
+
+
+def _extract_db_stations_from_text(page_text: str) -> tuple[str, str]:
+    """Textbasierter Fallback für DB-Bahnhöfe (Verbindungstabelle oder Kurzbox 'Einfache Fahrt A -> B')."""
+    lines = [ln.strip() for ln in page_text.splitlines() if ln.strip()]
+    # 1) Tabellen-Kopf: Halt / Datum / Zeit ... Reservierung / Hinweise -> folgende Zeilen bis Datum DD.MM.
+    for idx, ln in enumerate(lines):
+        if ln.lower() in ("halt", "stop") and idx + 1 < len(lines) and lines[idx + 1].lower() in ("datum", "date"):
+            start = idx + 2
+            while start < len(lines) and lines[start].lower() in (
+                "zeit",
+                "time",
+                "gleis",
+                "platform",
+                "produkte",
+                "products",
+                "reservierung / hinweise",
+                "reservation / notes",
+            ):
+                start += 1
+            cand: list[str] = []
+            for j in range(start, min(len(lines), start + 16)):
+                val = lines[j]
+                if _DB_DATE_CELL_RE.match(val) or _DB_TIME_CELL_RE.match(val) or _DB_STOP_SECTION_RE.search(val):
+                    break
+                if not re.fullmatch(r"\d+[A-Za-z]?", val):
+                    c = _clean_db_station_name(val)
+                    if c:
+                        cand.append(c)
+            if len(cand) >= 2:
+                return cand[0], cand[-1]
+
+    # 2) Kurzbox ohne Verbindungstabelle: "Einfache Fahrt Kassel -> Dortmund" oder über 2 Zeilen vor "Via:"
+    m_arrow = re.search(
+        r"(?:einfache\s+fahrt|hinfahrt|hin-\s*und\s*rückfahrt)\s+([^\n→\->]{2,45}?)\s*(?:→|->|=>)\s*([^\n]{2,45})",
+        page_text,
+        re.I,
+    )
+    if m_arrow:
+        dep = _clean_db_station_name(m_arrow.group(1))
+        arr = _clean_db_station_name(m_arrow.group(2))
+        if dep and arr:
+            return dep, arr
+
+    m_box = re.search(
+        r"(?:einfache\s+fahrt|hinfahrt)\s+([A-Za-zÄÖÜäöüß][^\n]{1,40})\r?\n\s*([A-Za-zÄÖÜäöüß][^\n]{1,40})\r?\n\s*Via:",
+        page_text,
+        re.I,
+    )
+    if m_box:
+        dep = _clean_db_station_name(m_box.group(1))
+        arr = _clean_db_station_name(m_box.group(2))
+        if dep and arr:
+            return dep, arr
+
+    return "", ""
+
+
+def extract_db_ticket_metadata(raw: _PdfRawInfo, *, language: str = "de") -> dict[str, Any] | None:
+    """Erkennt DB Online-Tickets und DB-Sitzplatzreservierungen lokal (0 ms).
+
+    - Ticket:      DB_YYYY-MM-DD_Abfahrtsbahnhof_Ankunftsbahnhof
+    - Reservierung: DB_YYYY-MM-DD_Abfahrtsbahnhof_Ankunftsbahnhof_Sitzplatz (DE) bzw. _Seat (EN)
+    """
+    if not _is_deutsche_bahn_ticket(raw):
+        return None
+
+    p1 = raw.page_texts[0]
+
+    # 1) Reisedatum (streng Fahrtantritt / Reiseverbindung, niemals Buchungsdatum!)
+    date_iso = ""
+    for pat in _DB_TRAVEL_DATE_PATTERNS:
+        m = pat.search(p1)
+        if m:
+            day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if 1 <= day <= 31 and 1 <= month <= 12:
+                date_iso = f"{year:04d}-{month:02d}-{day:02d}"
+                break
+
+    # 2) Abfahrts- und Ankunftsbahnhof (Layout zuerst, danach Text-Fallback)
+    dep, arr = "", ""
+    if raw.page_dicts:
+        dep, arr = _extract_db_stations_from_layout(raw.page_dicts[0])
+    if not (dep and arr):
+        dep, arr = _extract_db_stations_from_text(p1)
+
+    if not (date_iso and dep and arr):
+        return None
+
+    pdf_title = (raw.pdf_info.get("title") or "").lower()
+    has_ticket_markers = bool(_DB_TICKET_CONTENT_RE.search(p1)) or ("online-ticket" in pdf_title) or ("fahrkarte" in pdf_title)
+    is_reservation_only = (not has_ticket_markers) and (
+        "reservierung" in pdf_title or bool(re.search(r"(?:^|\n)\s*Reservierung\s*(?:\n|$)", p1, re.I))
+    )
+
+    stem = f"DB_{date_iso}_{dep}_{arr}"
+    if is_reservation_only:
+        res_suffix = "Seat" if (language or "").strip().lower().startswith("en") else "Sitzplatz"
+        stem = f"{stem}_{res_suffix}"
+
+    return {
+        "date_iso": date_iso,
+        "departure": dep,
+        "arrival": arr,
+        "is_reservation_only": is_reservation_only,
+        "title": stem,
+    }
+
+
+def _has_academic_or_thesis_markers(raw: _PdfRawInfo) -> bool:
+    """Erkennt eindeutige Paper-, Thesis- oder Fachbuch-Merkmale, damit diese niemals als sonstiges Dokument gelten."""
+    front = "\n".join(raw.page_texts[:4])
+    combined = f"{front}\n{raw.last_page_text}"
+    if _THESIS_MARKER_RE.search(front):
+        return True
+    if _ACADEMIC_STRONG_RE.search(front):
+        return True
+    if _BOOK_PUBLISHER_RE.search(front):
+        return True
+    has_abs = bool(_ACADEMIC_ABSTRACT_RE.search(front))
+    has_sec = bool(_ACADEMIC_SECTION_RE.search(combined))
+    et_al_count = len(re.findall(r"\bet\s+al\.", combined, re.I))
+    if has_abs and (has_sec or et_al_count >= 1):
+        return True
+    if has_sec and et_al_count >= 2:
+        return True
+    return False
+
+
+def _detect_non_academic_document_hint(raw: _PdfRawInfo) -> bool:
+    """Erkennt starke Hinweise auf Alltagsdokumente (Rechnungen, Steuer, Anleitungen, Verträge, Bescheide)."""
+    front = "\n".join(raw.page_texts[:3])
+    if not front.strip():
+        return False
+    if _NON_ACADEMIC_STRONG_RE.search(front):
+        return True
+    cues = {m.group(0).lower() for m in _NON_ACADEMIC_CUE_RE.finditer(front)}
+    return len(cues) >= 2
+
+
+def _clean_general_document_title(raw_title: str, *, date_prefix: str = "", max_length: int = 70) -> str:
+    """Bereinigt eine KI-Zusammenfassung für sonstige Dokumente (kompakt, ohne doppeltes Datum, ohne .pdf)."""
+    t = clean_raw_title(raw_title)
+    t = re.sub(r"\.pdf$", "", t, flags=re.I).strip(" -_.,;:")
+    if date_prefix:
+        t = re.sub(rf"^{re.escape(date_prefix)}[\s\-_]+", "", t, flags=re.I).strip(" -_.,;:")
+    # Mehrfache Trennzeichen glätten
+    t = re.sub(r"\s*-\s*", "-", t) if "-" in t and " " not in t.replace(" - ", "-") else re.sub(r"\s+", " ", t)
+    t = re.sub(r"-{2,}", "-", t).strip(" -_.,;:")
+    if len(t) > max_length:
+        cut = t[:max_length].rsplit("-", 1)[0] if "-" in t[:max_length] else t[:max_length].rsplit(" ", 1)[0]
+        t = (cut if len(cut) >= 12 else t[:max_length]).rstrip(" -_.,;:")
+    return t
+
+
 def _detect_is_book(
     raw: _PdfRawInfo,
     isbn: str,
     has_journal_citation: bool,
     crossref_data: dict[str, Any] | None,
+    *,
+    non_academic_hint: bool = False,
 ) -> bool:
     """Erkennt zuverlässig, ob eine PDF ein Buch/Lehrbuch/Monographie statt eines Journal-Papers ist."""
     if crossref_data and crossref_data.get("doc_type") == "book":
@@ -1644,9 +2019,12 @@ def _detect_is_book(
         return False
     if has_journal_citation:
         return False
-    if raw.page_count >= 50:
-        return True
     if isbn and raw.page_count >= 15:
+        return True
+    # Eine 60-seitige Bedienungsanleitung ohne ISBN/Verlag ist kein Fachbuch
+    if non_academic_hint:
+        return False
+    if raw.page_count >= 50:
         return True
     front_combined = "\n".join(raw.page_texts[:6])
     if raw.page_count >= 25 and _BOOK_PUBLISHER_RE.search(front_combined) and _extract_edition_from_texts(raw.page_texts[:6]):
@@ -2311,7 +2689,62 @@ def extract_fast_stage(
                 except Exception:
                     paired_main = None
 
-    is_book = False if is_supplemental else _detect_is_book(raw, local_data["isbn"], has_local_journal_cite, crossref_data)
+    has_academic_content = _has_academic_or_thesis_markers(raw)
+    has_hard_academic_anchor = bool(
+        doi
+        or local_data.get("arxiv_id")
+        or local_data["isbn"]
+        or has_local_journal_cite
+        or is_supplemental
+        or raw.is_cover_page
+        or crossref_data
+        or has_academic_content
+    )
+
+    # Spezial-Erkennung: Deutsche Bahn Online-Ticket & Sitzplatzreservierung (100% lokal, deterministisch, 0 ms)
+    if not has_hard_academic_anchor:
+        db_ticket = extract_db_ticket_metadata(raw, language=settings.language)
+        if db_ticket is not None:
+            db_source = (
+                "DB-Sitzplatzreservierung (Offline)"
+                if db_ticket["is_reservation_only"]
+                else "DB-Ticket (Offline)"
+            )
+            db_meta = PaperMetadata(
+                doc_type=DocumentType.DOCUMENT,
+                year="",
+                language="de",
+                page_count=raw.page_count,
+                title=db_ticket["title"],
+                full_title=db_ticket["title"],
+                source=db_source,
+            )
+            db_meta.rebuild_warnings(settings=settings)
+            return FastExtractionResult(
+                metadata=db_meta,
+                needs_ai_metadata=False,
+                needs_ai_title=False,
+                front_matter_text="",
+                has_local_journal_cite=False,
+                has_academic_markers=False,
+                non_academic_hint=True,
+                from_crossref=False,
+                from_verified_online=False,
+            )
+
+    non_academic_hint = (not has_hard_academic_anchor) and _detect_non_academic_document_hint(raw)
+
+    is_book = (
+        False
+        if is_supplemental
+        else _detect_is_book(
+            raw,
+            local_data["isbn"],
+            has_local_journal_cite,
+            crossref_data,
+            non_academic_hint=non_academic_hint,
+        )
+    )
 
     # Ungekoppelte SI-PDF ohne DOI: offensichtliche Word-Login-Namen (kleingeschriebenes Einzelwort wie "peng")
     # sowie Verlags-Header ("Electronic Supplementary Material (ESI) for ... © RSC") und S1.-Abschnitte filtern
@@ -2535,15 +2968,28 @@ def extract_fast_stage(
         and not first_author
         and not full_title
     )
+    has_academic_markers = bool(has_hard_academic_anchor or from_verified_online)
     needs_ai_extract = (
         ai_available
-        and settings.local_llm_extract_metadata
         and not no_text_layer
         and not unpaired_headless_si
         and (
-            (not year or not first_author or not full_title)
-            or (not is_book and (not journal or (not volume and not is_arxiv_paper) or not pages))
-            or (is_book and not from_verified_online)
+            (
+                settings.local_llm_extract_metadata
+                and (
+                    (not year or not first_author or not full_title)
+                    or (not is_book and (not journal or (not volume and not is_arxiv_paper) or not pages))
+                    or (is_book and not from_verified_online)
+                )
+            )
+            or (
+                settings.local_llm_general_documents
+                and not has_academic_markers
+                and (
+                    non_academic_hint
+                    or (not journal and not volume and not pages)
+                )
+            )
         )
     )
     needs_ai_title = ai_available and (
@@ -2558,6 +3004,8 @@ def extract_fast_stage(
         needs_ai_title=needs_ai_title,
         front_matter_text=front_text,
         has_local_journal_cite=has_local_journal_cite,
+        has_academic_markers=has_academic_markers,
+        non_academic_hint=non_academic_hint,
         from_crossref=bool(crossref_data),
         from_verified_online=from_verified_online,
     )
@@ -2589,14 +3037,63 @@ def enrich_with_ai_stage(
         )
     )
 
+    allow_general_doc = bool(
+        settings.local_llm_general_documents
+        and not fast_result.from_verified_online
+        and not fast_result.has_local_journal_cite
+        and not fast_result.has_academic_markers
+        and not meta.doi
+        and not meta.isbn
+        and not meta.is_supplemental
+    )
+
     if fast_result.needs_ai_metadata and fast_result.front_matter_text:
+        hint_type = (
+            "document"
+            if (allow_general_doc and fast_result.non_academic_hint)
+            else ("book" if is_book else "paper")
+        )
         ai_meta = LocalTitleLLM.extract_metadata_from_text(
             fast_result.front_matter_text,
             page_count=meta.page_count,
-            hint_doc_type="book" if is_book else "paper",
+            hint_doc_type=hint_type,
+            allow_general_document=allow_general_doc,
             custom_model_path=effective_model_path,
         )
         if ai_meta:
+            if ai_meta.get("doc_type") == "document" and allow_general_doc:
+                doc_date = normalize_document_date(ai_meta.get("date", ""))
+                raw_doc_title = ai_meta.get("title", "")
+                if not doc_date and ai_meta.get("year") and not _TIMELESS_DOC_TITLE_RE.search(raw_doc_title):
+                    doc_date = normalize_document_date(ai_meta["year"])
+                cand_doc_title = _clean_general_document_title(
+                    raw_doc_title,
+                    date_prefix=doc_date,
+                    max_length=settings.max_title_length,
+                )
+                if cand_doc_title:
+                    meta.doc_type = DocumentType.DOCUMENT
+                    meta.year = doc_date
+                    meta.first_author = ""
+                    meta.journal = ""
+                    meta.journal_full = ""
+                    meta.volume = ""
+                    meta.pages = ""
+                    meta.edition = ""
+                    meta.abstract = ""
+                    meta.keywords = []
+                    meta.full_title = cand_doc_title
+                    meta.title = cand_doc_title
+                    meta.language = detect_document_language(
+                        cand_doc_title,
+                        front_text=fast_result.front_matter_text,
+                    )
+                    meta.title_was_shortened = False
+                    meta.title_summarized_by = ""
+                    meta.source = f"{model_short} (Lokal)"
+                    meta.rebuild_warnings(settings=settings)
+                    return meta
+
             filled_by_ai = False
             if (
                 ai_meta.get("doc_type") == "book"

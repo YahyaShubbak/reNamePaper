@@ -790,6 +790,21 @@ class MainWindow(QMainWindow):
             elif item.status == RenameStatus.LOCKED_PENDING:
                 item.status_message = format_lock_message(item.blocking_processes, lang=lang)
             elif item.status != RenameStatus.ERROR:
+                # DB-Sitzplatzreservierungs-Suffix live zwischen _Sitzplatz (DE) und _Seat (EN) umschalten
+                if (
+                    item.metadata.doc_type == DocumentType.DOCUMENT
+                    and not item.metadata.custom_filename
+                    and "Sitzplatzreservierung" in item.metadata.source
+                ):
+                    old_sfx, new_sfx = ("_Sitzplatz", "_Seat") if lang == "en" else ("_Seat", "_Sitzplatz")
+                    if item.metadata.title.endswith(old_sfx):
+                        item.metadata.title = item.metadata.title[: -len(old_sfx)] + new_sfx
+                        if item.metadata.full_title.endswith(old_sfx):
+                            item.metadata.full_title = item.metadata.full_title[: -len(old_sfx)] + new_sfx
+                        item.target_filename = (
+                            build_filename(item.metadata, self.settings, parent_dir=item.current_path.parent)
+                            or item.current_path.name
+                        )
                 self._recompute_item_status(item)
             self._populate_row(row, item)
 
@@ -1111,6 +1126,8 @@ class MainWindow(QMainWindow):
                     warn_parts.append(self._t("si_unpaired_warn"))
             elif item.metadata.doc_type == DocumentType.BOOK:
                 warn_parts.append(self._t("book_badge"))
+            elif item.metadata.doc_type == DocumentType.DOCUMENT:
+                warn_parts.append(self._t("doc_badge"))
             if item.metadata.no_text_layer:
                 warn_parts.append(self._t("no_text_layer_warn"))
             warn_txt = format_missing_warning(self.lang, item.metadata.missing_fields, item.metadata.doc_type)
@@ -1124,6 +1141,8 @@ class MainWindow(QMainWindow):
                 parts.append(self._t("si_badge"))
             elif item.metadata.doc_type == DocumentType.BOOK:
                 parts.append(self._t("book_badge"))
+            elif item.metadata.doc_type == DocumentType.DOCUMENT:
+                parts.append(self._t("doc_badge"))
             if item.metadata.source:
                 parts.append(localize_source(self.lang, item.metadata.source))
             if item.metadata.title_summarized_by.endswith("(Abstract)"):
@@ -1327,6 +1346,12 @@ class MainWindow(QMainWindow):
                         lambda _c=False, rs=list(editable_rows): self._set_doc_type_rows(rs, DocumentType.BOOK)
                     )
                     menu.addAction(as_book)
+                if any(self.items[r].metadata.doc_type != DocumentType.DOCUMENT for r in editable_rows):
+                    as_doc = QAction(self._t("ctx_as_document_n", n=len(editable_rows)), self)
+                    as_doc.triggered.connect(
+                        lambda _c=False, rs=list(editable_rows): self._set_doc_type_rows(rs, DocumentType.DOCUMENT)
+                    )
+                    menu.addAction(as_doc)
 
                 reanalyze_n = QAction(self._t("ctx_reanalyze_n", n=len(editable_rows)), self)
                 reanalyze_n.triggered.connect(
@@ -1377,14 +1402,18 @@ class MainWindow(QMainWindow):
             menu.addAction(cancel_wait)
 
         if item.status != RenameStatus.RENAMED:
-            switch_lbl = (
-                self._t("ctx_as_paper")
-                if item.metadata.doc_type == DocumentType.BOOK
-                else self._t("ctx_as_book")
-            )
-            switch_type_action = QAction(switch_lbl, self)
-            switch_type_action.triggered.connect(lambda: self._toggle_doc_type(row))
-            menu.addAction(switch_type_action)
+            if item.metadata.doc_type != DocumentType.PAPER:
+                as_paper_one = QAction(self._t("ctx_as_paper"), self)
+                as_paper_one.triggered.connect(lambda: self._set_doc_type_rows([row], DocumentType.PAPER))
+                menu.addAction(as_paper_one)
+            if item.metadata.doc_type != DocumentType.BOOK:
+                as_book_one = QAction(self._t("ctx_as_book"), self)
+                as_book_one.triggered.connect(lambda: self._set_doc_type_rows([row], DocumentType.BOOK))
+                menu.addAction(as_book_one)
+            if item.metadata.doc_type != DocumentType.DOCUMENT:
+                as_doc_one = QAction(self._t("ctx_as_document"), self)
+                as_doc_one.triggered.connect(lambda: self._set_doc_type_rows([row], DocumentType.DOCUMENT))
+                menu.addAction(as_doc_one)
 
             si_lbl = self._t("ctx_unmark_si") if item.metadata.is_supplemental else self._t("ctx_mark_si")
             si_toggle_action = QAction(si_lbl, self)
@@ -1470,6 +1499,9 @@ class MainWindow(QMainWindow):
                 if item.status == RenameStatus.RENAMED:
                     continue
                 item.metadata.doc_type = doc_type
+                if doc_type == DocumentType.DOCUMENT:
+                    item.metadata.is_supplemental = False
+                    item.metadata.paired_main_path = ""
                 item.metadata.warnings_ignored = False
                 item.target_filename = (
                     build_filename(item.metadata, self.settings, parent_dir=item.current_path.parent)

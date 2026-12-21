@@ -13,6 +13,7 @@ import uuid
 class DocumentType(str, Enum):
     PAPER = "paper"
     BOOK = "book"
+    DOCUMENT = "document"
 
 
 FIELD_LABELS: dict[str, str] = {
@@ -37,6 +38,10 @@ PAPER_CORE_FIELDS: tuple[str, ...] = (
 BOOK_CORE_FIELDS: tuple[str, ...] = (
     "year",
     "first_author",
+    "title",
+)
+
+DOCUMENT_CORE_FIELDS: tuple[str, ...] = (
     "title",
 )
 
@@ -140,6 +145,30 @@ def normalize_edition(raw: str, *, include_first: bool = False) -> str:
     return ""
 
 
+def normalize_document_date(raw: str | None) -> str:
+    """Normalisiert optionale Datumsangaben für sonstige Dokumente auf 'YYYY_MM' oder 'YYYY'."""
+    if not raw or not str(raw).strip():
+        return ""
+    s = str(raw).strip()
+    # YYYY_MM, YYYY-MM, YYYY/MM, YYYY.MM (optional mit Tag YYYY-MM-DD -> YYYY_MM)
+    m_ym = re.search(r"\b((?:18|19|20)\d{2})[-_/.\s](0?[1-9]|1[0-2])(?:[-_/.\s](?:0?[1-9]|[12]\d|3[01]))?\b", s)
+    if m_ym:
+        return f"{m_ym.group(1)}_{int(m_ym.group(2)):02d}"
+    # DD.MM.YYYY oder DD/MM/YYYY
+    m_dmy = re.search(r"\b(?:0?[1-9]|[12]\d|3[01])[./-](0?[1-9]|1[0-2])[./-]((?:18|19|20)\d{2})\b", s)
+    if m_dmy:
+        return f"{m_dmy.group(2)}_{int(m_dmy.group(1)):02d}"
+    # MM.YYYY oder MM/YYYY
+    m_my = re.search(r"\b(0?[1-9]|1[0-2])[./-]((?:18|19|20)\d{2})\b", s)
+    if m_my:
+        return f"{m_my.group(2)}_{int(m_my.group(1)):02d}"
+    # Reines 4-stelliges Jahr
+    m_y = re.search(r"\b((?:18|19|20)\d{2})\b", s)
+    if m_y:
+        return m_y.group(1)
+    return ""
+
+
 class RenameStatus(str, Enum):
     ANALYZING = "analyzing"
     READY = "ready"
@@ -180,7 +209,12 @@ class PaperMetadata:
     custom_filename: str = ""
 
     def compute_missing_fields(self, settings: AppSettings | None = None) -> list[str]:
-        fields = BOOK_CORE_FIELDS if self.doc_type == DocumentType.BOOK else PAPER_CORE_FIELDS
+        if self.doc_type == DocumentType.DOCUMENT:
+            fields = DOCUMENT_CORE_FIELDS
+        elif self.doc_type == DocumentType.BOOK:
+            fields = BOOK_CORE_FIELDS
+        else:
+            fields = PAPER_CORE_FIELDS
         is_arxiv = (
             self.doc_type == DocumentType.PAPER
             and (
@@ -267,6 +301,7 @@ class AppSettings:
     local_llm_enabled: bool = True
     local_llm_use_abstract: bool = True
     local_llm_extract_metadata: bool = True
+    local_llm_general_documents: bool = True
     local_llm_model: str = "qwen3.5-2b"  # "qwen3.5-2b" (Standard) | "qwen3.5-4b" (Optional, mehr RAM)
     local_llm_model_path: str = ""
     crossref_timeout: float = 8.0
@@ -274,6 +309,8 @@ class AppSettings:
     confirm_on_warnings: bool = True
 
     def is_field_enabled(self, field_key: str, doc_type: DocumentType = DocumentType.PAPER) -> bool:
+        if doc_type == DocumentType.DOCUMENT:
+            return field_key in ("year", "title")
         if field_key == "year":
             return self.include_year
         if field_key == "first_author":

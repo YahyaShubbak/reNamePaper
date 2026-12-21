@@ -151,15 +151,17 @@ class EditPaperDialog(QDialog):
         self.doc_type_combo = QComboBox()
         self.doc_type_combo.addItem(self._t("edit_type_paper"), DocumentType.PAPER)
         self.doc_type_combo.addItem(self._t("edit_type_book"), DocumentType.BOOK)
+        self.doc_type_combo.addItem(self._t("edit_type_document"), DocumentType.DOCUMENT)
         self.is_si_cb = QCheckBox(self._t("edit_is_si"))
         doc_type_row.addWidget(self.doc_type_combo, 1)
         doc_type_row.addWidget(self.is_si_cb)
         form.addRow(self._t("edit_doc_type"), doc_type_row_w)
 
+        self.year_lbl = QLabel(self._t("edit_year"))
         self.year_edit = QLineEdit()
         self.year_edit.setPlaceholderText(self._t("edit_year_ph"))
         self.year_edit.setMaximumWidth(140)
-        form.addRow(self._t("edit_year"), self.year_edit)
+        form.addRow(self.year_lbl, self.year_edit)
 
         self.author_lbl = QLabel(self._t("edit_author_paper"))
         self.author_edit = QLineEdit()
@@ -239,7 +241,8 @@ class EditPaperDialog(QDialog):
         self.full_title_lbl.setObjectName("fullTitleBox")
         self.full_title_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         title_box.addWidget(self.full_title_lbl)
-        form.addRow(self._t("edit_title_lbl"), title_box)
+        self.title_lbl = QLabel(self._t("edit_title_lbl"))
+        form.addRow(self.title_lbl, title_box)
 
         root.addLayout(form)
 
@@ -336,14 +339,28 @@ class EditPaperDialog(QDialog):
             self.preview_edit.setText(m.custom_filename)
 
     def _apply_doc_type_visibility(self) -> None:
-        is_book = self.doc_type_combo.currentData() == DocumentType.BOOK
+        doc_type = self.doc_type_combo.currentData() or DocumentType.PAPER
+        is_book = doc_type == DocumentType.BOOK
+        is_doc = doc_type == DocumentType.DOCUMENT
+
+        self.is_si_cb.setVisible(not is_doc)
+        self.year_lbl.setText(self._t("edit_date_opt") if is_doc else self._t("edit_year"))
+        self.year_edit.setPlaceholderText(self._t("edit_date_ph") if is_doc else self._t("edit_year_ph"))
+        self.year_edit.setMaximumWidth(280 if is_doc else 140)
+
         self.author_lbl.setText(self._t("edit_author_book") if is_book else self._t("edit_author_paper"))
-        self.journal_lbl.setVisible(not is_book)
-        self.journal_container.setVisible(not is_book)
-        self.volume_lbl.setVisible(not is_book)
-        self.vol_pages_container.setVisible(not is_book)
+        self.author_lbl.setVisible(not is_doc)
+        self.author_edit.setVisible(not is_doc)
+
+        self.journal_lbl.setVisible(not is_book and not is_doc)
+        self.journal_container.setVisible(not is_book and not is_doc)
+        self.volume_lbl.setVisible(not is_book and not is_doc)
+        self.vol_pages_container.setVisible(not is_book and not is_doc)
         self.edition_lbl.setVisible(is_book)
         self.edition_edit.setVisible(is_book)
+
+        self.title_lbl.setText(self._t("edit_title_doc_lbl") if is_doc else self._t("edit_title_lbl"))
+        self.title_edit.setPlaceholderText(self._t("edit_title_doc_ph") if is_doc else self._t("edit_title_ph"))
 
     def _on_doc_type_changed(self) -> None:
         self._apply_doc_type_visibility()
@@ -352,7 +369,7 @@ class EditPaperDialog(QDialog):
     def _sync_fields_to_metadata(self) -> None:
         m = self.edited_metadata
         m.doc_type = self.doc_type_combo.currentData() or DocumentType.PAPER
-        m.is_supplemental = self.is_si_cb.isChecked()
+        m.is_supplemental = False if m.doc_type == DocumentType.DOCUMENT else self.is_si_cb.isChecked()
         m.year = self.year_edit.text().strip()
         m.first_author = self.author_edit.text().strip()
         m.journal = self.journal_edit.text().strip()

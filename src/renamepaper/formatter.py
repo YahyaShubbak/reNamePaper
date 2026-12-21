@@ -274,7 +274,21 @@ def build_filename(
     author = sanitize_segment(metadata.first_author, use_underscores=use_us) if settings.include_author else ""
     title = sanitize_segment(metadata.title, use_underscores=use_us) if settings.include_title else ""
 
-    if metadata.doc_type == DocumentType.BOOK:
+    if metadata.doc_type == DocumentType.DOCUMENT:
+        doc_date = sanitize_segment(metadata.year, use_underscores=False)
+        doc_title = sanitize_segment(metadata.title, use_underscores=use_us)
+        if doc_date and doc_title:
+            # Doppeltes Datums-Präfix vermeiden (z. B. date="2026_12" & title="2026_12-Rechnung")
+            dup_re = re.compile(rf"^{re.escape(doc_date)}[\s\-_]+", re.I)
+            stripped = dup_re.sub("", doc_title).strip(" -_")
+            if stripped:
+                doc_title = stripped
+        field_values = {
+            "year": doc_date,
+            "title": doc_title,
+        }
+        order = ("year", "title")
+    elif metadata.doc_type == DocumentType.BOOK:
         book_lang = (
             metadata.language
             if metadata.language in ("de", "en")

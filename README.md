@@ -3,9 +3,10 @@
 A lightweight, local desktop tool (**Windows & Linux**) for automatically renaming scientific PDF papers, preprints, supplemental information files, and books into a clean, customizable filename format:
 
 ```text
-Paper: Year-FirstAuthor-Journal (ISO-4)-Volume-Pages-Title.pdf
-SI:    Year-FirstAuthor-Journal (ISO-4)-Volume-Pages-Title_SI.pdf
-Book:  Year-Author-Title-Edition.pdf
+Paper:    Year-FirstAuthor-Journal (ISO-4)-Volume-Pages-Title.pdf
+SI:       Year-FirstAuthor-Journal (ISO-4)-Volume-Pages-Title_SI.pdf
+Book:     Year-Author-Title-Edition.pdf
+Document: [YYYY_MM|YYYY-]AI-Summary.pdf
 ```
 
 **Examples:**
@@ -14,6 +15,8 @@ Book:  Year-Author-Title-Edition.pdf
 - `2013-Li-Lab Chip-13-4400-Flow enhanced nonlinear magnetophoretic separation of beads_SI.pdf`
 - `2003-Bergmann-Schaefer-Lehrbuch der Experimentalphysik 4-Auf.2.pdf`
 - `1983-Happel-Brenner-Low Reynolds number hydrodynamics-Ed.2.pdf`
+- `2026_12-Rechnung-Röstmarket.pdf` / `2024-Steuererklärung.pdf` / `Anleitung-Kaffeemaschine.pdf` *(non-academic bonus mode)*
+- `DB_2026-01-24_Kassel-Wilhelmshöhe_Dortmund Hbf.pdf` *(Deutsche Bahn Online-Ticket & seat reservation instant detection)*
 
 ---
 ## Demo
@@ -28,6 +31,8 @@ https://github.com/user-attachments/assets/67492f42-bf24-42e0-b4a3-f3491e86d21d
   - Reads PDFs locally with `PyMuPDF` (including abstracts, keywords, book imprints, arXiv IDs, and automatic conversion of legacy Elsevier PIIs such as `PII: 0021-9797(81)90018-7` → DOI `10.1016/...`).
   - When Online Lookup is enabled, queries detected identifiers via **Crossref (DOI)**, **arXiv API**, and **DNB / Open Library (ISBN)** with local caching.
   - Three-tier book recognition (imprint/ISBN lookup → offline heuristics → optional local AI fallback) plus clean detection of scanned PDFs without a text layer.
+- **Bonus — Non-Academic Document AI Naming:**
+  - When a dropped PDF is clearly neither a paper, thesis, nor book (e.g., invoices, tax returns, user manuals, contracts, tickets, or official letters), the local AI automatically generates a concise summary filename — prepending a date (`YYYY_MM` or `YYYY`) only when helpful (`2026_12-Rechnung-Röstmarket.pdf`, `2024-Steuererklärung.pdf`, `Anleitung-Kaffeemaschine.pdf`). **Deutsche Bahn (DB) Online-Tickets & seat reservations** are recognized instantly offline as `DB_YYYY-MM-DD_Departure_Arrival.pdf` (plus `_Sitzplatz` in German / `_Seat` in English for standalone seat reservations). Can be toggled in Settings and switched manually per file.
 - **Supplemental Information (`_SI`) Pairing:**
   - Automatically detects *Supporting / Supplemental Information* (ESI) PDFs, pairs them with the matching main paper in the same folder (or lets you link manually via right-click), keeps titles synchronized, and appends a customizable suffix (default: `_SI`).
 - **Integrated Local AI Title & Abstract Summarization (No Ollama Required):**
