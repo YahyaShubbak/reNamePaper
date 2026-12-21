@@ -66,7 +66,8 @@ def test_macos_try_rename_pdf_waits_while_open_and_supports_case_only_rename(tmp
     assert res_ok.outcome == "renamed"
     assert dst.exists() and not src.exists()
 
-    # Case-only-Umbenennung (macOS APFS ist standardmäßig case-insensitive)
+    # Case-only-Umbenennung (macOS APFS ist standardmäßig case-insensitive; os.path.normcase ist dort eine No-Op!)
+    monkeypatch.setattr(file_lock.os.path, "normcase", lambda p: p)
     case_dst = tmp_path / "2026-herbig-test.pdf"
     res_case = file_lock.try_rename_pdf(dst, case_dst, lang="en")
     assert res_case.outcome == "renamed"

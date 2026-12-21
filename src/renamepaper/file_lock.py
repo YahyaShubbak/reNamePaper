@@ -314,7 +314,8 @@ class RenameResult:
 
 def _is_same_path_case_insensitive(a: Path, b: Path) -> bool:
     try:
-        return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+        # Hinweis: os.path.normcase() ist auf macOS/POSIX eine No-Op -> .casefold() nutzen!
+        return os.path.abspath(str(a)).casefold() == os.path.abspath(str(b)).casefold()
     except OSError:
         return False
 
@@ -463,14 +464,18 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
             ),
         )
 
-    # Case-only Umbenennung nur auf case-insensitiven Dateisystemen (Windows / macOS)
+    # Case-only-Umbenennung (z. B. paper.pdf -> Paper.pdf auf case-insensitivem NTFS/APFS).
+    # os.path.samefile() schützt zusätzlich case-sensitive APFS-Volumes vor Überschreiben einer Zweitdatei.
     is_case_insensitive_os = sys.platform in ("win32", "darwin")
-    case_only = (
-        is_case_insensitive_os
-        and _is_same_path_case_insensitive(source, target)
-        and source.name != target.name
-    )
-    if not case_only and os.path.lexists(tgt_io):
+    target_exists = os.path.lexists(tgt_io)
+    case_only = False
+    if is_case_insensitive_os and source.name != target.name and _is_same_path_case_insensitive(source, target):
+        if target_exists:
+            try:
+                case_only = os.path.samefile(src_io, tgt_io)
+            except OSError:
+                case_only = False
+    if not case_only and target_exists:
         return RenameResult(
             outcome="collision",
             source=source,
