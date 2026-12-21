@@ -16,6 +16,11 @@ Book:  Year-Author-Title-Edition.pdf
 - `1983-Happel-Brenner-Low Reynolds number hydrodynamics-Ed.2.pdf`
 
 ---
+## Demo
+
+https://github.com/user-attachments/assets/fb4547d1-a391-4321-8f25-cb9a2f931ac9
+
+https://github.com/user-attachments/assets/67492f42-bf24-42e0-b4a3-f3491e86d21d
 
 ## Features
 
