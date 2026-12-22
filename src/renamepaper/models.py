@@ -302,7 +302,7 @@ class AppSettings:
     local_llm_use_abstract: bool = True
     local_llm_extract_metadata: bool = True
     local_llm_general_documents: bool = True
-    local_llm_model: str = "qwen3.5-2b"  # "qwen3.5-2b" (Standard) | "qwen3.5-4b" (Optional, mehr RAM)
+    local_llm_model: str = "gemma-4-e2b"  # Schlüssel aus local_llm.MODEL_CATALOG
     local_llm_model_path: str = ""
     crossref_timeout: float = 8.0
     retry_interval_ms: int = 1500

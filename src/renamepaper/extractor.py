@@ -1,5 +1,5 @@
 """Hybrid-Metadatenextraktor für Paper & Bücher:
-Lokale PDF-Analyse (PyMuPDF) + DOI/PII (Crossref) + arXiv-API + ISBN (DNB / Open Library) + Qwen3.5-2B KI-Fallback.
+Lokale PDF-Analyse (PyMuPDF) + DOI/PII (Crossref) + arXiv-API + ISBN (DNB / Open Library) + lokaler KI-Fallback.
 """
 
 from __future__ import annotations
@@ -3018,7 +3018,7 @@ def enrich_with_ai_stage(
     *,
     allow_ai: bool = True,
 ) -> PaperMetadata:
-    """Stufe 2 (AI Lane): Ergänzt fehlende Metadaten (und korrigiert unsichere Buch-Heuristiken) via Qwen3.5-2B."""
+    """Stufe 2 (AI Lane): Ergänzt fehlende Metadaten (und korrigiert unsichere Buch-Heuristiken) per lokaler KI."""
     meta = deepcopy(fast_result.metadata)
     if not allow_ai or not settings.local_llm_enabled:
         meta.rebuild_warnings(settings=settings)

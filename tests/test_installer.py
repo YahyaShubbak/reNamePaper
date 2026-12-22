@@ -59,12 +59,27 @@ def test_plan_safe_updates_identifies_safe_and_held_back(monkeypatch):
     assert held_back == [("numpy", "2.5.0", "3.0.0")]
 
 
-def test_installer_helper_resolves_2b_and_4b_cli_model_keys():
+def test_installer_helper_resolves_cli_model_keys():
     helper = _load_helper()
-    assert helper._resolve_cli_model_key(None) == "qwen3.5-2b"
-    assert helper._resolve_cli_model_key("1") == "qwen3.5-2b"
-    assert helper._resolve_cli_model_key("2b") == "qwen3.5-2b"
-    assert helper._resolve_cli_model_key("qwen3.5-2b") == "qwen3.5-2b"
+    assert helper._resolve_cli_model_key(None) == "gemma-4-e2b"
+    assert helper._resolve_cli_model_key("1") == "gemma-4-e2b"
+    assert helper._resolve_cli_model_key("gemma-4-e2b") == "gemma-4-e2b"
     assert helper._resolve_cli_model_key("2") == "qwen3.5-4b"
     assert helper._resolve_cli_model_key("4b") == "qwen3.5-4b"
     assert helper._resolve_cli_model_key("qwen3.5-4b") == "qwen3.5-4b"
+
+
+def test_both_installers_offer_exactly_the_catalog_models():
+    import re
+
+    from renamepaper.local_llm import MODEL_CATALOG
+
+    root = Path(__file__).resolve().parents[1]
+    bat = (root / "install.bat").read_text(encoding="utf-8")
+    sh = (root / "install.sh").read_text(encoding="utf-8")
+    assert set(re.findall(r'MODEL_CHOICE=([^"]+)"', bat)) - {"none"} == set(MODEL_CATALOG)
+    assert set(re.findall(r'download-model ([^ "]+)', sh)) == set(MODEL_CATALOG)
+    for text in (bat, sh):
+        assert "Qwen3.5-2B" not in text
+        for spec in MODEL_CATALOG.values():
+            assert spec.repo_url in text

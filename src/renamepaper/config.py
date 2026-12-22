@@ -14,6 +14,12 @@ import uuid
 
 from .models import AppSettings
 
+# Früheres Standardmodell (bis v0.11.1) und sein Nachfolger
+_LEGACY_MODEL_KEY = "qwen3.5-2b"
+_LEGACY_MODEL_FILENAME = "Qwen3.5-2B-Q4_K_M.gguf"
+_SUCCESSOR_MODEL_KEY = "gemma-4-e2b"
+_SUCCESSOR_MODEL_FILENAME = "gemma-4-E2B-it-Q4_K_M.gguf"
+
 
 def get_config_dir() -> Path:
     """Gibt das plattformspezifische Konfigurations-/Datenverzeichnis für RenamePaper zurück."""
@@ -74,9 +80,23 @@ class ConfigStore:
         defaults = asdict(AppSettings())
         filtered = {k: raw[k] for k in defaults if k in raw}
         try:
-            return AppSettings(**filtered)
+            return self._migrate_legacy_model(AppSettings(**filtered))
         except TypeError:
             return AppSettings()
+
+    def _migrate_legacy_model(self, settings: AppSettings) -> AppSettings:
+        """Stellt Qwen3.5-2B auf Gemma 4 E2B um, ohne die KI bis zum neuen Download abzuschalten."""
+        if settings.local_llm_model != _LEGACY_MODEL_KEY:
+            return settings
+        settings.local_llm_model = _SUCCESSOR_MODEL_KEY
+        models_dir = self.config_dir / "models"
+        legacy_file = models_dir / _LEGACY_MODEL_FILENAME
+        custom = settings.local_llm_model_path.strip()
+        if custom and Path(custom) != legacy_file:
+            return settings
+        keep_legacy = legacy_file.is_file() and not (models_dir / _SUCCESSOR_MODEL_FILENAME).is_file()
+        settings.local_llm_model_path = str(legacy_file) if keep_legacy else ""
+        return settings
 
     def save_settings(self, settings: AppSettings) -> None:
         with self._io_lock:

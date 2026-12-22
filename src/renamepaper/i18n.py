@@ -313,11 +313,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_confirm_warn": "Vor Umbenennen nachfragen, falls Angaben fehlen",
         "grp_llm": "Lokales KI-Modell ({model})",
         "set_llm_model": "Modell:",
-        "llm_model_2b": "Qwen3.5-2B (Standard · ~1,3 GB · schnell, ~2 GB RAM)",
-        "llm_model_4b": "Qwen3.5-4B (Optional · ~2,6 GB · präziser, ~4–5 GB RAM)",
+        "llm_model_gemma": "Gemma 4 E2B (Standard · ~3,1 GB · schnell, ~3 GB RAM)",
+        "llm_model_4b": "Qwen3.5-4B (Optional · ~2,7 GB · präziser, bis ~7 GB RAM)",
         "set_llm_4b_ram_notice": (
-            "Hinweis: Qwen3.5-4B benötigt ca. 4–5 GB freien RAM (statt ~2 GB bei 2B) und arbeitet "
-            "auf CPU etwa doppelt so langsam — liefert dafür präzisere Titel- und Abstract-Zusammenfassungen. "
+            "Hinweis: Qwen3.5-4B belegt bis zu ~7 GB RAM (statt ~3 GB bei Gemma 4 E2B) und arbeitet "
+            "auf CPU deutlich langsamer — liefert dafür präzisere Titel- und Abstract-Zusammenfassungen. "
             "Nach 60 s Leerlauf wird das Modell automatisch aus dem RAM entladen."
         ),
         "set_llm_enable": "Lange Titel lokal mit {model} zusammenfassen (ohne Ollama)",
@@ -325,8 +325,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_llm_extract": "Fehlende Metadaten per KI auslesen (falls keine DOI gefunden oder bei Büchern)",
         "set_llm_general_docs": "Sonstige PDFs (Rechnungen, Steuer, Anleitungen …) per KI grob benennen",
         "set_llm_sources": (
-            'Quellen: <a style="color:{link_color};" href="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF">'
-            "Qwen3.5-2B</a> · "
+            'Quellen: <a style="color:{link_color};" href="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF">'
+            "Gemma 4 E2B</a> · "
             '<a style="color:{link_color};" href="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF">'
             "Qwen3.5-4B</a> (Hugging Face, Apache-2.0) · "
             '<a style="color:{link_color};" href="https://github.com/ggml-org/llama.cpp/releases">'
@@ -671,11 +671,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_confirm_warn": "Ask before renaming when metadata fields are missing",
         "grp_llm": "Local AI Model ({model})",
         "set_llm_model": "Model:",
-        "llm_model_2b": "Qwen3.5-2B (Default · ~1.3 GB · fast, ~2 GB RAM)",
-        "llm_model_4b": "Qwen3.5-4B (Optional · ~2.6 GB · more accurate, ~4–5 GB RAM)",
+        "llm_model_gemma": "Gemma 4 E2B (Default · ~3.1 GB · fast, ~3 GB RAM)",
+        "llm_model_4b": "Qwen3.5-4B (Optional · ~2.7 GB · more accurate, up to ~7 GB RAM)",
         "set_llm_4b_ram_notice": (
-            "Note: Qwen3.5-4B requires approx. 4–5 GB of free RAM (vs. ~2 GB for 2B) and runs "
-            "roughly 2× slower on CPU, in exchange for noticeably better title and abstract summaries. "
+            "Note: Qwen3.5-4B uses up to ~7 GB of RAM (vs. ~3 GB for Gemma 4 E2B) and runs "
+            "considerably slower on CPU, in exchange for somewhat better title and abstract summaries. "
             "The model is automatically unloaded from RAM after 60 s of inactivity."
         ),
         "set_llm_enable": "Summarize long titles locally with {model} (no Ollama needed)",
@@ -683,8 +683,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_llm_extract": "Use AI to extract missing metadata (when no DOI is found or for books)",
         "set_llm_general_docs": "Summarize non-academic PDFs (invoices, tax forms, manuals …) with AI",
         "set_llm_sources": (
-            'Sources: <a style="color:{link_color};" href="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF">'
-            "Qwen3.5-2B</a> · "
+            'Sources: <a style="color:{link_color};" href="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF">'
+            "Gemma 4 E2B</a> · "
             '<a style="color:{link_color};" href="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF">'
             "Qwen3.5-4B</a> (Hugging Face, Apache-2.0) · "
             '<a style="color:{link_color};" href="https://github.com/ggml-org/llama.cpp/releases">'

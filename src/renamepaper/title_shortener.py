@@ -380,7 +380,7 @@ def summarize_title_detailed(
     if len(clean) <= max_len:
         return clean, False, ""
 
-    # 1. Integriertes lokales Sprachmodell (Qwen3.5-2B / 4B GGUF) mit weichem Limit
+    # 1. Integriertes lokales Sprachmodell (GGUF) mit weichem Limit
     if local_llm_enabled:
         llm_summary = LocalTitleLLM.summarize_title(
             clean,

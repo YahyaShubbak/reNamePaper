@@ -50,7 +50,7 @@ def test_local_llm_used_with_abstract_and_keywords(monkeypatch):
         local_llm_use_abstract=True,
     )
     assert was_short is True
-    assert method == "Qwen3.5-2B (Lokal)"
+    assert method == "Gemma 4 E2B (Lokal)"
     assert short == "CO2, VOCs and pressure effects on cognitive performance in flights"
     assert len(short) <= 70
     assert "398 healthy adults" in captured["abstract"]
@@ -260,14 +260,13 @@ def test_soft_limit_preserves_final_noun_and_detects_incomplete_endings(monkeypa
 def test_model_catalog_and_4b_title_shortener_routing(monkeypatch):
     from renamepaper.local_llm import MODEL_CATALOG, get_model_spec, infer_model_short_name, resolve_model_path
 
-    assert "qwen3.5-2b" in MODEL_CATALOG
-    assert "qwen3.5-4b" in MODEL_CATALOG
+    assert list(MODEL_CATALOG) == ["gemma-4-e2b", "qwen3.5-4b"]
     spec_4b = get_model_spec("qwen3.5-4b")
     assert spec_4b.short_name == "Qwen3.5-4B"
     assert spec_4b.max_parallel_slots == 1
     assert spec_4b.min_free_ram_mb >= 3500.0
     assert infer_model_short_name("", "qwen3.5-4b") == "Qwen3.5-4B"
-    assert infer_model_short_name("C:/models/Qwen3.5-4B-Q4_K_M.gguf", "qwen3.5-2b") == "Qwen3.5-4B"
+    assert infer_model_short_name("C:/models/Qwen3.5-4B-Q4_K_M.gguf", "gemma-4-e2b") == "Qwen3.5-4B"
     assert resolve_model_path("", "qwen3.5-4b").name == "Qwen3.5-4B-Q4_K_M.gguf"
 
     captured = {}
@@ -289,3 +288,21 @@ def test_model_catalog_and_4b_title_shortener_routing(monkeypatch):
     assert short == "Magnetophoretic mobility and SQUID relaxometry"
     assert method == "Qwen3.5-4B (Abstract)"
     assert captured["custom_model_path"].endswith("Qwen3.5-4B-Q4_K_M.gguf")
+
+
+def test_default_model_is_gemma_and_custom_gguf_is_supported(tmp_path):
+    from renamepaper.local_llm import DEFAULT_MODEL_KEY, infer_model_short_name, is_model_ready, resolve_model_path
+    from renamepaper.models import AppSettings
+
+    assert DEFAULT_MODEL_KEY == AppSettings().local_llm_model == "gemma-4-e2b"
+    assert resolve_model_path("").name == "gemma-4-E2B-it-Q4_K_M.gguf"
+    assert infer_model_short_name("C:/models/gemma-4-E2B-it-Q5_K_M.gguf", "qwen3.5-4b") == "Gemma 4 E2B"
+    # Frühere / eigene Modelle bleiben als frei gewählte GGUF-Datei nutzbar und werden sinnvoll benannt
+    assert infer_model_short_name("C:/models/Qwen3.5-2B-Q4_K_M.gguf") == "Qwen3.5-2B"
+
+    # Die Mindestgröße eigener GGUFs darf nicht vom (großen) Standardmodell abhängen
+    custom = tmp_path / "small-model-Q4_K_M.gguf"
+    with open(custom, "wb") as fh:
+        fh.write(b"GGUF")
+        fh.truncate(400_000_000)
+    assert is_model_ready(str(custom)) is True

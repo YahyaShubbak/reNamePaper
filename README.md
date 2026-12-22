@@ -44,13 +44,10 @@ https://github.com/user-attachments/assets/67492f42-bf24-42e0-b4a3-f3491e86d21d
 - **Integrated Local AI Title & Abstract Summarization (No Ollama Required):**
   - Powered by the official `llama.cpp` runtime (automatic hardware detection for SSE4.2 / AVX2 / AVX-512 / ARM64 and **Apple Silicon Metal GPU acceleration**) running **100% locally** on `127.0.0.1` in non-thinking mode, including **PDF abstract & keywords** while preserving the original language (EN / DE).
   - **Soft title length limit:** Short titles stay untouched; long titles are condensed semantically with enough breathing room so the final noun is never cut off mid-phrase. Optional *"Always use summary of abstract as title"* mode.
-  - **Two selectable local models** (switchable in Settings and during installation):
-
-    | Model | Download | Measured RAM | Speed (CPU) | Best for |
-    | --- | --- | --- | --- | --- |
-    | **`Qwen3.5-2B (Q4_K_M)`** *(Default)* | ~1.3 GB | ~2.0 GB | Fast | Everyday use & large batches |
-    | **`Qwen3.5-4B (Q4_K_M)`** *(Optional)* | ~2.6 GB | ~4.4 GB | ~2× slower | Complex titles & abstract summaries |
-
+  - **Two built-in local models** (switchable in Settings and during installation) — or **bring your own GGUF**:
+    - **`Gemma 4 E2B`** *(Default)* — much faster and far less RAM; best for everyday use & large batches.
+    - **`Qwen3.5-4B`** *(Optional)* — slightly better titles (most noticeable for German ones), but slower and needs much more RAM.
+    - See [Local AI Model Comparison](#local-ai-model-comparison) for measurements.
   - Automatically unloads the model from RAM after 60 s of inactivity and falls back gracefully to a fast 0 MB offline rule-based shortener when no model is installed or free RAM is low.
 - **Customizable Formatting (Live Preview) & Dark Theme:**
   - **Drag-and-drop field order tiles:** Drag a tile onto another tile to **swap** positions, or between tiles to **insert** and shift.
@@ -68,11 +65,31 @@ https://github.com/user-attachments/assets/67492f42-bf24-42e0-b4a3-f3491e86d21d
 
 ---
 
+## Local AI Model Comparison
+
+All models were run through ReNamePaper's own prompts on a desktop CPU **without a dedicated GPU** (Intel Core i5-12400, 32 GB RAM, `llama.cpp` b13099, Q4_K_M quantization):
+
+| Model | Download | Peak RAM | Time per title (median) | Title quality | Metadata fields correct | License |
+| --- | --- | --- | --- | --- | --- | --- |
+| **[Gemma 4 E2B](https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF)** *(built-in, default)* | 3.1 GB | 2.9 GB | **1.3 s** | 57 / 76 | 84 / 88 | Apache-2.0 |
+| **[Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)** *(built-in, optional)* | 2.7 GB | 6.8 GB | 9.7 s | **63 / 76** | **85 / 88** | Apache-2.0 |
+| [Qwen3.5-2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) *(former default)* | 1.3 GB | 3.3 GB | 4.2 s | 42 / 76 | **85 / 88** | Apache-2.0 |
+| [Ministral 3 3B](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF) | 2.1 GB | 4.1 GB | 4.3 s | 49 / 76 | 83 / 88 | Apache-2.0 |
+| [Granite 4.2 3B](https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF) | 2.2 GB | 4.2 GB | 7.6 s | 55 / 76 | 77 / 88 | Apache-2.0 |
+| [LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF) | 1.1 GB | 2.3 GB | 3.9 s | 46 / 76 | 48 / 88 | custom, see model page |
+| [LFM2.5-1.2B](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF) | 0.7 GB | 1.3 GB | 0.8 s | not rated (often too vague) | 56 / 88 | custom, see model page |
+
+**How to read this:** This is a small, informal comparison, not a scientific benchmark. *Title quality* covers 38 generated titles (30 shortened titles, 6 of them German, plus 8 written from abstracts), each rated 0–2 by an AI assistant (Claude) without knowing which model wrote it. *Metadata* counts correctly extracted fields in 16 partly synthetic test documents. Treat small differences as noise; timings depend on your CPU.
+
+**Bring your own model:** In *Settings → Local AI Model*, click **Choose GGUF…** and select any chat/instruct model in GGUF format that `llama.cpp` supports. The prompt format is taken from the chat template embedded in the file. To return to a built-in model, simply select it again in the model list.
+
+---
+
 ## Privacy & Security
 
 - **PDF files never leave your computer:** No PDF content or filenames are ever uploaded.
 - **Identifier-only online lookups:** When *Online DOI / ISBN* is enabled, only the extracted DOI (`api.crossref.org`), arXiv ID (`export.arxiv.org`), or ISBN (DNB / Open Library) is queried. Disable the checkbox for 100% offline operation.
-- **Hardened local AI downloads & runtime:** Optional downloads of `llama.cpp` (~25 MB, GitHub) and `Qwen3.5-2B` / `Qwen3.5-4B` (Hugging Face) enforce HTTPS on allowlisted domains, Zip-Slip / Tar-Symlink extraction guards, SHA-256 verification (when provided by GitHub), and GGUF magic-header checks. `llama-server` binds strictly to `127.0.0.1` with a random session API key, `--no-webui`, and system proxies disabled.
+- **Hardened local AI downloads & runtime:** Optional downloads of `llama.cpp` (~25 MB, GitHub) and `Gemma 4 E2B` / `Qwen3.5-4B` (Hugging Face) enforce HTTPS on allowlisted domains, Zip-Slip / Tar-Symlink extraction guards, SHA-256 verification (when provided by GitHub), and GGUF magic-header checks. `llama-server` binds strictly to `127.0.0.1` with a random session API key, `--no-webui`, and system proxies disabled.
 - **Read-only PDF access:** ReNamePaper never modifies PDF contents — it only renames files within their existing folder.
 
 ---
@@ -84,7 +101,7 @@ Requires **Python 3.11 – 3.14** (both installers automatically detect the newe
 ### Windows (`install.bat` / `start.bat`)
 
 1. Double-click **`install.bat`**:
-   - **Fresh install:** Explains every step upfront and asks for confirmation (`Y` / `Enter` or `n`). Creates `.venv`, installs dependencies, runs a self-test, and optionally downloads `llama.cpp` (~25 MB) + **`Qwen3.5-2B` (~1.3 GB, Default)** or **`Qwen3.5-4B` (~2.6 GB, Optional)** and creates a Desktop shortcut.
+   - **Fresh install:** Explains every step upfront and asks for confirmation (`Y` / `Enter` or `n`). Creates `.venv`, installs dependencies, runs a self-test, and optionally downloads `llama.cpp` (~25 MB) + **`Gemma 4 E2B` (~3.1 GB, Default)** or **`Qwen3.5-4B` (~2.7 GB, Optional)** and creates a Desktop shortcut.
    - **Existing installation (`update` / `remove`):**
      - **Update:** Uses `pip`'s dependency resolver (`--dry-run --report`) to upgrade only conflict-free packages after confirmation, followed by `pip check`.
      - **Remove:** Cleanly removes `.venv` and the Desktop shortcut, and asks separately before removing settings/models in `%APPDATA%\RenamePaper`.
@@ -97,7 +114,7 @@ chmod +x install.sh start.sh
 ./install.sh
 ```
 
-- **Fresh install:** Automatically detects the newest compatible Python (`3.14` → `3.11`, including Homebrew `/opt/homebrew`, python.org, Conda, and pyenv), checks `venv`/`ensurepip`, installs all packages into `.venv`, offers the optional `llama.cpp` (**Apple Silicon `arm64` with Metal** / Intel `x86_64` / Linux `x86_64` & `aarch64`) + **`Qwen3.5-2B` / `Qwen3.5-4B`** download, and optionally creates a native launcher:
+- **Fresh install:** Automatically detects the newest compatible Python (`3.14` → `3.11`, including Homebrew `/opt/homebrew`, python.org, Conda, and pyenv), checks `venv`/`ensurepip`, installs all packages into `.venv`, offers the optional `llama.cpp` (**Apple Silicon `arm64` with Metal** / Intel `x86_64` / Linux `x86_64` & `aarch64`) + **`Gemma 4 E2B` / `Qwen3.5-4B`** download, and optionally creates a native launcher:
   - **macOS:** Creates **`~/Applications/ReNamePaper.app`** with Retina icon, Finder *"Open With → ReNamePaper"*, and Dock PDF drag & drop.
   - **Linux:** Creates **`~/.local/share/applications/renamepaper.desktop`** (and optional Desktop shortcut) with right-click *"Open with ReNamePaper"*.
 - **Existing installation (`update` / `remove`):** Same conflict-free update resolver and clean removal.
@@ -109,9 +126,9 @@ chmod +x install.sh start.sh
 
 ## Local Data & Model Paths
 
-- **Windows:** `%APPDATA%\RenamePaper\` (`models\Qwen3.5-2B-Q4_K_M.gguf` / optional `models\Qwen3.5-4B-Q4_K_M.gguf`)
-- **macOS:** `~/Library/Application Support/RenamePaper/` (`models/Qwen3.5-2B-Q4_K_M.gguf` / optional `models/Qwen3.5-4B-Q4_K_M.gguf`)
-- **Linux (XDG):** `${XDG_DATA_HOME:-~/.local/share}/renamepaper/` (`models/Qwen3.5-2B-Q4_K_M.gguf` / optional `models/Qwen3.5-4B-Q4_K_M.gguf`)
+- **Windows:** `%APPDATA%\RenamePaper\` (`models\gemma-4-E2B-it-Q4_K_M.gguf` / optional `models\Qwen3.5-4B-Q4_K_M.gguf`)
+- **macOS:** `~/Library/Application Support/RenamePaper/` (`models/gemma-4-E2B-it-Q4_K_M.gguf` / optional `models/Qwen3.5-4B-Q4_K_M.gguf`)
+- **Linux (XDG):** `${XDG_DATA_HOME:-~/.local/share}/renamepaper/` (`models/gemma-4-E2B-it-Q4_K_M.gguf` / optional `models/Qwen3.5-4B-Q4_K_M.gguf`)
 
 ---
 
@@ -136,5 +153,5 @@ Third-party components:
 - [PySide6-Essentials](https://doc.qt.io/qtforpython-6/) — **LGPL-3.0**
 - [requests](https://github.com/psf/requests) — **Apache-2.0**
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) *(optional download)* — **MIT**
-- [Qwen3.5-2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) *(optional download, default)* — **Apache-2.0**
+- [Gemma 4 E2B](https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF) *(optional download, default)* — **Apache-2.0**
 - [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) *(optional download, higher accuracy)* — **Apache-2.0**

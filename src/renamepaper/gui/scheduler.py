@@ -40,7 +40,7 @@ class _AiJob:
 class AnalysisScheduler(QObject):
     """Koordiniert große PDF-Batches ressourcenschonend in zwei getrennten Lanes:
     - Fast Lane: PyMuPDF + Crossref-DOI + sofortiger Regel-Titel (1–4 Worker)
-    - AI Lane:   lokales Qwen3.5-2B via llama-server (0–2 Slots je nach freiem RAM & CPU-Last)
+    - AI Lane:   lokales KI-Modell via llama-server (0–2 Slots je nach freiem RAM & CPU-Last)
     """
 
     # item_id, metadata, target_filename

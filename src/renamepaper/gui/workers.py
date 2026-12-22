@@ -68,7 +68,7 @@ class FastAnalyzeWorker(QRunnable):
 
 
 class AiEnrichWorker(QRunnable):
-    """Stufe 2 (AI Lane): Lokale Qwen3.5-2B-Zusammenfassung & Metadaten-Fallback."""
+    """Stufe 2 (AI Lane): Lokale KI-Zusammenfassung & Metadaten-Fallback."""
 
     def __init__(
         self,

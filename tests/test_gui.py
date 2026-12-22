@@ -621,11 +621,11 @@ def test_optional_qwen4b_model_selector_ram_notice_and_badge(tmp_path: Path, mon
 
     _ensure_qapp()
 
-    # 1) SettingsDialog: Standard 2B versteckt RAM-Hinweis; Auswahl von 4B zeigt RAM-Hinweis & speichert "qwen3.5-4b"
-    dlg = SettingsDialog(AppSettings(language="de", local_llm_model="qwen3.5-2b"), {})
-    assert dlg.model_preset_combo.currentData() == "qwen3.5-2b"
+    # 1) SettingsDialog: Standard Gemma versteckt RAM-Hinweis; Auswahl von 4B zeigt RAM-Hinweis & speichert "qwen3.5-4b"
+    dlg = SettingsDialog(AppSettings(language="de"), {})
+    assert dlg.model_preset_combo.currentData() == "gemma-4-e2b"
     assert dlg.model_ram_hint_lbl.isHidden() is True
-    assert "Qwen3.5-2B" in dlg.llm_group.title()
+    assert "Gemma 4 E2B" in dlg.llm_group.title()
 
     idx_4b = dlg.model_preset_combo.findData("qwen3.5-4b")
     assert idx_4b >= 0
@@ -641,7 +641,7 @@ def test_optional_qwen4b_model_selector_ram_notice_and_badge(tmp_path: Path, mon
 
     # 2) MainWindow zeigt im Badge "Qwen3.5-4B", sobald Runtime + 4B-Modell bereit sind
     monkeypatch.setattr(mw_mod, "is_llama_cpp_available", lambda: True)
-    monkeypatch.setattr(mw_mod, "is_model_ready", lambda custom_path="", model_key="qwen3.5-2b": model_key == "qwen3.5-4b")
+    monkeypatch.setattr(mw_mod, "is_model_ready", lambda custom_path="", model_key="gemma-4-e2b": model_key == "qwen3.5-4b")
 
     store = ConfigStore(config_dir=tmp_path / "cfg")
     store.save_settings(saved)
@@ -956,4 +956,70 @@ def test_field_order_tiles_drag_drop_swap_insert_and_checkbox_sync():
     dlg._on_save()
     saved, _ = dlg.get_results()
     assert saved.field_order == "year,volume,first_author,journal,pages,title"
+    dlg.close()
+
+
+def test_all_catalog_models_selectable_and_ai_titles_labelled(tmp_path: Path):
+    from renamepaper.local_llm import MODEL_CATALOG
+
+    _ensure_qapp()
+    for lang in ("de", "en"):
+        dlg = SettingsDialog(AppSettings(language=lang), {})
+        combo = dlg.model_preset_combo
+        assert combo.currentData() == "gemma-4-e2b"
+        assert {combo.itemData(i) for i in range(combo.count())} == set(MODEL_CATALOG)
+        for key, spec in MODEL_CATALOG.items():
+            combo.setCurrentIndex(combo.findData(key))
+            assert spec.short_name in combo.currentText()
+            assert spec.short_name in dlg.llm_group.title()
+            assert spec.repo_url in dlg.model_sources_lbl.text()
+        dlg.close()
+
+    # KI-Titel werden unabhängig vom Modellnamen als KI (nicht als Regel-Kürzung) angezeigt
+    win = MainWindow(config_store=ConfigStore(config_dir=tmp_path / "cfg"))
+    for method, expected in (
+        ("Gemma 4 E2B (Lokal)", "via_ai"),
+        ("Qwen3.5-4B (Lokal)", "via_ai"),
+        ("Mein-Modell (Lokal)", "via_ai"),
+        ("Regeln (Offline)", "via_rules"),
+    ):
+        assert win._shortened_via_label(method) == win._t(expected)
+    win.close()
+
+
+def test_legacy_qwen2b_setting_migrates_without_disabling_ai(tmp_path: Path):
+    def load(name: str, files: tuple[str, ...], path: str = "") -> tuple[AppSettings, Path]:
+        cfg = tmp_path / name
+        models = cfg / "models"
+        models.mkdir(parents=True)
+        for fn in files:
+            (models / fn).write_bytes(b"GGUF")
+        store = ConfigStore(config_dir=cfg)
+        store.save_settings(AppSettings(local_llm_model="qwen3.5-2b", local_llm_model_path=path.format(models=models)))
+        return store.load_settings(), models
+
+    old, new = "Qwen3.5-2B-Q4_K_M.gguf", "gemma-4-E2B-it-Q4_K_M.gguf"
+
+    # Nur das alte Modell vorhanden -> läuft als eigene GGUF weiter
+    s, models = load("only_old", (old,))
+    assert s.local_llm_model == "gemma-4-e2b"
+    assert Path(s.local_llm_model_path) == models / old
+    # Gemma bereits vorhanden (auch bei explizit gespeichertem altem Standardpfad) -> Gemma
+    for name, path in (("both", ""), ("both_explicit", "{models}/" + old)):
+        s, _ = load(name, (old, new), path)
+        assert (s.local_llm_model, s.local_llm_model_path) == ("gemma-4-e2b", "")
+    # Kein Modell -> neuer Standard; fremder eigener Pfad bleibt unangetastet
+    s, _ = load("none", ())
+    assert (s.local_llm_model, s.local_llm_model_path) == ("gemma-4-e2b", "")
+    s, _ = load("custom", (old, new), "D:/llm/eigenes.gguf")
+    assert s.local_llm_model_path == "D:/llm/eigenes.gguf"
+
+
+def test_reselecting_same_preset_leaves_custom_gguf():
+    _ensure_qapp()
+    dlg = SettingsDialog(AppSettings(language="de", local_llm_model_path="D:/llm/eigenes.gguf"), {})
+    combo = dlg.model_preset_combo
+    combo.activated.emit(combo.currentIndex())
+    assert dlg.settings.local_llm_model_path == ""
+    assert "Gemma 4 E2B" in dlg.llm_group.title()
     dlg.close()

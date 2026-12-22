@@ -686,7 +686,7 @@ class SettingsDialog(QDialog):
         model_row.setSpacing(8)
         model_lbl = QLabel(self._t("set_llm_model"))
         self.model_preset_combo = QComboBox()
-        self.model_preset_combo.addItem(self._t("llm_model_2b"), "qwen3.5-2b")
+        self.model_preset_combo.addItem(self._t("llm_model_gemma"), "gemma-4-e2b")
         self.model_preset_combo.addItem(self._t("llm_model_4b"), "qwen3.5-4b")
         model_row.addWidget(model_lbl)
         model_row.addWidget(self.model_preset_combo, 1)
@@ -996,6 +996,8 @@ class SettingsDialog(QDialog):
         self.theme_combo.currentIndexChanged.connect(self._on_theme_preview_changed)
         self.llm_enabled_cb.toggled.connect(self._sync_llm_controls)
         self.model_preset_combo.currentIndexChanged.connect(self._on_model_preset_changed)
+        # Auch erneutes Wählen desselben Eintrags wechselt von einer eigenen GGUF zurück zum Preset
+        self.model_preset_combo.activated.connect(self._on_model_preset_changed)
         self.download_btn.clicked.connect(self._on_download_model)
         self.cancel_dl_btn.clicked.connect(self._on_cancel_download)
         self.pick_gguf_btn.clicked.connect(self._on_pick_gguf)

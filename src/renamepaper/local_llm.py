@@ -1,4 +1,4 @@
-"""Integriertes lokales Sprachmodell (Qwen3.5 GGUF) über offizielle llama.cpp Runtime (Windows, Linux & macOS).
+"""Integriertes lokales Sprachmodell (GGUF) über offizielle llama.cpp Runtime (Windows, Linux & macOS).
 
 Nutzt die offiziellen vorgebauten llama.cpp-Binaries mit automatischer Hardware-Erkennung
 (SSE4.2 / AVX2 / Alder Lake / AVX-512 / ARM64 / Apple Silicon Metal) als gekapselten Hintergrundprozess
@@ -57,7 +57,7 @@ _LOCAL_SESSION.trust_env = False
 
 @dataclass(frozen=True)
 class ModelSpec:
-    """Beschreibung eines unterstützten lokalen Qwen3.5-GGUF-Modells."""
+    """Beschreibung eines unterstützten lokalen GGUF-Modells."""
 
     key: str
     short_name: str
@@ -75,24 +75,24 @@ class ModelSpec:
     max_parallel_slots: int
 
 
-DEFAULT_MODEL_KEY = "qwen3.5-2b"
+DEFAULT_MODEL_KEY = "gemma-4-e2b"
 
 MODEL_CATALOG: dict[str, ModelSpec] = {
-    "qwen3.5-2b": ModelSpec(
-        key="qwen3.5-2b",
-        short_name="Qwen3.5-2B",
-        display_name="Qwen3.5-2B (Q4_K_M)",
-        filename="Qwen3.5-2B-Q4_K_M.gguf",
-        download_url="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
-        repo_url="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF",
-        size_hint_de="~1,3 GB",
-        size_hint_en="~1.3 GB",
-        ram_hint_de="~2,0–2,6 GB RAM",
-        ram_hint_en="~2.0–2.6 GB RAM",
-        min_valid_bytes=900_000_000,
-        min_free_ram_mb=2000.0,
+    "gemma-4-e2b": ModelSpec(
+        key="gemma-4-e2b",
+        short_name="Gemma 4 E2B",
+        display_name="Gemma 4 E2B (Q4_K_M)",
+        filename="gemma-4-E2B-it-Q4_K_M.gguf",
+        download_url="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf",
+        repo_url="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF",
+        size_hint_de="~3,1 GB",
+        size_hint_en="~3.1 GB",
+        ram_hint_de="~3 GB RAM",
+        ram_hint_en="~3 GB RAM",
+        min_valid_bytes=2_500_000_000,
+        min_free_ram_mb=2400.0,
         ctx_per_slot=1536,
-        max_parallel_slots=2,
+        max_parallel_slots=1,
     ),
     "qwen3.5-4b": ModelSpec(
         key="qwen3.5-4b",
@@ -103,8 +103,8 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
         repo_url="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF",
         size_hint_de="~2,6 GB",
         size_hint_en="~2.6 GB",
-        ram_hint_de="~4,0–5,0 GB RAM",
-        ram_hint_en="~4.0–5.0 GB RAM",
+        ram_hint_de="bis ~7 GB RAM",
+        ram_hint_en="up to ~7 GB RAM",
         min_valid_bytes=2_000_000_000,
         min_free_ram_mb=3800.0,
         ctx_per_slot=1536,
@@ -112,13 +112,14 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
     ),
 }
 
-# Abwärtskompatible Standard-Konstanten (Qwen3.5-2B)
+# Abwärtskompatible Standard-Konstanten (Standardmodell)
 MODEL_SHORT_NAME = MODEL_CATALOG[DEFAULT_MODEL_KEY].short_name
 MODEL_DISPLAY_NAME = MODEL_CATALOG[DEFAULT_MODEL_KEY].display_name
 MODEL_SIZE_HINT = MODEL_CATALOG[DEFAULT_MODEL_KEY].size_hint_de
 MODEL_FILENAME = MODEL_CATALOG[DEFAULT_MODEL_KEY].filename
 MODEL_DOWNLOAD_URL = MODEL_CATALOG[DEFAULT_MODEL_KEY].download_url
-MODEL_MIN_VALID_BYTES = MODEL_CATALOG[DEFAULT_MODEL_KEY].min_valid_bytes
+# Eigene GGUF-Dateien: nur offensichtlich unvollständige Dateien ablehnen, unabhängig vom Standardmodell
+CUSTOM_MODEL_MIN_VALID_BYTES = 50_000_000
 
 # Gepinnter Fallback-Release von ggml-org/llama.cpp (falls GitHub-API-Rate-Limit greift)
 _FALLBACK_LLAMA_TAG = "b13099"
@@ -139,10 +140,10 @@ def infer_model_short_name(custom_path: str = "", model_key: str = DEFAULT_MODEL
     if custom_path and custom_path.strip():
         stem = Path(custom_path.strip()).stem
         low = stem.lower()
-        if "qwen3.5-4b" in low:
-            return "Qwen3.5-4B"
-        if "qwen3.5-2b" in low:
-            return "Qwen3.5-2B"
+        for spec in MODEL_CATALOG.values():
+            # Dateiname ohne Quantisierungs-Suffix, damit auch andere Quants (z. B. Q5_K_M) erkannt werden
+            if spec.filename.lower().removesuffix("-q4_k_m.gguf") in low:
+                return spec.short_name
         clean = re.sub(r"[-_]?Q\d[_A-Z0-9]*$", "", stem, flags=re.I).strip("-_ ")
         return (clean[:22] or "Local LLM")
     return get_model_spec(model_key).short_name
@@ -213,7 +214,7 @@ def _has_gguf_magic(path: Path) -> bool:
 def is_model_ready(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY) -> bool:
     """Prüft, ob die GGUF-Modelldatei vorhanden, groß genug und eine gültige GGUF-Datei ist."""
     path = resolve_model_path(custom_path, model_key)
-    min_bytes = MODEL_MIN_VALID_BYTES if (custom_path and custom_path.strip()) else get_model_spec(model_key).min_valid_bytes
+    min_bytes = CUSTOM_MODEL_MIN_VALID_BYTES if (custom_path and custom_path.strip()) else get_model_spec(model_key).min_valid_bytes
     try:
         return path.is_file() and path.stat().st_size >= min_bytes and _has_gguf_magic(path)
     except OSError:
@@ -487,10 +488,10 @@ def download_model(
     url: str | None = None,
     model_key: str = DEFAULT_MODEL_KEY,
 ) -> Path:
-    """Lädt das gewählte Qwen3.5 GGUF-Modell sicher (HTTPS + GGUF-Signaturprüfung + Resume) herunter."""
+    """Lädt das gewählte GGUF-Modell sicher (HTTPS + GGUF-Signaturprüfung + Resume) herunter."""
     spec = get_model_spec(model_key)
     dl_url = url if url is not None else spec.download_url
-    min_bytes = MODEL_MIN_VALID_BYTES if url is not None else spec.min_valid_bytes
+    min_bytes = CUSTOM_MODEL_MIN_VALID_BYTES if url is not None else spec.min_valid_bytes
     dest = Path(target_path) if target_path else get_default_model_path(spec.key)
     dest.parent.mkdir(parents=True, exist_ok=True)
 
@@ -707,7 +708,7 @@ def _lower_posix_priority() -> None:
 
 
 class LocalTitleLLM:
-    """Thread-sicherer Verwalter für den lokalen llama-server-Kindprozess (Qwen3.5-2B) mit Continuous-Batching-Slots."""
+    """Thread-sicherer Verwalter für den lokalen llama-server-Kindprozess mit Continuous-Batching-Slots."""
 
     _lock = threading.Lock()
     _proc: subprocess.Popen[bytes] | None = None
@@ -1122,7 +1123,7 @@ class LocalTitleLLM:
         custom_model_path: str = "",
         model_key: str = DEFAULT_MODEL_KEY,
     ) -> dict[str, str] | None:
-        """Extrahiert fehlende Metadaten (Paper, Buch oder sonstiges Dokument) lokal via Qwen3.5 als JSON."""
+        """Extrahiert fehlende Metadaten (Paper, Buch oder sonstiges Dokument) lokal per KI als JSON."""
         model_path = resolve_model_path(custom_model_path, model_key)
         if not front_text or not front_text.strip():
             return None

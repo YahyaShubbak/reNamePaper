@@ -56,8 +56,8 @@ echo      - PyMuPDF             (Local PDF text ^& abstract extraction)
 echo      - requests            (Crossref DOI lookup ^& local AI connector)
 echo   3. Verify package dependencies (pip check) and run a self-test.
 echo   4. Optional: Download the official llama.cpp engine (~25 MB) + local AI model:
-echo      - Qwen3.5-2B (~1.3 GB, ~2 GB RAM, fast - Default)
-echo      - Qwen3.5-4B (~2.6 GB, ~4-5 GB RAM, ~2x slower, higher accuracy - Optional)
+echo      - Gemma 4 E2B (~3.1 GB, ~3 GB RAM, fast - Default)
+echo      - Qwen3.5-4B  (~2.7 GB, up to ~7 GB RAM, slower, more accurate titles - Optional)
 echo      for semantic title/abstract summarization and metadata fallback (no Ollama).
 echo   5. Optional: Create a Desktop shortcut for ReNamePaper.
 echo.
@@ -119,7 +119,7 @@ if !errorlevel! neq 0 (
 )
 echo [OK] All modules loaded and ready.
 
-REM --- Optional: Download local AI model (Qwen3.5-2B or optional Qwen3.5-4B) ---
+REM --- Optional: Download local AI model (Gemma 4 E2B or optional Qwen3.5-4B) ---
 echo.
 "%VENV_PYTHON%" "%HELPER%" model-status
 if !errorlevel! neq 0 (
@@ -209,7 +209,7 @@ echo   1. Uses pip's dependency resolver (dry-run) to check which packages can b
 echo      upgraded safely without violating dependency constraints.
 echo   2. After your confirmation, upgrades only those conflict-free packages,
 echo      refreshes ReNamePaper itself, and verifies consistency (pip check).
-echo   3. Checks whether a local Qwen3.5 AI model (2B or optional 4B) is installed.
+echo   3. Checks whether a local AI model (Gemma 4 E2B or Qwen3.5-4B) is installed.
 echo.
 
 REM Notify if a newer compatible Python version is available on the system
@@ -361,41 +361,41 @@ REM ====================================================================
 :ask_ai_model_choice
 echo.
 echo For high-quality semantic summaries of long titles (including abstract)
-echo and metadata fallback, ReNamePaper can download a local Qwen3.5 model (no Ollama):
-echo   [1] Qwen3.5-2B (Default)  - ~1.3 GB download, ~2 GB RAM, fast (Recommended)
-echo   [2] Qwen3.5-4B (Optional) - ~2.6 GB download, ~4-5 GB RAM, ~2x slower, higher accuracy
-echo   [N] Skip                  - Use fast 0 MB offline rule-based shortener instead
+echo and metadata fallback, ReNamePaper can download a local AI model (no Ollama):
+echo   [1] Gemma 4 E2B (Default)  - ~3.1 GB download, ~3 GB RAM, fast (Recommended)
+echo   [2] Qwen3.5-4B  (Optional) - ~2.7 GB download, up to ~7 GB RAM, slower, more accurate titles
+echo   [N] Skip                   - Use fast 0 MB offline rule-based shortener instead
 echo.
 echo   Engine source: https://github.com/ggml-org/llama.cpp/releases (MIT, ~25 MB)
-echo   Model sources: https://huggingface.co/unsloth/Qwen3.5-2B-GGUF (Apache-2.0)
+echo   Model sources: https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF (Apache-2.0)
 echo                  https://huggingface.co/unsloth/Qwen3.5-4B-GGUF (Apache-2.0)
 echo   (You can download, switch, or delete models anytime later in Settings.)
 echo.
 :ask_ai_model_loop
 set "_MRESP="
-set /p _MRESP="Choose AI model [1 = 2B / 2 = 4B / n = skip] (Enter = 1): "
+set /p _MRESP="Choose AI model [1 = Gemma 4 E2B / 2 = Qwen3.5-4B / n = skip] (Enter = 1): "
 if not defined _MRESP (
-    set "MODEL_CHOICE=qwen3.5-2b"
+    set "MODEL_CHOICE=gemma-4-e2b"
     exit /b 0
 )
-if /i "!_MRESP!"=="1" set "MODEL_CHOICE=qwen3.5-2b" & exit /b 0
-if /i "!_MRESP!"=="2b" set "MODEL_CHOICE=qwen3.5-2b" & exit /b 0
-if /i "!_MRESP!"=="y" set "MODEL_CHOICE=qwen3.5-2b" & exit /b 0
-if /i "!_MRESP!"=="yes" set "MODEL_CHOICE=qwen3.5-2b" & exit /b 0
+if /i "!_MRESP!"=="1" set "MODEL_CHOICE=gemma-4-e2b" & exit /b 0
+if /i "!_MRESP!"=="gemma" set "MODEL_CHOICE=gemma-4-e2b" & exit /b 0
+if /i "!_MRESP!"=="y" set "MODEL_CHOICE=gemma-4-e2b" & exit /b 0
+if /i "!_MRESP!"=="yes" set "MODEL_CHOICE=gemma-4-e2b" & exit /b 0
 if /i "!_MRESP!"=="2" (
-    echo [NOTE] Qwen3.5-4B uses ~4-5 GB RAM during analysis and unloads automatically after 60 s idle.
+    echo [NOTE] Qwen3.5-4B uses up to ~7 GB RAM during analysis and unloads automatically after 60 s idle.
     set "MODEL_CHOICE=qwen3.5-4b"
     exit /b 0
 )
 if /i "!_MRESP!"=="4b" (
-    echo [NOTE] Qwen3.5-4B uses ~4-5 GB RAM during analysis and unloads automatically after 60 s idle.
+    echo [NOTE] Qwen3.5-4B uses up to ~7 GB RAM during analysis and unloads automatically after 60 s idle.
     set "MODEL_CHOICE=qwen3.5-4b"
     exit /b 0
 )
 if /i "!_MRESP!"=="n" set "MODEL_CHOICE=none" & exit /b 0
 if /i "!_MRESP!"=="no" set "MODEL_CHOICE=none" & exit /b 0
 if /i "!_MRESP!"=="skip" set "MODEL_CHOICE=none" & exit /b 0
-echo Please enter 1 (or Enter) for Qwen3.5-2B, 2 for Qwen3.5-4B, or n to skip.
+echo Please enter 1 (or Enter) for Gemma 4 E2B, 2 for Qwen3.5-4B, or n to skip.
 goto :ask_ai_model_loop
 
 

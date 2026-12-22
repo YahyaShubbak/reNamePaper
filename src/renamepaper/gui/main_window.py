@@ -1161,7 +1161,7 @@ class MainWindow(QMainWindow):
             if item.metadata.title_summarized_by.endswith("(Abstract)"):
                 parts.append(self._t("title_abstract_tag"))
             elif item.metadata.title_was_shortened and item.metadata.full_title:
-                via = self._t("via_ai") if "Qwen" in item.metadata.title_summarized_by else self._t("via_rules")
+                via = self._shortened_via_label(item.metadata.title_summarized_by)
                 parts.append(
                     self._t(
                         "title_short_tag",
@@ -2200,6 +2200,10 @@ class MainWindow(QMainWindow):
         if jobs:
             self.scheduler.enqueue_many(jobs, self.settings, self.custom_journals)
             self._update_summary_and_buttons()
+
+    def _shortened_via_label(self, method: str) -> str:
+        """KI-Kürzungen tragen modellunabhängig das Suffix '(Lokal)', Regel-Kürzungen 'Regeln (Offline)'."""
+        return self._t("via_ai") if method.endswith("(Lokal)") else self._t("via_rules")
 
     def _update_llm_badge(self) -> None:
         p = get_theme_palette(self.settings.theme)

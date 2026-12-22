@@ -1,4 +1,4 @@
-"""Helper script for install.bat / install.sh: conflict-free package updates & Qwen3.5-2B / 4B model download."""
+"""Helper script for install.bat / install.sh: conflict-free package updates & local AI model download."""
 
 from __future__ import annotations
 
@@ -180,10 +180,10 @@ def cmd_apply_updates() -> int:
 
 
 def _resolve_cli_model_key(raw: str | None) -> str:
-    val = (raw or "qwen3.5-2b").strip().lower()
+    val = (raw or "gemma-4-e2b").strip().lower()
     if val in ("4b", "2", "qwen3.5-4b"):
         return "qwen3.5-4b"
-    return "qwen3.5-2b"
+    return "gemma-4-e2b"
 
 
 def cmd_model_status() -> int:
@@ -216,13 +216,13 @@ def cmd_model_status() -> int:
     if installed and not rt_ok:
         print("[INFO] Model file is present, but the official llama.cpp engine (~25 MB) is missing.")
         return 1
-    default_spec = MODEL_CATALOG["qwen3.5-2b"]
+    default_spec = MODEL_CATALOG["gemma-4-e2b"]
     print(f"[INFO] Local AI model not downloaded yet (default: {default_spec.display_name}, optional: Qwen3.5-4B)")
     print(f"       Target folder: {resolve_model_path('', default_spec.key).parent}")
     return 1
 
 
-def cmd_download_model(model_arg: str = "qwen3.5-2b") -> int:
+def cmd_download_model(model_arg: str = "gemma-4-e2b") -> int:
     sys.path.insert(0, str(REPO_ROOT / "src"))
     from renamepaper.config import ConfigStore
     from renamepaper.local_llm import (
@@ -351,7 +351,7 @@ def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(
             "Usage: installer_helper.py [probe-python|is-newer|check-updates|apply-updates|"
-            "model-status|download-model [qwen3.5-2b|qwen3.5-4b]|render-macos-icon <iconset_dir>]"
+            "model-status|download-model [gemma-4-e2b|qwen3.5-4b]|render-macos-icon <iconset_dir>]"
         )
         return 1
     cmd = argv[1].lower()
@@ -366,7 +366,7 @@ def main(argv: list[str]) -> int:
     if cmd == "model-status":
         return cmd_model_status()
     if cmd == "download-model":
-        return cmd_download_model(argv[2] if len(argv) >= 3 else "qwen3.5-2b")
+        return cmd_download_model(argv[2] if len(argv) >= 3 else "gemma-4-e2b")
     if cmd == "render-macos-icon" and len(argv) >= 3:
         return cmd_render_macos_icon(argv[2])
     print(f"Unknown command: {cmd}")
