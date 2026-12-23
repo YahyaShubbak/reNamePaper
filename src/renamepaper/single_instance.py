@@ -10,6 +10,7 @@ import time
 
 from PySide6.QtCore import QLockFile, QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
+import shiboken6
 
 _MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 _ACK = b"ok"
@@ -48,6 +49,13 @@ class SingleInstance(QObject):
         """Gibt die Rolle ab, damit ein neuer Start ein eigenes Fenster öffnet."""
         if self._server is not None:
             self._server.close()
+            # Sofort löschen statt per deleteLater(): Verschwindet der Server, solange eine Verbindung noch zum
+            # Löschen vorgemerkt ist, gibt Qt sie doppelt frei und stürzt ab.
+            for socket in self._server.findChildren(QLocalSocket):
+                socket.blockSignals(True)
+                shiboken6.delete(socket)
+            self._buffers.clear()
+            shiboken6.delete(self._server)
             self._server = None
         self._lock.unlock()
 

@@ -180,6 +180,49 @@ def test_crashed_instance_does_not_block_new_start(app, tmp_path):
     instance.release()
 
 
+RELEASE_WHILE_CONNECTED = """
+import gc, sys, time
+from pathlib import Path
+from PySide6.QtCore import QCoreApplication
+from PySide6.QtNetwork import QLocalSocket
+from renamepaper.single_instance import SingleInstance
+app = QCoreApplication([])
+def run_events(until=lambda: False):
+    end = time.monotonic() + 0.3
+    while time.monotonic() < end and not until():
+        app.processEvents()
+inst = SingleInstance(Path(sys.argv[1]))
+assert inst.acquire()
+client = QLocalSocket()
+client.connectToServer(inst._name)
+assert client.waitForConnected(2000)
+run_events()
+assert len(inst._buffers) == 1
+if sys.argv[2] != "connected":
+    client.disconnectFromServer()
+if sys.argv[2] == "queued_for_deletion":
+    run_events(until=lambda: not inst._buffers)
+    assert not inst._buffers
+inst.release()
+del inst
+gc.collect()
+run_events()
+print("ok", flush=True)
+"""
+
+
+@needs_short_temp_path
+@pytest.mark.parametrize("client", ["connected", "disconnecting", "queued_for_deletion"])
+def test_release_with_open_connection_neither_crashes_nor_logs(tmp_path, client):
+    # Eigener Prozess: Ein doppelt freigegebener Socket reißt sonst die ganze Testsuite mit
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    result = subprocess.run(
+        [sys.executable, "-c", RELEASE_WHILE_CONNECTED, str(tmp_path), client],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+    assert (result.returncode, result.stdout.strip(), result.stderr) == (0, "ok", "")
+
+
 # --- Schutz eigener Modelldateien ---
 
 
