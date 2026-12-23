@@ -433,7 +433,8 @@ def _stream_download(
         with open(part_path, mode) as fh:
             if progress_callback and total_bytes > 0:
                 progress_callback(downloaded, total_bytes)
-            for chunk in resp.iter_content(chunk_size=1024 * 512):
+            # Kleine Blöcke, damit ein Abbruch auch bei langsamer Verbindung schnell greift
+            for chunk in resp.iter_content(chunk_size=1024 * 128):
                 if cancel_check and cancel_check():
                     raise InterruptedError("Download wurde abgebrochen.")
                 if not chunk:

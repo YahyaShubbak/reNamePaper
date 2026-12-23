@@ -6,7 +6,7 @@ from collections.abc import Iterable, Sequence
 from copy import deepcopy
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QMimeData, QPoint, Qt, QThread, Signal
+from PySide6.QtCore import QByteArray, QMimeData, QPoint, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -579,6 +579,29 @@ class _ModelDownloadThread(QThread):
             self.failed.emit(f"{prefix}: {exc}")
 
 
+# Gestartete Downloads bleiben hier referenziert, bis ihr Thread wirklich beendet ist: Nach einem Abbruch kann er
+# noch in einem Netzwerkaufruf hängen, und Qt bricht den Prozess ab, wenn ein laufender QThread zerstört wird.
+# Nur aus dem GUI-Thread verwenden.
+_active_downloads: list[_ModelDownloadThread] = []
+
+
+def _is_download_active() -> bool:
+    """True, solange irgendein Download-Thread läuft (auch einer aus einem bereits geschlossenen Dialog)."""
+    for thread in [t for t in _active_downloads if t.isFinished()]:
+        thread.wait()
+        _active_downloads.remove(thread)
+    return bool(_active_downloads)
+
+
+def shutdown_downloads() -> None:
+    """Bricht laufende Downloads ab und wartet auf ihr Ende (beim Beenden der App)."""
+    for thread in _active_downloads:
+        thread.cancel()
+    for thread in _active_downloads:
+        thread.wait()
+    _active_downloads.clear()
+
+
 class SettingsDialog(QDialog):
     """Konfigurationsdialog für RenamePaper."""
 
@@ -593,6 +616,7 @@ class SettingsDialog(QDialog):
         self.lang = norm_lang(settings.language)
         self.custom_journals = dict(custom_journals)
         self._download_thread: _ModelDownloadThread | None = None
+        self._download_requested = False
         self._initial_llm_cfg = (
             normalize_model_key(settings.local_llm_model),
             settings.local_llm_model_path.strip(),
@@ -1179,8 +1203,7 @@ class SettingsDialog(QDialog):
         self._update_format_preview()
 
     def _sync_llm_controls(self, enabled: bool) -> None:
-        dl_active = bool(self._download_thread and self._download_thread.isRunning())
-        self.model_preset_combo.setEnabled(enabled and not dl_active)
+        self.model_preset_combo.setEnabled(enabled and not self._download_requested)
         self.llm_abstract_cb.setEnabled(enabled)
         self.llm_extract_cb.setEnabled(enabled)
         self.llm_general_docs_cb.setEnabled(enabled)
@@ -1217,10 +1240,9 @@ class SettingsDialog(QDialog):
             self.delete_model_btn.setEnabled(False)
 
     def _on_download_model(self) -> None:
-        if self._download_thread and self._download_thread.isRunning():
+        if self._download_requested:
             return
-        model_key = self._selected_model_key()
-        target = resolve_model_path(self.settings.local_llm_model_path, model_key)
+        self._download_requested = True
         self.download_btn.setEnabled(False)
         self.model_preset_combo.setEnabled(False)
         self.pick_gguf_btn.setEnabled(False)
@@ -1231,23 +1253,43 @@ class SettingsDialog(QDialog):
         self.download_progress.show()
         self.download_status_lbl.setText(self._t("set_connecting"))
         self.download_status_lbl.show()
+        self._start_download_when_free()
 
+    def _start_download_when_free(self) -> None:
+        """Startet erst, wenn kein früherer Download mehr läuft (beide würden dieselbe .part-Datei schreiben)."""
+        if not self._download_requested or self._download_thread is not None:
+            return
+        if _is_download_active():
+            self.download_status_lbl.setText(self._t("set_dl_waiting"))
+            QTimer.singleShot(200, self, self._start_download_when_free)
+            return
+        self.download_status_lbl.setText(self._t("set_connecting"))
+        model_key = self._selected_model_key()
+        target = resolve_model_path(self.settings.local_llm_model_path, model_key)
         self._download_thread = _ModelDownloadThread(target, model_key=model_key, lang=self.lang)
         self._download_thread.percent.connect(self._on_download_progress)
         self._download_thread.completed.connect(self._on_download_completed)
         self._download_thread.failed.connect(self._on_download_failed)
+        _active_downloads.append(self._download_thread)
         self._download_thread.start()
 
     def _on_cancel_download(self) -> None:
-        if self._download_thread and self._download_thread.isRunning():
+        if self._download_thread is not None:
             self._download_thread.cancel()
             self.download_status_lbl.setText(self._t("set_cancelling"))
+        elif self._download_requested:
+            self._reset_download_ui()
 
-    def _on_download_progress(self, pct: int, text: str) -> None:
-        self.download_progress.setValue(pct)
-        self.download_status_lbl.setText(text)
+    def _abandon_download(self) -> None:
+        """Bricht den Download beim Schließen ab, ohne zu warten; `_active_downloads` hält den Thread bis zum Ende."""
+        if self._download_thread is not None:
+            self._download_thread.cancel()
+            self._download_thread = None
+        self._download_requested = False
 
-    def _on_download_completed(self, dest_path: str) -> None:
+    def _reset_download_ui(self) -> None:
+        self._download_thread = None
+        self._download_requested = False
         self.cancel_dl_btn.hide()
         self.download_progress.hide()
         self.download_status_lbl.hide()
@@ -1255,6 +1297,17 @@ class SettingsDialog(QDialog):
         self.save_btn.setEnabled(True)
         self._sync_llm_controls(self.llm_enabled_cb.isChecked())
         self._refresh_model_status()
+
+    def _on_download_progress(self, pct: int, text: str) -> None:
+        if self._download_thread is None:
+            return
+        self.download_progress.setValue(pct)
+        self.download_status_lbl.setText(text)
+
+    def _on_download_completed(self, dest_path: str) -> None:
+        if self._download_thread is None:  # Dialog wurde inzwischen geschlossen
+            return
+        self._reset_download_ui()
         spec = get_model_spec(self._selected_model_key())
         QMessageBox.information(
             self,
@@ -1263,13 +1316,9 @@ class SettingsDialog(QDialog):
         )
 
     def _on_download_failed(self, msg: str) -> None:
-        self.cancel_dl_btn.hide()
-        self.download_progress.hide()
-        self.download_status_lbl.hide()
-        self.pick_gguf_btn.setEnabled(True)
-        self.save_btn.setEnabled(True)
-        self._sync_llm_controls(self.llm_enabled_cb.isChecked())
-        self._refresh_model_status()
+        if self._download_thread is None:  # Dialog wurde inzwischen geschlossen
+            return
+        self._reset_download_ui()
         if "abgebrochen" not in msg.lower() and "cancelled" not in msg.lower():
             QMessageBox.warning(self, self._t("set_dl_fail_title"), msg)
 
@@ -1376,11 +1425,10 @@ class SettingsDialog(QDialog):
         self.custom_journals = mapping
         self.accept()
 
-    def closeEvent(self, event) -> None:
-        if self._download_thread and self._download_thread.isRunning():
-            self._download_thread.cancel()
-            self._download_thread.wait(2000)
-        super().closeEvent(event)
+    def done(self, result: int) -> None:
+        # Gemeinsamer Weg für Speichern, Abbrechen, Esc und das Schließen des Fensters
+        self._abandon_download()
+        super().done(result)
 
     def get_results(self) -> tuple[AppSettings, dict[str, str]]:
         return self.settings, self.custom_journals

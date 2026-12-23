@@ -70,7 +70,7 @@ from ..resources import SystemResources
 from ..title_shortener import summarize_title_detailed
 from .edit_dialog import EditPaperDialog
 from .scheduler import AnalysisScheduler
-from .settings_dialog import SettingsDialog
+from .settings_dialog import SettingsDialog, shutdown_downloads
 from .styles import (
     apply_window_titlebar_theme,
     get_app_stylesheet,
@@ -2429,5 +2429,6 @@ class MainWindow(QMainWindow):
         self.lock_timer.stop()
         # Sofort ausblenden: shutdown() wartet auf laufende Analysen (z. B. eine offene DOI-Abfrage)
         self.hide()
+        shutdown_downloads()
         self.scheduler.shutdown()
         super().closeEvent(event)
