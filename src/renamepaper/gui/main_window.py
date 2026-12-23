@@ -50,7 +50,7 @@ from ..file_lock import format_lock_message, suggest_unique_target, try_rename_p
 from ..formatter import build_filename, format_pattern_summary, sanitize_filename
 from ..i18n import (
     format_metadata_warnings,
-    format_token_limit_warning,
+    format_review_hints,
     localize_source,
     make_flag_icon,
     norm_lang,
@@ -1183,9 +1183,9 @@ class MainWindow(QMainWindow):
             item.status_message = " · ".join(parts) or self._t("ready_msg")
 
         if item.status == RenameStatus.UNCHANGED or not item.target_filename:
-            limit_txt = format_token_limit_warning(self.lang, item.metadata.ai_token_limit)
-            if limit_txt:
-                item.status_message = f"{limit_txt} · {item.status_message}"
+            hint_txt = format_review_hints(self.lang, item.metadata)
+            if hint_txt:
+                item.status_message = f"{hint_txt} · {item.status_message}"
 
     # --- Tabellen-Rendering ---
 

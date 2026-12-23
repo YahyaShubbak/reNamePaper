@@ -194,6 +194,7 @@ class PaperMetadata:
     page_count: int = 0
     no_text_layer: bool = False
     ai_token_limit: str = ""  # "" | "shortened" | "failed" (Token-Limit der lokalen KI erreicht)
+    online_match_unsure: bool = False  # DOI/arXiv-ID gehört evtl. zu einer zitierten Arbeit
     is_supplemental: bool = False
     paired_main_path: str = ""
     title: str = ""
@@ -248,6 +249,8 @@ class PaperMetadata:
             msgs.append(f"Nicht erkannt: {', '.join(labels)}")
         if self.ai_token_limit:
             msgs.append("Token-Limit der lokalen KI erreicht")
+        if self.online_match_unsure:
+            msgs.append("DOI/arXiv-ID gehört evtl. zu einer anderen Arbeit")
         self.warnings = msgs
         return msgs
 

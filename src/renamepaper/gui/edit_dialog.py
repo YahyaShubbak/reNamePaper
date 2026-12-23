@@ -487,8 +487,9 @@ class EditPaperDialog(QDialog):
             self._refresh_preview()
 
     def _on_accept(self) -> None:
-        # Mit dem Übernehmen hat der Nutzer die Angaben geprüft -> Token-Limit-Hinweis ist erledigt
+        # Mit dem Übernehmen hat der Nutzer die Angaben geprüft -> Prüfhinweise sind erledigt
         self.edited_metadata.ai_token_limit = ""
+        self.edited_metadata.online_match_unsure = False
         self._sync_fields_to_metadata()
         self.edited_metadata.warnings_ignored = self.ignore_warn_cb.isChecked()
         edited_tag = "(edited)" if self.lang == "en" else "(bearbeitet)"

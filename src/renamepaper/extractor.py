@@ -4,15 +4,18 @@ Lokale PDF-Analyse (PyMuPDF) + DOI/PII (Crossref) + arXiv-API + ISBN (DNB / Open
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass, field
 import html
+import math
 import os
 from pathlib import Path
 import re
 import threading
 import time
 from typing import Any
+import unicodedata
 from urllib.parse import parse_qs, quote, unquote, urlparse
 import xml.etree.ElementTree as ET
 
@@ -110,6 +113,11 @@ _ARXIV_NEW_PAT = r"\d{4}\.\d{4,5}(?:v\d+)?"
 _ARXIV_OLD_PAT = r"[a-z][a-z\-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?"
 _ARXIV_RE = re.compile(rf"\barXiv\s*[:.]\s*({_ARXIV_NEW_PAT}|{_ARXIV_OLD_PAT})\b", re.I)
 _ARXIV_URL_RE = re.compile(rf"arxiv\.org/(?:abs|pdf)/({_ARXIV_NEW_PAT}|{_ARXIV_OLD_PAT})(?:\.pdf)?\b", re.I)
+# Eigener arXiv-Randstempel: "arXiv:2401.12345v2 [cs.CL] 3 Jan 2024" (zitierte IDs haben weder Kategorie noch Datum)
+_ARXIV_STAMP_RE = re.compile(
+    rf"\barXiv\s*:\s*({_ARXIV_NEW_PAT}|{_ARXIV_OLD_PAT})\s*(?:\[[a-z\-]+(?:\.[a-z\-]+)?\]|\d{{1,2}}\s+[A-Z][a-z]{{2}}\s+\d{{4}})",
+    re.I,
+)
 _ARXIV_DOI_RE = re.compile(rf"^10\.48550/arxiv\.({_ARXIV_NEW_PAT}|{_ARXIV_OLD_PAT})$", re.I)
 _ISBN_RE = re.compile(
     r"\b(?P<label>e-?ISBN(?:-1[03])?|ISBN(?:-1[03])?)\s*[:#]?\s*(?P<num>(?:97[89][-\s]?)?(?:\d[-\s]?){9}[\dX])\b",
@@ -740,11 +748,11 @@ def _year_from_arxiv_id(arxiv_id: str) -> str:
 
 def extract_arxiv_id(raw: _PdfRawInfo, doi: str = "") -> str:
     """Erkennt sowohl neue ('2401.12345v2') als auch klassische ('cond-mat/0110442v1') arXiv-IDs."""
-    if doi:
-        m_doi = _ARXIV_DOI_RE.match(clean_doi(doi))
-        if m_doi:
-            return clean_arxiv_id(m_doi.group(1))
+    return _find_arxiv_id(raw, doi=doi)[0]
 
+
+def _find_arxiv_id(raw: _PdfRawInfo, doi: str = "") -> tuple[str, bool]:
+    """Wie extract_arxiv_id; der zweite Wert ist True, wenn die ID sicher zur PDF selbst gehört."""
     # 1. PDF-Info & XMP (z. B. arXiv-Titelstempel "arXiv:cond-mat/0110442v1 [cond-mat.stat-mech] ...")
     for val in (
         raw.pdf_info.get("title", ""),
@@ -758,9 +766,20 @@ def extract_arxiv_id(raw: _PdfRawInfo, doi: str = "") -> str:
             continue
         m = _ARXIV_RE.search(val) or _ARXIV_URL_RE.search(val)
         if m:
-            return clean_arxiv_id(m.group(1))
+            return clean_arxiv_id(m.group(1)), True
 
-    # 2. Hyperlinks auf den ersten beiden Seiten (vor References/Cutoff)
+    # 2. Eigener Randstempel (vor Links und Fließtext, die auch zitierte Arbeiten nennen)
+    for txt in raw.page_texts[:2]:
+        m = _ARXIV_STAMP_RE.search(txt)
+        if m:
+            return clean_arxiv_id(m.group(1)), True
+
+    if doi:
+        m_doi = _ARXIV_DOI_RE.match(clean_doi(doi))
+        if m_doi:
+            return clean_arxiv_id(m_doi.group(1)), False
+
+    # 3. Hyperlinks auf den ersten beiden Seiten (vor References/Cutoff)
     for links in raw.page_links[:2]:
         for link in links:
             uri = str(link.get("uri", ""))
@@ -768,16 +787,16 @@ def extract_arxiv_id(raw: _PdfRawInfo, doi: str = "") -> str:
                 continue
             m = _ARXIV_URL_RE.search(uri) or _ARXIV_RE.search(uri)
             if m:
-                return clean_arxiv_id(m.group(1))
+                return clean_arxiv_id(m.group(1)), False
 
-    # 3. Seiten-Text (Seite 1-2, vor Cutoff)
+    # 4. Seiten-Text (Seite 1-2, vor Cutoff)
     for txt in raw.page_texts[:2]:
         snippet = _slice_before_cutoff(txt)
         m = _ARXIV_RE.search(snippet) or _ARXIV_URL_RE.search(snippet)
         if m:
-            return clean_arxiv_id(m.group(1))
+            return clean_arxiv_id(m.group(1)), False
 
-    return ""
+    return "", False
 
 
 def _parse_arxiv_atom_xml(xml_str: str, arxiv_id: str) -> dict[str, Any] | None:
@@ -895,12 +914,21 @@ def fetch_arxiv_metadata(
 
 
 def extract_doi(raw: _PdfRawInfo) -> str:
-    """Sucht gezielt die eigene DOI des Artikels oder Buchs (inkl. Elsevier-PII-Konvertierung)."""
+    """Liefert die wahrscheinlichste eigene DOI des Artikels oder Buchs."""
+    return next((doi for doi, _trusted in _iter_doi_candidates(raw)), "")
+
+
+def _iter_doi_candidates(raw: _PdfRawInfo) -> Iterator[tuple[str, bool]]:
+    """Liefert mögliche eigene DOIs, wahrscheinlichste zuerst (inkl. Elsevier-PII-Konvertierung).
+
+    Der zweite Wert ist True, wenn die DOI aus den Metadaten der Datei stammt und damit sicher die eigene ist.
+    DOIs aus Links und Text können zu einer zitierten Arbeit gehören.
+    """
     # 1. XMP-Metadaten
     if raw.xmp.get("doi"):
         m = _DOI_RE.search(raw.xmp["doi"])
         if m:
-            return clean_doi(m.group(1))
+            yield clean_doi(m.group(1)), True
 
     # 2. PDF-Info-Felder (subject, keywords, title)
     for field_name in ("subject", "keywords", "title"):
@@ -908,7 +936,7 @@ def extract_doi(raw: _PdfRawInfo) -> str:
         if val:
             m = _DOI_RE.search(val)
             if m:
-                return clean_doi(m.group(1))
+                yield clean_doi(m.group(1)), True
 
     # 3. Hyperlinks auf Front-Seiten
     link_dois_by_page: list[list[str]] = []
@@ -948,11 +976,9 @@ def extract_doi(raw: _PdfRawInfo) -> str:
 
     if len(link_dois_by_page) >= 2:
         common = [d for d in link_dois_by_page[0] if d in link_dois_by_page[1]]
-        if common:
-            return common[0]
+        yield from ((d, False) for d in common)
     for page_dois in link_dois_by_page:
-        if page_dois:
-            return page_dois[0]
+        yield from ((d, False) for d in page_dois)
 
     # 4. Textsuche auf Front-Seiten (bei Büchern bis Seite 7 inkl. Impressum!)
     text_scan_pages = min(len(raw.page_texts), 7 if raw.page_count >= 40 else 2)
@@ -962,19 +988,16 @@ def extract_doi(raw: _PdfRawInfo) -> str:
         if m_broken:
             candidate = clean_doi(m_broken.group(1) + m_broken.group(2))
             if candidate:
-                return candidate
-        m = _DOI_RE.search(snippet)
-        if m:
+                yield candidate, False
+        for m in _DOI_RE.finditer(snippet):
             candidate = clean_doi(m.group(1))
             if candidate:
-                return candidate
+                yield candidate, False
 
     # 5. Klassische Elsevier/Academic-Press PII (z.B. 'PII: 0021-9797(81)90018-7' -> '10.1016/...')
     pii_doi = _extract_elsevier_pii_as_doi(raw)
     if pii_doi:
-        return pii_doi
-
-    return ""
+        yield pii_doi, True
 
 
 def fetch_crossref_metadata(
@@ -2044,6 +2067,8 @@ def extract_local_metadata(
     raw: _PdfRawInfo,
     custom_journals: dict[str, str] | None = None,
     doi: str = "",
+    *,
+    ignore_arxiv: bool = False,
 ) -> dict[str, Any]:
     """Extrahiert Metadaten rein lokal (XMP -> PDF Info -> Zitierzeilen -> Layout -> Buch-Impressum)."""
     year = ""
@@ -2146,7 +2171,7 @@ def extract_local_metadata(
                     break
 
     # 6. arXiv-Erkennung (neue '2401.12345' und klassische 'cond-mat/0110442v1' IDs)
-    arxiv_id = extract_arxiv_id(raw, doi=doi)
+    arxiv_id = "" if ignore_arxiv else extract_arxiv_id(raw, doi=doi)
     if arxiv_id and not journal_full:
         journal_full = "arXiv"
         pages = format_arxiv_article_id(arxiv_id)
@@ -2610,6 +2635,135 @@ def copy_main_metadata_to_si(
     return meta
 
 
+_MATCH_STOPWORDS = frozenset(
+    "the and for with from into onto via its are der die das und mit von für den des dem ein eine einer".split()
+)
+_REPLY_WORDS = frozenset({"comment", "comments", "reply", "response", "erratum", "corrigendum", "kommentar", "antwort"})
+_MATCH_CHAR_MAP = str.maketrans({"ß": "ss", "ø": "o", "Ø": "o", "ł": "l", "Ł": "l", "đ": "d", "æ": "ae", "Æ": "ae"})
+
+
+def _match_tokens(text: str) -> list[str]:
+    """Zerlegt Text für den Vergleich in Wörter: ohne Akzente, Ligaturen, Trennstriche und Großschreibung."""
+    joined = re.sub(r"(?<=\w)[-\u00ad\u2010]\s*\n\s*(?=\w)", "", text)
+    plain = unicodedata.normalize("NFKD", joined.translate(_MATCH_CHAR_MAP))
+    plain = "".join(ch for ch in plain if not unicodedata.combining(ch))
+    return re.findall(r"[^\W_]+", plain.lower())
+
+
+def _title_in_tokens(title: str, tokens: list[str]) -> bool:
+    """Prüft, ob der Titel (auch leicht abweichend geschrieben) zusammenhängend im Text steht."""
+    title_tokens = _match_tokens(title)
+    if not title_tokens:
+        return False
+    compact_title = "".join(title_tokens)
+    is_reply = bool(_REPLY_WORDS & set(title_tokens[:3]))
+
+    def _quoted_in_reply(start: int) -> bool:
+        # "Comment on '<Titel>'" enthält den Titel der kommentierten Arbeit, ist aber eine andere Arbeit
+        return not is_reply and bool(_REPLY_WORDS & set(tokens[max(0, start - 3) : start]))
+
+    # 1. Wörtlich, unabhängig von Leerzeichen ("Fe 3 O 4" = "Fe3O4")
+    if len(compact_title) >= 8:
+        pos = "".join(tokens).find(compact_title)
+        if pos >= 0:
+            length = 0
+            for idx, tok in enumerate(tokens):
+                length += len(tok)
+                if length > pos:
+                    return not _quoted_in_reply(idx)
+
+    # 2. Mindestens 70 % der wichtigen Wörter innerhalb eines titelgroßen Ausschnitts
+    wanted = {t for t in title_tokens if len(t) >= 3 and t not in _MATCH_STOPWORDS}
+    if len(wanted) < 3:
+        return False
+    window = int(len(title_tokens) * 1.5) + 3
+    needed = math.ceil(len(wanted) * 0.7)
+    counts: dict[str, int] = {}
+    for idx, tok in enumerate(tokens):
+        if tok in wanted:
+            counts[tok] = counts.get(tok, 0) + 1
+        old = tokens[idx - window] if idx >= window else ""
+        if old in counts:
+            counts[old] -= 1
+            if not counts[old]:
+                del counts[old]
+        if len(counts) >= needed:
+            first = next(i for i in range(max(0, idx - window + 1), idx + 1) if tokens[i] in counts)
+            return not _quoted_in_reply(first)
+    return False
+
+
+def _author_in_tokens(author: str, tokens: list[str]) -> bool:
+    name_tokens = _match_tokens(author)
+    if not name_tokens:
+        return False
+    variants = {"".join(name_tokens)}
+    variants.add("".join(_match_tokens(re.sub(r"[äöü]", lambda m: {"ä": "ae", "ö": "oe", "ü": "ue"}[m.group()], author.lower()))))
+    token_set = set(tokens)
+    if variants & token_set or set(name_tokens) <= token_set:
+        return True
+    # Zerlegte Akzente ("M¨uller" -> "m", "uller"); bei kurzen Namen wäre das zu unscharf
+    compact = "".join(tokens)
+    return any(len(v) >= 5 and v in compact for v in variants)
+
+
+def _compare_online_record(record: dict[str, Any], raw: _PdfRawInfo) -> str:
+    """Vergleicht einen Online-Treffer mit den ersten Seiten der PDF: "match", "partial" oder "mismatch"."""
+    title = clean_raw_title(record.get("full_title") or "")
+    author = record.get("first_author") or ""
+    # Ohne lesbaren Text (Scan) oder ohne Vergleichsdaten ist keine Aussage möglich
+    if raw.total_front_chars < 200 or not title:
+        return "match"
+    page_limit = len(raw.page_texts) if len(raw.page_texts) > 3 else (3 if raw.is_cover_page else 2)
+    tokens = _match_tokens("\n".join(_slice_before_cutoff(p) for p in raw.page_texts[:page_limit]))
+    title_found = _title_in_tokens(title, tokens)
+    author_found = _author_in_tokens(author, tokens)
+    if title_found and (author_found or not author or record.get("doc_type") == "book"):
+        return "match"
+    return "partial" if (title_found or author_found) else "mismatch"
+
+
+_MAX_DOI_LOOKUPS = 3
+
+
+def _lookup_own_doi(
+    raw: _PdfRawInfo,
+    settings: AppSettings,
+    config_store: ConfigStore | None,
+) -> tuple[str, dict[str, Any] | None, str]:
+    """Sucht unter den DOIs der PDF die eigene und fragt sie bei Crossref ab.
+
+    Rückgabe: (DOI, Crossref-Daten, Urteil). Das Urteil ist "match", "partial" oder "mismatch" (Daten der ersten
+    DOI, die weder in Titel noch in Autor zur PDF passen) bzw. "" ohne Crossref-Daten.
+    """
+    candidates: dict[str, bool] = {}
+    for doi, trusted in _iter_doi_candidates(raw):
+        candidates.setdefault(doi, trusted)
+        if len(candidates) >= _MAX_DOI_LOOKUPS:
+            break
+    first_doi = next(iter(candidates), "")
+    if not settings.online_doi_lookup:
+        return first_doi, None, ""
+
+    fallback: tuple[str, dict[str, Any] | None, str] | None = None
+    for doi, trusted in candidates.items():
+        if _ARXIV_DOI_RE.match(doi):
+            # arXiv-DOIs beantwortet die arXiv-Abfrage; dort wird ebenfalls verglichen
+            fallback = fallback or (doi, None, "")
+            continue
+        record = fetch_crossref_metadata(doi, timeout=settings.crossref_timeout, config_store=config_store)
+        if not record:
+            if doi == first_doi:
+                return doi, None, ""
+            continue
+        verdict = "match" if trusted else _compare_online_record(record, raw)
+        if verdict == "match":
+            return doi, record, verdict
+        if fallback is None or (fallback[2] == "mismatch" and verdict == "partial"):
+            fallback = (doi, record, verdict)
+    return fallback or (first_doi, None, "")
+
+
 def extract_fast_stage(
     pdf_path: Path,
     settings: AppSettings,
@@ -2624,32 +2778,34 @@ def extract_fast_stage(
     KI-Bedarf liefern sofort eine nutzbare Vorschau + kompakten Front-Matter-Text (~2,5 KB) für Stufe 2.
     """
     raw = _read_pdf_raw(pdf_path)
-    doi = extract_doi(raw)
-    arxiv_id = extract_arxiv_id(raw, doi=doi)
-    is_arxiv_doi = bool(doi and _ARXIV_DOI_RE.match(clean_doi(doi)))
-
+    is_supplemental = detect_is_supplemental(raw, pdf_path)
+    doi, crossref_data, doi_verdict = _lookup_own_doi(raw, settings, config_store)
+    arxiv_id, arxiv_is_own = _find_arxiv_id(raw, doi=doi)
     local_data = extract_local_metadata(raw, custom_journals=custom_journals, doi=doi)
     has_local_journal_cite = bool(local_data["journal_full"] and local_data["volume"])
-    is_supplemental = detect_is_supplemental(raw, pdf_path)
 
-    crossref_data: dict[str, Any] | None = None
-    if doi and not is_arxiv_doi and settings.online_doi_lookup:
-        crossref_data = fetch_crossref_metadata(
-            doi,
-            timeout=settings.crossref_timeout,
-            config_store=config_store,
-        )
+    # Gehört die DOI zu einer zitierten Arbeit, gelten die lokalen Angaben. Fehlen diese (oder ist es eine SI,
+    # deren DOI das Hauptpaper meint), bleiben die Online-Daten mit Warnung.
+    has_local_identity = bool(local_data["full_title"] and local_data["first_author"])
+    foreign_id_ignored = False
+    if doi_verdict == "mismatch" and has_local_identity and not is_supplemental:
+        crossref_data = None
+        doi = ""
+        foreign_id_ignored = True
+        local_data = extract_local_metadata(raw, custom_journals=custom_journals)
+    online_match_unsure = bool(crossref_data) and doi_verdict != "match"
+    if crossref_data:
         # Schutz: Nur bei echten Büchern (mit ISBN und ohne Journal-Deckblatt/-Zitierzeile) darf
         # eine zitierte Paper-DOI im Vorwort das Buch nicht überschreiben. Lange Review-Paper (z. B. 141 S.) bleiben Paper!
         if (
-            crossref_data
-            and raw.page_count >= 50
+            raw.page_count >= 50
             and crossref_data.get("doc_type") != "book"
             and bool(local_data.get("isbns"))
             and not has_local_journal_cite
             and not raw.is_cover_page
         ):
             crossref_data = None
+            online_match_unsure = False
 
     # --- Supplemental Information: Automatisches Koppeln mit Hauptpaper im selben Ordner ---
     paired_main: Path | None = None
@@ -2693,6 +2849,7 @@ def extract_fast_stage(
     has_academic_content = _has_academic_or_thesis_markers(raw)
     has_hard_academic_anchor = bool(
         doi
+        or foreign_id_ignored
         or local_data.get("arxiv_id")
         or local_data["isbn"]
         or has_local_journal_cite
@@ -2809,6 +2966,15 @@ def extract_fast_stage(
             timeout=settings.crossref_timeout,
             config_store=config_store,
         )
+    if arxiv_id and not arxiv_is_own and not is_book and not crossref_data:
+        # ID stammt aus Link oder Fließtext und kann eine zitierte Arbeit meinen
+        verdict = _compare_online_record(arxiv_data, raw) if arxiv_data else "partial"
+        if verdict == "mismatch" and has_local_identity and not is_supplemental:
+            arxiv_data = None
+            foreign_id_ignored = True
+            local_data = extract_local_metadata(raw, custom_journals=custom_journals, doi=doi, ignore_arxiv=True)
+        elif verdict != "match":
+            online_match_unsure = bool(arxiv_data) or local_data["journal_full"] == "arXiv"
 
     # Stufe 1b: Bei Büchern ohne vollständigen Crossref-Treffer per ISBN nachschlagen (DNB / Open Library)
     crossref_incomplete_book = bool(
@@ -2898,7 +3064,9 @@ def extract_fast_stage(
         edition = local_data["edition"]
         full_title = local_data["full_title"]
         abstract = pdf_abstract
-        if raw.xmp:
+        if foreign_id_ignored:
+            source = "Heuristik (DOI/arXiv-ID gehört zu anderer Arbeit)"
+        elif raw.xmp:
             source = "PDF-Metadaten (Offline)"
         elif doi and settings.online_doi_lookup:
             source = "Heuristik (Crossref nicht erreichbar)"
@@ -2941,6 +3109,7 @@ def extract_fast_stage(
         language=doc_language,
         page_count=raw.page_count,
         no_text_layer=no_text_layer,
+        online_match_unsure=online_match_unsure,
         is_supplemental=is_supplemental,
         paired_main_path=str(paired_main) if paired_main else "",
         title=rule_title,

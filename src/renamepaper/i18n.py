@@ -84,6 +84,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_meta_msg": "Keine Metadaten erkannt – bitte manuell bearbeiten",
         "no_text_layer_msg": "Gescannte PDF ohne Textlayer (OCR erforderlich) – bitte manuell bearbeiten",
         "no_text_layer_warn": "Kein Textlayer (OCR nötig)",
+        "online_match_unsure": "DOI/arXiv-ID gehört evtl. zu einer anderen Arbeit, Angaben bitte prüfen",
         "ai_token_limit_shortened": "KI-Token-Limit erreicht: nur ein Teil des PDF-Texts ausgewertet",
         "ai_token_limit_failed": "KI-Token-Limit erreicht: KI-Ergebnis fehlt oder ist unvollständig, Name bitte prüfen",
         "already_matching": "{source} · Name bereits passend",
@@ -447,6 +448,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_meta_msg": "No metadata detected – please edit manually",
         "no_text_layer_msg": "Scanned PDF without text layer (OCR required) – please edit manually",
         "no_text_layer_warn": "No text layer (OCR required)",
+        "online_match_unsure": "DOI/arXiv ID may belong to a different work, please check the values",
         "ai_token_limit_shortened": "AI token limit reached: only part of the PDF text was analyzed",
         "ai_token_limit_failed": "AI token limit reached: AI result missing or incomplete, please check the name",
         "already_matching": "{source} · Filename already matches",
@@ -805,6 +807,7 @@ def localize_source(lang: str, source: str) -> str:
         ("DB-Sitzplatzreservierung", "DB Seat Reservation"),
         ("DB-Ticket", "DB Ticket"),
         ("Heuristik (Crossref nicht erreichbar)", "Heuristic (Crossref unreachable)"),
+        ("Heuristik (DOI/arXiv-ID gehört zu anderer Arbeit)", "Heuristic (DOI/arXiv ID belongs to another work)"),
         ("Heuristik (Offline)", "Heuristic (Offline)"),
         ("PDF-Metadaten (Offline)", "PDF Metadata (Offline)"),
         ("Manuell", "Manual"),
@@ -835,11 +838,20 @@ def format_token_limit_warning(lang: str, state: str) -> str:
     return tr(lang, f"ai_token_limit_{state}") if state else ""
 
 
+def format_review_hints(lang: str, meta: PaperMetadata) -> str:
+    """Hinweise, die unabhängig von fehlenden Feldern eine Prüfung durch den Nutzer verlangen."""
+    parts = (
+        tr(lang, "online_match_unsure") if meta.online_match_unsure else "",
+        format_token_limit_warning(lang, meta.ai_token_limit),
+    )
+    return " · ".join(p for p in parts if p)
+
+
 def format_metadata_warnings(lang: str, meta: PaperMetadata) -> str:
-    """Fasst fehlende Felder und Token-Limit-Hinweis für Tabelle und Dialoge zusammen."""
+    """Fasst fehlende Felder und Prüfhinweise für Tabelle und Dialoge zusammen."""
     parts = (
         format_missing_warning(lang, meta.missing_fields, meta.doc_type),
-        format_token_limit_warning(lang, meta.ai_token_limit),
+        format_review_hints(lang, meta),
     )
     return " · ".join(p for p in parts if p)
 
