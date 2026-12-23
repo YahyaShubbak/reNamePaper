@@ -731,8 +731,8 @@ def test_multiselect_and_delete_from_disk_with_confirmation(tmp_path: Path, monk
     # Sicherheits-Guard: Nicht-PDFs dürfen niemals gelöscht werden
     txt = tmp_path / "notes.txt"
     txt.write_text("keep", encoding="utf-8")
-    ok_txt, _ = mw_mod._delete_pdf_from_disk(txt)
-    assert ok_txt is False
+    outcome, _ = mw_mod._delete_pdf_from_disk(txt)
+    assert outcome == "error"
     assert txt.exists()
 
     # 1) Warnung abgebrochen -> Dateien bleiben auf Datenträger UND in Liste
@@ -743,9 +743,10 @@ def test_multiselect_and_delete_from_disk_with_confirmation(tmp_path: Path, monk
 
     # 2) Warnung bestätigt -> nur ausgewählte PDFs werden gelöscht und aus Liste + Undo-Stack entfernt
     win.undo_stack.append([(pdfs[0], tmp_path / "old_0.pdf"), (pdfs[1], tmp_path / "old_1.pdf")])
-    # moveToTrash im Test auf direktes unlink-Fallback prüfen (ohne echten Benutzer-Papierkorb zu füllen)
+    # Ohne den echten Papierkorb des Benutzers zu füllen: Papierkorb scheitert, endgültiges Löschen wird bestätigt
     monkeypatch.setattr(mw_mod.QFile, "moveToTrash", staticmethod(lambda _p: False))
     monkeypatch.setattr(win, "_confirm_delete_from_disk", lambda targets: len(targets) == 2)
+    monkeypatch.setattr(win, "_confirm_permanent_delete", lambda targets: len(targets) == 2)
     win._delete_rows_from_disk([0, 2])
 
     assert not pdfs[0].exists()

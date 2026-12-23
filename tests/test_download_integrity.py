@@ -105,7 +105,7 @@ def test_trusted_and_relative_redirects_work(server, tmp_path):
 
 def test_redirect_loop_ends(server, tmp_path):
     server.redirects = {URL: URL}
-    with pytest.raises(RuntimeError, match="Weiterleitungen"):
+    with pytest.raises(RuntimeError, match="Too many redirects"):
         _stream_download(URL, tmp_path / "datei")
 
 
@@ -151,7 +151,7 @@ def test_changed_or_short_file_on_server_is_rejected(server, tmp_path):
 
 def test_dropped_connection_keeps_part_for_resume(server, tmp_path):
     server.cut_after = 3000
-    with pytest.raises(RuntimeError, match="Verbindung abgebrochen"):
+    with pytest.raises(RuntimeError, match="Connection lost"):
         _get(tmp_path / "datei")
     assert (tmp_path / "datei.part").stat().st_size == 3000
     assert _get(tmp_path / "datei").read_bytes() == DATA

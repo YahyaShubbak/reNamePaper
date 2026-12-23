@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 import ctypes
 import os
@@ -46,10 +47,13 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..applog import describe_error, log
 from ..config import ConfigStore
+from ..errors import user_message
 from ..extractor import copy_main_metadata_to_si, extract_paper_metadata
 from ..file_lock import (
     format_lock_message,
+    is_file_locked,
     get_locking_processes_many,
     suggest_unique_target,
     try_rename_pdf,
@@ -290,33 +294,39 @@ def _path_exists_safe(p: Path) -> bool:
     return False
 
 
-def _delete_pdf_from_disk(path: Path) -> tuple[bool, str]:
-    """Löscht eine einzelne PDF-Datei sicher vom Datenträger (bevorzugt Papierkorb, sonst unlink)."""
+def _delete_pdf_from_disk(path: Path, *, permanent: bool = False, lang: str = "de") -> tuple[str, str]:
+    """Verschiebt eine PDF in den Papierkorb; nur mit `permanent` wird sie endgültig gelöscht.
+
+    Rückgabe: ("deleted" | "no_trash" | "error", Meldung).
+    """
     if path.suffix.lower() != ".pdf":
-        return False, "Only PDF files can be deleted."
+        return "error", tr(lang, "del_err_not_pdf")
     io_p = path if path.exists() else _win_io_path(path)
     if not _path_exists_safe(path):
-        return True, ""
+        return "deleted", ""
     try:
         if io_p.is_dir() or not io_p.is_file():
-            return False, "Target is not a regular PDF file."
+            return "error", tr(lang, "del_err_not_pdf")
+        if permanent:
+            io_p.unlink()
+            return "deleted", ""
     except OSError as exc:
-        return False, str(exc)
+        return "error", user_message(exc, lang)
 
-    # 1) Zuerst sauber in den System-Papierkorb verschieben (Windows Recycle Bin / Linux Trash / macOS Trash)
     trash_arg = _win_strip_extended_prefix(path) if sys.platform == "win32" else str(path)
     try:
         if QFile.moveToTrash(trash_arg) and not _path_exists_safe(path):
-            return True, ""
-    except Exception:
-        pass
-
-    # 2) Fallback (z. B. Netzlaufwerke / Cloud-Laufwerke ohne Papierkorb): direktes Löschen
-    try:
-        io_p.unlink()
-        return True, ""
-    except OSError as exc:
-        return False, str(exc)
+            return "deleted", ""
+    except Exception as exc:
+        log.warning("Papierkorb nicht verfügbar: %s", describe_error(exc))
+    # Fehlende Rechte oder eine geöffnete Datei behebt auch endgültiges Löschen nicht
+    if sys.platform == "win32":
+        locked, procs = is_file_locked(path)
+        if locked:
+            return "error", format_lock_message(procs, lang=lang) if procs else tr(lang, "del_err_denied")
+    elif not os.access(path.parent, os.W_OK):
+        return "error", tr(lang, "del_err_denied")
+    return "no_trash", ""
 
 
 def _is_valid_pdf_filename(name: str) -> bool:
@@ -538,6 +548,8 @@ class MainWindow(QMainWindow):
         self.undo_stack: list[list[tuple[Path, Path]]] = []
         self._table_updating = False
         self._drag_accepted = False
+        self._closing_event = threading.Event()
+        self._save_failure_shown = False
         self._last_sched_state: tuple[int, int, int, str, SystemResources | None, bool] = (0, 0, 0, "fast", None, False)
 
         # Adaptiver zweistufiger Analyse-Scheduler (Fast Lane + AI Lane + RAM/CPU-Steuerung + Idle-Unload)
@@ -565,8 +577,6 @@ class MainWindow(QMainWindow):
         # Einstellungen laufender Hintergrundaktionen: „Online aus“ muss auch für sie sofort gelten
         self._background_settings: list[AppSettings] = []
         self._scans_running = 0
-        self._closing_event = threading.Event()
-
         if self.settings.always_on_top:
             self.ontop_cb.setChecked(True)
 
@@ -593,6 +603,24 @@ class MainWindow(QMainWindow):
 
     def _t(self, key: str, **kwargs) -> str:
         return tr(self.lang, key, **kwargs)
+
+    def _save(self, action: Callable[[], None]) -> None:
+        """Führt eine Speicheraktion aus. Scheitert sie (z. B. Datenträger voll), läuft die App weiter.
+
+        Der Hinweis erscheint nur einmal, bis das Speichern wieder klappt.
+        """
+        try:
+            action()
+        except OSError as exc:
+            log.error("Speichern fehlgeschlagen: %s", describe_error(exc))
+            if not self._save_failure_shown and not self._closing_event.is_set():
+                self._save_failure_shown = True
+                message = self._t(
+                    "save_err_body", folder=self.config_store.config_dir, reason=user_message(exc, self.lang)
+                )
+                QTimer.singleShot(0, self, lambda: QMessageBox.warning(self, self._t("save_err_title"), message))
+        else:
+            self._save_failure_shown = False
 
     def _apply_global_style(self) -> None:
         theme = normalize_theme(self.settings.theme)
@@ -802,7 +830,7 @@ class MainWindow(QMainWindow):
 
     def _on_toggle_language(self) -> None:
         self.settings.language = "en" if self.lang == "de" else "de"
-        self.config_store.save_settings(self.settings)
+        self._save(lambda: self.config_store.save_settings(self.settings))
         self._apply_language()
 
     def _apply_language(self) -> None:
@@ -1076,11 +1104,7 @@ class MainWindow(QMainWindow):
             j_full = (metadata.journal_full or metadata.journal).strip()
             j_abbr = metadata.journal.strip()
             if j_full and j_abbr:
-                updated_map, added = self.config_store.add_journal_if_missing(
-                    j_full, j_abbr, existing=self.custom_journals
-                )
-                if added:
-                    self.custom_journals = updated_map
+                self._save(lambda: self._learn_journal(j_full, j_abbr))
         item.metadata = metadata
         self._apply_current_format(item)
         # Falls SI mit einem bereits geladenen & fertigen Hauptpaper verknüpft ist, exakt dessen Titel/Metadaten übernehmen
@@ -1110,6 +1134,13 @@ class MainWindow(QMainWindow):
         if not item.metadata.is_supplemental:
             self._sync_paired_si_items(item)
         self._update_summary_and_buttons()
+
+    def _learn_journal(self, full_name: str, abbreviation: str) -> None:
+        updated_map, added = self.config_store.add_journal_if_missing(
+            full_name, abbreviation, existing=self.custom_journals
+        )
+        if added:
+            self.custom_journals = updated_map
 
     @staticmethod
     def _same_path(a: Path | str, b: Path | str) -> bool:
@@ -1664,20 +1695,6 @@ class MainWindow(QMainWindow):
         self._populate_row(row, item)
         self._update_summary_and_buttons()
 
-    def _toggle_doc_type(self, row: int) -> None:
-        item = self.items[row]
-        item.metadata.doc_type = (
-            DocumentType.PAPER if item.metadata.doc_type == DocumentType.BOOK else DocumentType.BOOK
-        )
-        item.metadata.warnings_ignored = False
-        item.target_filename = (
-            build_filename(item.metadata, self.settings, parent_dir=item.current_path.parent)
-            or item.current_path.name
-        )
-        self._recompute_item_status(item)
-        self._populate_row(row, item)
-        self._update_summary_and_buttons()
-
     def _toggle_supplemental(self, row: int) -> None:
         item = self.items[row]
         item.metadata.is_supplemental = not item.metadata.is_supplemental
@@ -2109,10 +2126,7 @@ class MainWindow(QMainWindow):
             for it in self.items
             if it.status == RenameStatus.LOCKED_PENDING
         ]
-        try:
-            self.config_store.save_pending_renames(pending)
-        except OSError:
-            pass
+        self._save(lambda: self.config_store.save_pending_renames(pending))
 
     def _restore_pending_renames(self) -> None:
         saved = self.config_store.load_pending_renames()
@@ -2210,22 +2224,29 @@ class MainWindow(QMainWindow):
 
     def _confirm_delete_from_disk(self, targets: list[PaperItem]) -> bool:
         """Zeigt eine ausdrückliche Warnung vor dem Löschen vom Datenträger (Standard-Button: Abbrechen)."""
+        return self._ask_delete(targets, "del_disk")
+
+    def _confirm_permanent_delete(self, targets: list[PaperItem]) -> bool:
+        """Fragt gesondert nach, wenn Dateien nicht in den Papierkorb passen und endgültig weg wären."""
+        return self._ask_delete(targets, "del_perm")
+
+    def _ask_delete(self, targets: list[PaperItem], prefix: str) -> bool:
         if len(targets) == 1:
             preview = f"• {targets[0].current_path.name}\n({targets[0].current_path.parent})"
-            headline = self._t("del_disk_text_one")
+            headline = self._t(f"{prefix}_text_one")
         else:
             lines = [f"• {it.current_path.name}" for it in targets[:8]]
             if len(targets) > 8:
                 lines.append(self._t("warn_dialog_more", n=len(targets) - 8))
             preview = "\n".join(lines)
-            headline = self._t("del_disk_text_many", n=len(targets))
+            headline = self._t(f"{prefix}_text_many", n=len(targets))
 
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle(self._t("del_disk_title"))
+        box.setWindowTitle(self._t(f"{prefix}_title"))
         box.setText(headline)
-        box.setInformativeText(self._t("del_disk_body", files=preview))
-        delete_btn = box.addButton(self._t("del_disk_confirm_btn"), QMessageBox.ButtonRole.DestructiveRole)
+        box.setInformativeText(self._t(f"{prefix}_body", files=preview))
+        delete_btn = box.addButton(self._t(f"{prefix}_confirm_btn"), QMessageBox.ButtonRole.DestructiveRole)
         cancel_btn = box.addButton(self._t("btn_cancel"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(cancel_btn)
         box.setEscapeButton(cancel_btn)
@@ -2240,22 +2261,36 @@ class MainWindow(QMainWindow):
         if not self._confirm_delete_from_disk(targets):
             return
 
+        deleted: list[PaperItem] = []
+        without_trash: list[PaperItem] = []
         failed: list[str] = []
-        deleted_keys: set[str] = set()
 
-        for r in reversed(valid):
-            item = self.items[r]
+        def delete(items: list[PaperItem], *, permanent: bool) -> None:
+            for item in items:
+                outcome, err = _delete_pdf_from_disk(item.current_path, permanent=permanent, lang=self.lang)
+                if outcome == "deleted":
+                    deleted.append(item)
+                elif outcome == "no_trash":
+                    without_trash.append(item)
+                else:
+                    failed.append(f"• {item.current_path.name}: {err}")
+
+        delete(targets, permanent=False)
+        if without_trash and self._confirm_permanent_delete(without_trash):
+            delete(without_trash, permanent=True)
+
+        deleted_keys: set[str] = set()
+        for item in deleted:
+            try:
+                deleted_keys.add(os.path.normcase(str(item.current_path.resolve())))
+            except OSError:
+                deleted_keys.add(os.path.normcase(os.path.abspath(str(item.current_path))))
             self.scheduler.remove_item(item.id)
-            ok, err = _delete_pdf_from_disk(item.current_path)
-            if ok:
-                try:
-                    deleted_keys.add(os.path.normcase(str(item.current_path.resolve())))
-                except OSError:
-                    deleted_keys.add(os.path.normcase(os.path.abspath(str(item.current_path))))
-                self.items.pop(r)
-                self.table.removeRow(r)
-            else:
-                failed.append(f"• {item.current_path.name}: {err}")
+            # Während der Rückfrage kann sich die Tabelle geändert haben
+            row, _ = self._find_item(item.id)
+            if row is not None:
+                self.items.pop(row)
+                self.table.removeRow(row)
 
         # Gelöschte Dateien aus dem Undo-Stack entfernen
         if deleted_keys and self.undo_stack:
@@ -2312,11 +2347,11 @@ class MainWindow(QMainWindow):
     def _on_online_toggled(self, checked: bool) -> None:
         self.settings.online_doi_lookup = checked
         self._push_settings_to_running_jobs()
-        self.config_store.save_settings(self.settings)
+        self._save(lambda: self.config_store.save_settings(self.settings))
 
     def _on_always_on_top_toggled(self, checked: bool) -> None:
         self.settings.always_on_top = checked
-        self.config_store.save_settings(self.settings)
+        self._save(lambda: self.config_store.save_settings(self.settings))
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, checked)
         self.show()
 
@@ -2338,8 +2373,8 @@ class MainWindow(QMainWindow):
             self.settings, edited_journals = dlg.get_results()
             self.custom_journals = {**learned, **edited_journals}
             self.settings.theme = normalize_theme(self.settings.theme)
-            self.config_store.save_settings(self.settings)
-            self.config_store.save_custom_journals(self.custom_journals)
+            self._save(lambda: self.config_store.save_settings(self.settings))
+            self._save(lambda: self.config_store.save_custom_journals(self.custom_journals))
             self.online_cb.blockSignals(True)
             self.online_cb.setChecked(self.settings.online_doi_lookup)
             self.online_cb.blockSignals(False)

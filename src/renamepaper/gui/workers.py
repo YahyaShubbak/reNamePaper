@@ -8,19 +8,15 @@ from PySide6.QtCore import QObject, QRunnable, Signal
 
 from ..applog import describe_error, log
 from ..config import ConfigStore
+from ..errors import user_message
 from ..extractor import (
     FastExtractionResult,
     enrich_with_ai_stage,
     extract_fast_stage,
-    extract_paper_metadata,
 )
 from ..formatter import build_filename
+from ..i18n import norm_lang, tr
 from ..models import AppSettings, PaperMetadata
-
-
-class AnalysisSignals(QObject):
-    finished = Signal(str, object, str)  # item_id, PaperMetadata, target_filename
-    failed = Signal(str, str)            # item_id, error_message
 
 
 class FastStageSignals(QObject):
@@ -31,6 +27,12 @@ class FastStageSignals(QObject):
 class AiStageSignals(QObject):
     finished = Signal(int, str, object, str)  # generation, item_id, PaperMetadata, target_filename
     failed = Signal(int, str, str)            # generation, item_id, error_message
+
+
+def _failure_message(exc: Exception, settings: AppSettings) -> str:
+    log.error("Analyse fehlgeschlagen: %s", describe_error(exc))
+    lang = norm_lang(settings.language)
+    return tr(lang, "analysis_failed", reason=user_message(exc, lang))
 
 
 class FastAnalyzeWorker(QRunnable):
@@ -65,8 +67,7 @@ class FastAnalyzeWorker(QRunnable):
             target_name = build_filename(fast_res.metadata, self.settings, parent_dir=self.pdf_path.parent)
             self.signals.finished.emit(self.generation, self.item_id, fast_res, target_name)
         except Exception as exc:
-            log.error("Analyse fehlgeschlagen: %s", describe_error(exc))
-            self.signals.failed.emit(self.generation, self.item_id, f"Analyse fehlgeschlagen: {exc}")
+            self.signals.failed.emit(self.generation, self.item_id, _failure_message(exc, self.settings))
 
 
 class AiEnrichWorker(QRunnable):
@@ -104,39 +105,4 @@ class AiEnrichWorker(QRunnable):
             target_name = build_filename(meta, self.settings, parent_dir=self.pdf_path.parent)
             self.signals.finished.emit(self.generation, self.item_id, meta, target_name)
         except Exception as exc:
-            log.error("Analyse fehlgeschlagen: %s", describe_error(exc))
-            self.signals.failed.emit(self.generation, self.item_id, f"KI-Analyse fehlgeschlagen: {exc}")
-
-
-class AnalyzePdfWorker(QRunnable):
-    """Abwärtskompatibler Einzel-Worker für vollständige Analyse (Stufe 1 + 2)."""
-
-    def __init__(
-        self,
-        item_id: str,
-        pdf_path: Path,
-        settings: AppSettings,
-        custom_journals: dict[str, str],
-        config_store: ConfigStore,
-    ) -> None:
-        super().__init__()
-        self.item_id = item_id
-        self.pdf_path = Path(pdf_path)
-        self.settings = settings
-        self.custom_journals = dict(custom_journals)
-        self.config_store = config_store
-        self.signals = AnalysisSignals()
-
-    def run(self) -> None:
-        try:
-            meta: PaperMetadata = extract_paper_metadata(
-                self.pdf_path,
-                settings=self.settings,
-                custom_journals=self.custom_journals,
-                config_store=self.config_store,
-            )
-            target_name = build_filename(meta, self.settings, parent_dir=self.pdf_path.parent)
-            self.signals.finished.emit(self.item_id, meta, target_name)
-        except Exception as exc:
-            log.error("Analyse fehlgeschlagen: %s", describe_error(exc))
-            self.signals.failed.emit(self.item_id, f"Analyse fehlgeschlagen: {exc}")
+            self.signals.failed.emit(self.generation, self.item_id, _failure_message(exc, self.settings))

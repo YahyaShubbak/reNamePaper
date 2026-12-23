@@ -45,9 +45,6 @@ DOCUMENT_CORE_FIELDS: tuple[str, ...] = (
     "title",
 )
 
-# Kompatibilitäts-Alias
-CORE_FIELDS = PAPER_CORE_FIELDS
-
 _LEGACY_FIELD_ORDERS: dict[str, tuple[str, ...]] = {
     "year_first": ("year", "first_author", "journal", "volume", "pages", "title"),
     "author_first": ("first_author", "year", "journal", "volume", "pages", "title"),

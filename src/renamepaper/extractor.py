@@ -25,6 +25,7 @@ import requests
 from . import __version__
 from .applog import describe_error, log
 from .config import ConfigStore
+from .errors import PdfReadError
 from .file_lock import win_io_path
 from .formatter import detect_document_language
 from .journals import abbreviate_journal
@@ -620,11 +621,28 @@ def _open_pdf_doc(pdf_path: Path):
     """Öffnet eine PDF-Datei sicher über PyMuPDF (auch bei langen Windows-Pfaden >= 255 Zeichen)."""
     io_path = win_io_path(pdf_path)
     try:
-        return pymupdf.open(io_path)
-    except Exception:
-        if io_path != pdf_path:
-            return pymupdf.open(stream=io_path.read_bytes(), filetype="pdf")
-        raise
+        with open(io_path, "rb") as handle:
+            if not handle.read(1):
+                raise PdfReadError(de="Die Datei ist leer (0 Byte).", en="The file is empty (0 bytes).")
+    except FileNotFoundError as exc:
+        raise PdfReadError(de="Die Datei wurde nicht gefunden.", en="The file was not found.") from exc
+    except PermissionError as exc:
+        raise PdfReadError(de="Kein Zugriff auf die Datei.", en="Access to the file was denied.") from exc
+    try:
+        try:
+            doc = pymupdf.open(io_path)
+        except Exception:
+            if io_path == pdf_path:
+                raise
+            doc = pymupdf.open(stream=io_path.read_bytes(), filetype="pdf")
+    except Exception as exc:
+        raise PdfReadError(
+            de="Die Datei ist beschädigt oder keine PDF.", en="The file is damaged or not a PDF."
+        ) from exc
+    if doc.needs_pass:
+        doc.close()
+        raise PdfReadError(de="Die PDF ist passwortgeschützt.", en="The PDF is password-protected.")
+    return doc
 
 
 def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:

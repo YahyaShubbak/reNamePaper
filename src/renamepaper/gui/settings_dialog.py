@@ -33,8 +33,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..applog import log_dir
+from ..applog import describe_error, log, log_dir
 from ..config import get_config_dir
+from ..errors import user_message
 from ..formatter import build_filename, format_si_suffix
 from ..i18n import norm_lang, tr
 from ..local_llm import (
@@ -580,7 +581,8 @@ class _ModelDownloadThread(QThread):
             self.failed.emit("Download cancelled." if self.lang == "en" else "Download abgebrochen.")
         except Exception as exc:
             prefix = "Download failed" if self.lang == "en" else "Download fehlgeschlagen"
-            self.failed.emit(f"{prefix}: {exc}")
+            log.error("Download fehlgeschlagen: %s", describe_error(exc))
+            self.failed.emit(f"{prefix}: {user_message(exc, self.lang)}")
 
 
 # Gestartete Downloads bleiben hier referenziert, bis ihr Thread wirklich beendet ist: Nach einem Abbruch kann er
@@ -1390,7 +1392,7 @@ class SettingsDialog(QDialog):
                 path.unlink(missing_ok=True)
                 self.settings.local_llm_model_path = ""
             except OSError as exc:
-                QMessageBox.warning(self, self._t("set_del_err_title"), str(exc))
+                QMessageBox.warning(self, self._t("set_del_err_title"), user_message(exc, self.lang))
             self._update_llm_labels()
             self._refresh_model_status()
 

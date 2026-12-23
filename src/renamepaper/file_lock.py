@@ -14,6 +14,7 @@ import sys
 import uuid
 
 from .applog import describe_error, log
+from .errors import UserError
 
 if sys.platform == "win32":
     from ctypes import wintypes
@@ -347,7 +348,35 @@ def suggest_unique_target(target: Path) -> Path:
         candidate = parent / f"{stem} ({counter}){suffix}"
         if not os.path.lexists(win_io_path(candidate)):
             return candidate
-    raise RuntimeError(f"Konnte keinen eindeutigen Zieldateinamen fuer {target.name} erzeugen.")
+    raise UserError(
+        de=f"Für {target.name} wurde kein freier Dateiname gefunden.", en=f"No free file name was found for {target.name}."
+    )
+
+
+_RENAME_UNSUPPORTED = (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP)
+
+
+def _rename_exclusive(source: Path, target: Path) -> bool:
+    """Atomares Umbenennen, das ein vorhandenes Ziel nie ersetzt. False, wenn System oder Laufwerk es nicht kann."""
+    src, dst = os.fsencode(source), os.fsencode(target)
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform == "darwin":
+            func = libc.renamex_np
+            func.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+            args: tuple[object, ...] = (src, dst, 4)  # RENAME_EXCL
+        else:
+            func = libc.renameat2
+            func.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+            args = (-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    except (OSError, AttributeError):
+        return False
+    if func(*args) == 0:
+        return True
+    err = ctypes.get_errno()
+    if err in _RENAME_UNSUPPORTED:
+        return False
+    raise OSError(err, os.strerror(err), str(source), None, str(target))
 
 
 def _atomic_rename_no_overwrite(source: Path, target: Path) -> None:
@@ -357,15 +386,21 @@ def _atomic_rename_no_overwrite(source: Path, target: Path) -> None:
         os.rename(win_io_path(source), win_io_path(target))
         return
 
-    # Auf POSIX (Linux/macOS) ueberschreibt os.rename still bestehende Dateien;
-    # os.link schlaegt atomar mit FileExistsError fehl und verhindert TOCTOU-Datenverlust.
+    # Auf POSIX (Linux/macOS) ueberschreibt os.rename still bestehende Dateien
+    if _rename_exclusive(source, target):
+        return
+
+    # Ersatz fuer Laufwerke ohne diese Funktion: os.link schlaegt atomar mit FileExistsError fehl
     try:
+        if source.is_symlink():
+            # os.link wuerde dem Symlink folgen und einen zweiten Namen fuer das Original anlegen
+            raise OSError(errno.EOPNOTSUPP, "symlink")
         os.link(source, target)
     except FileExistsError:
         raise
     except OSError as exc:
         if exc.errno in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK, errno.EACCES):
-            # Dateisystem ohne Hardlinks (z. B. FAT32/exFAT/CIFS): letzter lexists-Check vor Fallback
+            # Weder exklusives Umbenennen noch Hardlinks (manche Netzlaufwerke): nur noch Prüfen und Umbenennen möglich
             if os.path.lexists(target):
                 raise FileExistsError(errno.EEXIST, "Target already exists", str(target)) from exc
             os.rename(source, target)
@@ -595,7 +630,3 @@ def format_lock_message(procs: list[str], *, lang: str = "de") -> str:
     if en:
         return "PDF is still open – please close it. It will be renamed automatically once closed."
     return "PDF ist noch geöffnet – bitte schließen. Wird nach dem Schließen automatisch umbenannt."
-
-
-# Abwärtskompatibler Alias
-_format_lock_message = format_lock_message

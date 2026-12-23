@@ -37,6 +37,7 @@ import requests
 from . import __version__
 from .applog import describe_error, log
 from .config import get_config_dir
+from .errors import UserError
 from .models import normalize_document_date
 from .resources import recommended_llama_parallel_slots
 
@@ -402,7 +403,8 @@ def _verify_file_sha256(path: Path, expected_hex: str) -> None:
     actual = h.hexdigest().lower()
     if actual != expected_hex.lower():
         raise _StalePartError(
-            f"SHA-256-Prüfsumme stimmt nicht überein (erwartet {expected_hex[:12]}…, erhalten {actual[:12]}…)."
+            de=f"SHA-256-Prüfsumme stimmt nicht überein (erwartet {expected_hex[:12]}…, erhalten {actual[:12]}…).",
+            en=f"SHA-256 checksum mismatch (expected {expected_hex[:12]}…, got {actual[:12]}…).",
         )
 
 
@@ -464,7 +466,7 @@ def _open_download(url: str, headers: dict[str, str]) -> requests.Response:
             return resp
         resp.close()
         url = urljoin(url, location)
-    raise RuntimeError("Zu viele Weiterleitungen beim Download.")
+    raise UserError(de="Zu viele Weiterleitungen beim Download.", en="Too many redirects during the download.")
 
 
 def _resume_offset(resp: requests.Response, wanted: int, expected_size: int) -> int:
@@ -474,10 +476,12 @@ def _resume_offset(resp: requests.Response, wanted: int, expected_size: int) -> 
     m = re.fullmatch(r"bytes (\d+)-\d+/(\d+|\*)", resp.headers.get("Content-Range", "").strip())
     if m and int(m.group(1)) == wanted and (not expected_size or m.group(2) in ("*", str(expected_size))):
         return wanted
-    raise _StalePartError("Die Datei auf dem Server passt nicht zur Teildatei.")
+    raise _StalePartError(
+        de="Die Datei auf dem Server passt nicht zur Teildatei.", en="The file on the server does not match the partial file."
+    )
 
 
-class _StalePartError(RuntimeError):
+class _StalePartError(UserError):
     """Teildatei passt nicht zur Datei auf dem Server; der Download muss von vorn beginnen."""
 
 
@@ -521,7 +525,10 @@ def _stream_download(
 def _check_part(part_path: Path, expected_size: int, expected_sha256: str) -> None:
     size = part_path.stat().st_size
     if expected_size and size != expected_size:
-        raise _StalePartError(f"Download hat die falsche Größe ({size} statt {expected_size} Bytes).")
+        raise _StalePartError(
+            de=f"Download hat die falsche Größe ({size} statt {expected_size} Bytes).",
+            en=f"The download has the wrong size ({size} instead of {expected_size} bytes).",
+        )
     if expected_sha256:
         _verify_file_sha256(part_path, expected_sha256)
 
@@ -544,7 +551,10 @@ def _fetch_part(
     with _open_download(url, headers) as resp:
         if resp.status_code == 416 and existing > 0:
             # Ohne bekannte Größe ist nicht erkennbar, ob die Teildatei vollständig ist
-            raise _StalePartError("Die Teildatei ist nicht kleiner als die Datei auf dem Server.")
+            raise _StalePartError(
+                de="Die Teildatei ist nicht kleiner als die Datei auf dem Server.",
+                en="The partial file is not smaller than the file on the server.",
+            )
         resp.raise_for_status()
         downloaded = _resume_offset(resp, existing, expected_size)
         content_len = int(resp.headers.get("Content-Length") or 0)
@@ -564,7 +574,10 @@ def _fetch_part(
                     progress_callback(downloaded, total_bytes)
     if total_bytes and downloaded < total_bytes:
         # Teildatei bleibt liegen und wird beim nächsten Versuch fortgesetzt
-        raise RuntimeError(f"Verbindung abgebrochen ({downloaded} von {total_bytes} Bytes geladen).")
+        raise UserError(
+            de=f"Verbindung abgebrochen ({downloaded} von {total_bytes} Bytes geladen).",
+            en=f"Connection lost ({downloaded} of {total_bytes} bytes downloaded).",
+        )
 
 
 def download_llama_runtime(
@@ -581,7 +594,11 @@ def download_llama_runtime(
     try:
         asset = get_runtime_asset()
         if asset is None or pinned is None:
-            raise RuntimeError(f"Für dieses System gibt es keine KI-Runtime ({sys.platform}, {platform.machine()}).")
+            system = f"{sys.platform}, {platform.machine()}"
+            raise UserError(
+                de=f"Für dieses System gibt es keine KI-Runtime ({system}).",
+                en=f"There is no AI engine for this system ({system}).",
+            )
         return _install_runtime(asset, pinned, progress_callback, cancel_check)
     except InterruptedError:
         raise
@@ -621,10 +638,16 @@ def _install_runtime(
                 _safe_extract_tar(tf, unpacked)
         new_exe = next((p for p in unpacked.rglob(pinned.name) if p.is_file()), None)
         if new_exe is None:
-            raise RuntimeError("llama-server wurde im heruntergeladenen Archiv nicht gefunden.")
+            raise UserError(
+                de="llama-server wurde im heruntergeladenen Archiv nicht gefunden.",
+                en="llama-server was not found in the downloaded archive.",
+            )
         _make_executable(new_exe)
         if not _is_runnable(new_exe):
-            raise RuntimeError("Die heruntergeladene KI-Runtime startet auf diesem System nicht (Details im Protokoll).")
+            raise UserError(
+                de="Die heruntergeladene KI-Runtime startet auf diesem System nicht (Details im Protokoll).",
+                en="The downloaded AI engine does not start on this system (see the log for details).",
+            )
 
         # Erst jetzt die alte Version anfassen; unter Windows darf sie dafür nicht laufen
         LocalTitleLLM.unload()
@@ -698,9 +721,10 @@ def download_model(
     final_size = dest.stat().st_size
     if final_size < min_bytes or not _has_gguf_magic(dest):
         dest.unlink(missing_ok=True)
-        raise RuntimeError(
-            f"Heruntergeladene Datei ist unvollständig oder keine gültige GGUF-Datei "
-            f"({final_size / (1024 * 1024):.1f} MB)."
+        size_mb = final_size / (1024 * 1024)
+        raise UserError(
+            de=f"Heruntergeladene Datei ist unvollständig oder keine gültige GGUF-Datei ({size_mb:.1f} MB).",
+            en=f"The downloaded file is incomplete or not a valid GGUF file ({size_mb:.1f} MB).",
         )
 
     return dest

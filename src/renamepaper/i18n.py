@@ -153,11 +153,26 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "del_disk_text_many": "Möchtest du diese {n} PDF-Dateien wirklich vom Datenträger löschen?",
         "del_disk_body": (
             "{files}\n\n"
-            "Die Datei(en) werden in den Papierkorb verschoben (sofern vom Laufwerk unterstützt; "
-            "auf Netz- oder Cloud-Laufwerken ggf. dauerhaft gelöscht) und aus der Liste entfernt. "
+            "Die Datei(en) werden in den Papierkorb verschoben und aus der Liste entfernt. "
             "Rückgängig in ReNamePaper ist danach nicht möglich."
         ),
         "del_disk_confirm_btn": "Vom Datenträger löschen",
+        "del_perm_title": "Endgültig löschen?",
+        "del_perm_text_one": "Der Papierkorb hat diese Datei nicht angenommen. Soll sie endgültig gelöscht werden?",
+        "del_perm_text_many": "Der Papierkorb hat {n} Dateien nicht angenommen. Sollen sie endgültig gelöscht werden?",
+        "del_perm_body": (
+            "{files}\n\nDas passiert zum Beispiel auf Netz- und Cloud-Laufwerken. "
+            "Endgültig gelöschte Dateien lassen sich nicht wiederherstellen."
+        ),
+        "del_perm_confirm_btn": "Endgültig löschen",
+        "del_err_not_pdf": "Das ist keine reguläre PDF-Datei.",
+        "del_err_denied": "Keine Berechtigung, oder die Datei ist noch geöffnet.",
+        "save_err_title": "Speichern nicht möglich",
+        "save_err_body": (
+            "Einstellungen und Warteschlange lassen sich zurzeit nicht speichern. "
+            "Du kannst weiterarbeiten, die Änderungen gehen aber beim Beenden verloren.\n\n{reason}\n\nOrdner: {folder}"
+        ),
+        "analysis_failed": "Analyse fehlgeschlagen: {reason}",
         "del_disk_err_title": "Löschen fehlgeschlagen",
         "del_disk_err_body": (
             "Folgende Datei(en) konnten nicht gelöscht werden (ggf. noch im PDF-Reader geöffnet):\n\n{failed}"
@@ -537,11 +552,26 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "del_disk_text_many": "Do you really want to delete these {n} PDF files from disk?",
         "del_disk_body": (
             "{files}\n\n"
-            "The file(s) will be moved to the Recycle Bin / Trash (if supported by the drive; "
-            "otherwise permanently deleted) and removed from the list. "
+            "The file(s) will be moved to the Recycle Bin / Trash and removed from the list. "
             "ReNamePaper's Undo cannot restore deleted files."
         ),
         "del_disk_confirm_btn": "Delete from Disk",
+        "del_perm_title": "Delete Permanently?",
+        "del_perm_text_one": "The trash did not accept this file. Delete it permanently?",
+        "del_perm_text_many": "The trash did not accept {n} files. Delete them permanently?",
+        "del_perm_body": (
+            "{files}\n\nThis happens on network and cloud drives, for example. "
+            "Permanently deleted files cannot be restored."
+        ),
+        "del_perm_confirm_btn": "Delete Permanently",
+        "del_err_not_pdf": "This is not a regular PDF file.",
+        "del_err_denied": "No permission, or the file is still open.",
+        "save_err_title": "Cannot Save",
+        "save_err_body": (
+            "Settings and the queue cannot be saved at the moment. "
+            "You can keep working, but changes are lost when you quit.\n\n{reason}\n\nFolder: {folder}"
+        ),
+        "analysis_failed": "Analysis failed: {reason}",
         "del_disk_err_title": "Delete Failed",
         "del_disk_err_body": (
             "The following file(s) could not be deleted (they may still be open in a PDF reader):\n\n{failed}"
