@@ -3190,7 +3190,8 @@ def enrich_with_ai_stage(
 ) -> PaperMetadata:
     """Stufe 2 (AI Lane): Ergänzt fehlende Metadaten (und korrigiert unsichere Buch-Heuristiken) per lokaler KI."""
     take_token_limit_state()  # Reste früherer Aufrufe in diesem Thread verwerfen
-    meta = _enrich_with_ai(fast_result, settings, custom_journals, allow_ai=allow_ai)
+    with LocalTitleLLM.job():
+        meta = _enrich_with_ai(fast_result, settings, custom_journals, allow_ai=allow_ai)
     meta.ai_token_limit = take_token_limit_state()
     meta.rebuild_warnings(settings=settings)
     return meta

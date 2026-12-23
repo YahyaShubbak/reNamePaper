@@ -214,6 +214,9 @@ class AnalysisScheduler(QObject):
         - stage1_settled: Items aus der KI-Queue, die bereits ein gültiges Stufe-1-Ergebnis haben.
         """
         self._generation += 1
+        if self._ai_active:
+            # Laufende KI-Anfrage wirklich beenden, statt ihr Ergebnis nur zu verwerfen
+            LocalTitleLLM.unload()
         unstarted_ids: list[str] = [j.item_id for j in self._fast_queue] + list(self._fast_active)
         stage1_settled: list[tuple[str, PaperMetadata, str]] = [
             (j.item_id, j.fast_result.metadata, j.fast_target) for j in self._ai_queue

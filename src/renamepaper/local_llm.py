@@ -8,7 +8,8 @@ auf 127.0.0.1 – ohne Ollama und ohne C++-Compiler.
 from __future__ import annotations
 
 import atexit
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -772,7 +773,13 @@ def take_token_limit_state() -> str:
 class LocalTitleLLM:
     """Thread-sicherer Verwalter für den lokalen llama-server-Kindprozess mit Continuous-Batching-Slots."""
 
+    # _lock schützt nur den Zustand und wird nie während eines Starts gehalten (die Oberfläche fragt ihn laufend ab).
+    # _start_lock sorgt dafür, dass immer nur ein Thread einen Server startet.
     _lock = threading.Lock()
+    _start_lock = threading.Lock()
+    # Steigt mit jedem unload(): bricht laufende Starts ab und entwertet Aufträge, die davor begonnen haben
+    _epoch: int = 0
+    _job = threading.local()
     _proc: subprocess.Popen[bytes] | None = None
     _port: int = 0
     _loaded_path: str = ""
@@ -785,7 +792,8 @@ class LocalTitleLLM:
     _closing: threading.Event = threading.Event()
 
     @classmethod
-    def _stop_server_unlocked(cls) -> None:
+    def _detach_server_unlocked(cls) -> subprocess.Popen[bytes] | None:
+        """Setzt den Zustand zurück und gibt den Prozess zum Beenden außerhalb des Locks zurück."""
         proc = cls._proc
         cls._proc = None
         cls._port = 0
@@ -793,6 +801,10 @@ class LocalTitleLLM:
         cls._api_key = ""
         cls._parallel_slots = 1
         cls._last_used_monotonic = None
+        return proc
+
+    @staticmethod
+    def _terminate(proc: subprocess.Popen[bytes] | None) -> None:
         if proc is None:
             return
         try:
@@ -822,14 +834,33 @@ class LocalTitleLLM:
 
     @classmethod
     def unload(cls) -> None:
-        """Beendet den Hintergrundprozess sauber und gibt den Arbeitsspeicher frei."""
+        """Beendet den Hintergrundprozess (auch einen gerade startenden) und gibt den Arbeitsspeicher frei.
+
+        Aufträge, die vorher begonnen haben, starten ihn nicht erneut.
+        """
         with cls._lock:
-            cls._stop_server_unlocked()
+            cls._epoch += 1
+            proc = cls._detach_server_unlocked()
+        cls._terminate(proc)
+
+    @classmethod
+    @contextmanager
+    def job(cls) -> Iterator[None]:
+        """Klammert zusammengehörige KI-Aufrufe eines Threads: Nach einem unload() liefern weitere Aufrufe nichts."""
+        cls._job.epoch = cls._epoch
+        try:
+            yield
+        finally:
+            cls._job.epoch = None
+
+    @classmethod
+    def _is_job_stale(cls) -> bool:
+        epoch = getattr(cls._job, "epoch", None)
+        return cls._closing.is_set() or (epoch is not None and epoch != cls._epoch)
 
     @classmethod
     def begin_shutdown(cls) -> None:
         """Beendet den Server und sperrt Neustarts bis `end_shutdown()`; laufende Anfragen brechen sofort ab."""
-        # Vor dem Lock setzen: ein gerade startender Server hält das Lock und bricht dadurch vorzeitig ab
         cls._closing.set()
         cls.unload()
 
@@ -845,14 +876,15 @@ class LocalTitleLLM:
             if cls._proc is None:
                 return False
             if cls._proc.poll() is not None:
-                cls._stop_server_unlocked()
+                cls._detach_server_unlocked()
                 return False
             if cls._in_flight > 0:
                 return False
-            if cls._last_used_monotonic is not None and (time.monotonic() - cls._last_used_monotonic) >= idle_seconds:
-                cls._stop_server_unlocked()
-                return True
-            return False
+            if cls._last_used_monotonic is None or (time.monotonic() - cls._last_used_monotonic) < idle_seconds:
+                return False
+            proc = cls._detach_server_unlocked()
+        cls._terminate(proc)
+        return True
 
     @classmethod
     def _ensure_server_running(cls, model_path: Path) -> str | None:
@@ -861,10 +893,15 @@ class LocalTitleLLM:
             return None
 
         resolved = str(model_path.resolve())
-        if cls._proc is not None and cls._proc.poll() is None and cls._loaded_path == resolved:
-            return f"http://127.0.0.1:{cls._port}"
+        with cls._lock:
+            if cls._proc is not None and cls._proc.poll() is None and cls._loaded_path == resolved:
+                return f"http://127.0.0.1:{cls._port}"
+            epoch = cls._epoch
+            previous = cls._detach_server_unlocked()
+        cls._terminate(previous)
 
-        cls._stop_server_unlocked()
+        def _aborted() -> bool:
+            return cls._closing.is_set() or cls._epoch != epoch
 
         port = _find_free_port()
         api_key = secrets.token_hex(24)
@@ -930,7 +967,7 @@ class LocalTitleLLM:
         auth_headers = {"Authorization": f"Bearer {api_key}"}
 
         for ngl in ngl_attempts:
-            if cls._closing.is_set():
+            if _aborted():
                 return None
             cmd = [*base_cmd, "-ngl", ngl]
             try:
@@ -940,46 +977,45 @@ class LocalTitleLLM:
 
             deadline = time.monotonic() + 30.0
             while time.monotonic() < deadline:
-                if proc.poll() is not None or cls._closing.is_set():
+                if proc.poll() is not None or _aborted():
                     break
                 try:
                     r = _LOCAL_SESSION.get(f"{base_url}/health", headers=auth_headers, timeout=1.0)
                     if r.status_code == 200:
-                        cls._proc = proc
-                        cls._port = port
-                        cls._loaded_path = resolved
-                        cls._api_key = api_key
-                        cls._parallel_slots = parallel_slots
-                        cls._slot_sem = threading.Semaphore(parallel_slots)
-                        cls._last_used_monotonic = time.monotonic()
+                        with cls._lock:
+                            if _aborted():
+                                break
+                            cls._proc = proc
+                            cls._port = port
+                            cls._loaded_path = resolved
+                            cls._api_key = api_key
+                            cls._parallel_slots = parallel_slots
+                            cls._slot_sem = threading.Semaphore(parallel_slots)
+                            cls._last_used_monotonic = time.monotonic()
                         return base_url
                 except Exception:
                     pass
                 time.sleep(0.15)
 
             # Timeout oder Fehlstart -> Prozess sauber aufräumen, ggf. CPU-Fallback probieren
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    proc.wait(timeout=2.0)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+            cls._terminate(proc)
         return None
 
     @classmethod
     def _acquire_server(cls, model_path: Path) -> tuple[str, str, threading.Semaphore] | None:
-        with cls._lock:
-            if cls._closing.is_set():
+        with cls._start_lock:
+            if cls._is_job_stale():
                 return None
             base_url = cls._ensure_server_running(model_path)
             if not base_url:
                 return None
-            cls._in_flight += 1
-            cls._last_used_monotonic = time.monotonic()
-            return base_url, cls._api_key, cls._slot_sem
+            with cls._lock:
+                # Zwischen Start und hier kann unload() gelaufen sein
+                if cls._is_job_stale():
+                    return None
+                cls._in_flight += 1
+                cls._last_used_monotonic = time.monotonic()
+                return base_url, cls._api_key, cls._slot_sem
 
     @classmethod
     def _release_server(cls) -> None:
