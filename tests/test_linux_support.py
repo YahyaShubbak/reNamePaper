@@ -2,6 +2,12 @@
 
 from pathlib import Path
 import os
+import re
+import shutil
+import subprocess
+import sys
+
+import pytest
 
 from renamepaper import config, file_lock
 from renamepaper.formatter import sanitize_filename
@@ -89,3 +95,51 @@ def test_linux_shell_scripts_have_lf_line_endings_and_shebang():
         raw = (repo_root / script_name).read_bytes()
         assert b"\r\n" not in raw, f"{script_name} darf keine Windows-CRLF-Zeilenenden enthalten"
         assert raw.startswith(b"#!/usr/bin/env bash\n")
+
+
+def _run_desktop_functions(home: Path, answer: str, *, with_xdg_tool: bool) -> subprocess.CompletedProcess[str]:
+    """Führt die Verknüpfungs-Funktionen aus install.sh in einem eigenen HOME aus."""
+    script = (Path(__file__).resolve().parent.parent / "install.sh").read_text(encoding="utf-8")
+    parts = [
+        re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S).group(0)
+        for name in ("to_lower", "ask_yes_no", "find_desktop_dir", "offer_desktop_shortcut")
+    ]
+    code = "\n".join(
+        [
+            "set -euo pipefail",
+            "CLI_MODE=''",
+            *parts,
+            "" if with_xdg_tool else "xdg-user-dir() { return 1; }; command() { return 1; }",
+            'DESKTOP_APP_FILE="$HOME/app.desktop"',
+            'DESKTOP_DIR="$(find_desktop_dir)"',
+            'DESKTOP_SHORTCUT_FILE="$DESKTOP_DIR/renamepaper.desktop"',
+            "offer_desktop_shortcut",
+        ]
+    )
+    env = {"HOME": str(home), "PATH": os.environ["PATH"]}
+    return subprocess.run(["bash", "-c", code], input=answer, env=env, capture_output=True, text=True, timeout=20)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Bash-Installer")
+@pytest.mark.parametrize("with_xdg_tool", [True, False])
+@pytest.mark.parametrize("folder", ["Schreibtisch", "Mein Büro", "Desktop"])
+def test_installer_creates_shortcut_in_localized_desktop_folder(tmp_path: Path, folder: str, with_xdg_tool: bool):
+    if with_xdg_tool and not shutil.which("xdg-user-dir"):
+        pytest.skip("xdg-user-dir nicht installiert")
+    (tmp_path / folder).mkdir()
+    (tmp_path / "app.desktop").write_text("[Desktop Entry]\n", encoding="utf-8")
+    (tmp_path / ".config").mkdir()
+    (tmp_path / ".config" / "user-dirs.dirs").write_text(f'XDG_DESKTOP_DIR="$HOME/{folder}"\n', encoding="utf-8")
+
+    res = _run_desktop_functions(tmp_path, "\n", with_xdg_tool=with_xdg_tool)
+    assert res.returncode == 0, res.stderr
+    shortcut = tmp_path / folder / "renamepaper.desktop"
+    assert os.access(shortcut, os.X_OK)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Bash-Installer")
+def test_installer_reports_missing_desktop_folder(tmp_path: Path):
+    res = _run_desktop_functions(tmp_path, "\n", with_xdg_tool=False)
+    assert res.returncode == 0, res.stderr
+    assert "No desktop folder found" in res.stdout
+    assert not list(tmp_path.rglob("renamepaper.desktop"))

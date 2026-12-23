@@ -22,7 +22,26 @@ VENV_DIR="$SCRIPT_DIR/.venv"
 VENV_PYTHON="$VENV_DIR/bin/python"
 HELPER="$SCRIPT_DIR/scripts/installer_helper.py"
 DESKTOP_APP_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/applications/renamepaper.desktop"
-DESKTOP_SHORTCUT_FILE="$HOME/Desktop/renamepaper.desktop"
+
+# The desktop folder name is localized (e.g. ~/Schreibtisch on German systems)
+find_desktop_dir() {
+    local dir=""
+    local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs"
+    if command -v xdg-user-dir >/dev/null 2>&1; then
+        dir="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+    elif [[ -r "$cfg" ]]; then
+        dir="$(sed -n 's/^XDG_DESKTOP_DIR="\(.*\)"$/\1/p' "$cfg" | tail -n 1)"
+        dir="${dir/#\$HOME/$HOME}"
+    fi
+    # "$HOME" itself means that the desktop folder is disabled or not set up
+    if [[ -z "$dir" || "${dir%/}" == "${HOME%/}" || ! -d "$dir" ]]; then
+        dir="$HOME/Desktop"
+    fi
+    printf '%s' "${dir%/}"
+}
+
+DESKTOP_DIR="$(find_desktop_dir)"
+DESKTOP_SHORTCUT_FILE="$DESKTOP_DIR/renamepaper.desktop"
 
 BEST_PY_VER=""
 BEST_PY_EXE=""
@@ -325,12 +344,21 @@ EOF
     echo "[OK] Application menu entry created: $DESKTOP_APP_FILE"
     echo "     (You can now right-click PDFs and choose 'Open with ReNamePaper'.)"
 
-    if [[ -d "$HOME/Desktop" ]] && [[ "$CLI_MODE" != "--no-prompt" ]]; then
-        if ask_yes_no "Also create a shortcut on your Desktop ($HOME/Desktop)?"; then
-            cp "$DESKTOP_APP_FILE" "$DESKTOP_SHORTCUT_FILE"
-            chmod +x "$DESKTOP_SHORTCUT_FILE"
-            echo "[OK] Desktop shortcut created: $DESKTOP_SHORTCUT_FILE"
-        fi
+    offer_desktop_shortcut
+}
+
+offer_desktop_shortcut() {
+    if [[ "$CLI_MODE" == "--no-prompt" ]]; then
+        return 0
+    fi
+    if [[ ! -d "$DESKTOP_DIR" ]]; then
+        echo "[INFO] No desktop folder found ($DESKTOP_DIR), skipping the Desktop shortcut."
+        return 0
+    fi
+    if ask_yes_no "Also create a shortcut on your Desktop ($DESKTOP_DIR)?"; then
+        cp "$DESKTOP_APP_FILE" "$DESKTOP_SHORTCUT_FILE"
+        chmod +x "$DESKTOP_SHORTCUT_FILE"
+        echo "[OK] Desktop shortcut created: $DESKTOP_SHORTCUT_FILE"
     fi
 }
 
@@ -506,6 +534,10 @@ do_update() {
         echo ""
         if ! "$VENV_PYTHON" "$HELPER" model-status >/dev/null 2>&1; then
             choose_and_download_ai_model
+        fi
+        if (( ! IS_MACOS )) && [[ -f "$DESKTOP_APP_FILE" && -d "$DESKTOP_DIR" && ! -e "$DESKTOP_SHORTCUT_FILE" ]]; then
+            echo ""
+            offer_desktop_shortcut
         fi
         echo ""
         if ask_yes_no "Launch ReNamePaper now?"; then
