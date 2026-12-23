@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QLineF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
-from .models import DocumentType, RenameStatus
+from .models import DocumentType, PaperMetadata, RenameStatus
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "de": {
@@ -84,6 +84,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_meta_msg": "Keine Metadaten erkannt – bitte manuell bearbeiten",
         "no_text_layer_msg": "Gescannte PDF ohne Textlayer (OCR erforderlich) – bitte manuell bearbeiten",
         "no_text_layer_warn": "Kein Textlayer (OCR nötig)",
+        "ai_token_limit_shortened": "KI-Token-Limit erreicht: nur ein Teil des PDF-Texts ausgewertet",
+        "ai_token_limit_failed": "KI-Token-Limit erreicht: KI-Ergebnis fehlt oder ist unvollständig, Name bitte prüfen",
         "already_matching": "{source} · Name bereits passend",
         "book_badge": "Buch",
         "doc_badge": "Dokument",
@@ -200,6 +202,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "{warn} — Fehlende Felder sind markiert. "
             "Du kannst sie nachtragen oder leer lassen (ignorieren)."
         ),
+        "edit_warn_banner_ai": "{warn} — Mit „Übernehmen“ bestätigst du die Angaben.",
         "edit_doc_type": "Dokumenttyp:",
         "edit_type_paper": "Paper (Jahr-Autor-Journal-Volume-Pages-Titel)",
         "edit_type_book": "Buch (Jahr-Autor-Titel-Auflage)",
@@ -443,6 +446,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_meta_msg": "No metadata detected – please edit manually",
         "no_text_layer_msg": "Scanned PDF without text layer (OCR required) – please edit manually",
         "no_text_layer_warn": "No text layer (OCR required)",
+        "ai_token_limit_shortened": "AI token limit reached: only part of the PDF text was analyzed",
+        "ai_token_limit_failed": "AI token limit reached: AI result missing or incomplete, please check the name",
         "already_matching": "{source} · Filename already matches",
         "book_badge": "Book",
         "doc_badge": "Document",
@@ -559,6 +564,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "{warn} — Missing fields are highlighted. "
             "You can fill them in or leave them empty (ignore)."
         ),
+        "edit_warn_banner_ai": "{warn} — Click “Apply” to confirm the values.",
         "edit_doc_type": "Document Type:",
         "edit_type_paper": "Paper (Year-Author-Journal-Volume-Pages-Title)",
         "edit_type_book": "Book (Year-Author-Title-Edition)",
@@ -820,6 +826,20 @@ def format_missing_warning(lang: str, missing_fields: list[str], doc_type: Docum
         for f in missing_fields
     ]
     return tr(lang, "missing_prefix", fields=", ".join(labels))
+
+
+def format_token_limit_warning(lang: str, state: str) -> str:
+    """Hinweis, dass das Token-Limit der lokalen KI erreicht wurde ("" ohne Limit)."""
+    return tr(lang, f"ai_token_limit_{state}") if state else ""
+
+
+def format_metadata_warnings(lang: str, meta: PaperMetadata) -> str:
+    """Fasst fehlende Felder und Token-Limit-Hinweis für Tabelle und Dialoge zusammen."""
+    parts = (
+        format_missing_warning(lang, meta.missing_fields, meta.doc_type),
+        format_token_limit_warning(lang, meta.ai_token_limit),
+    )
+    return " · ".join(p for p in parts if p)
 
 
 def make_flag_icon(lang: str, width: int = 18, height: int = 12) -> QIcon:

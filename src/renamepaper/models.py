@@ -193,6 +193,7 @@ class PaperMetadata:
     language: str = ""  # "de" | "en" | "" (automatisch erkannt)
     page_count: int = 0
     no_text_layer: bool = False
+    ai_token_limit: str = ""  # "" | "shortened" | "failed" (Token-Limit der lokalen KI erreicht)
     is_supplemental: bool = False
     paired_main_path: str = ""
     title: str = ""
@@ -245,6 +246,8 @@ class PaperMetadata:
                 for m in missing
             ]
             msgs.append(f"Nicht erkannt: {', '.join(labels)}")
+        if self.ai_token_limit:
+            msgs.append("Token-Limit der lokalen KI erreicht")
         self.warnings = msgs
         return msgs
 

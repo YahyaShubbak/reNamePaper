@@ -91,7 +91,8 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
         ram_hint_en="~3 GB RAM",
         min_valid_bytes=2_500_000_000,
         min_free_ram_mb=2400.0,
-        ctx_per_slot=1536,
+        # Gemessen: 8192 statt 1536 Tokens kosten nur rund 40 MB RAM zusätzlich
+        ctx_per_slot=8192,
         max_parallel_slots=1,
     ),
     "qwen3.5-4b": ModelSpec(
@@ -120,6 +121,19 @@ MODEL_FILENAME = MODEL_CATALOG[DEFAULT_MODEL_KEY].filename
 MODEL_DOWNLOAD_URL = MODEL_CATALOG[DEFAULT_MODEL_KEY].download_url
 # Eigene GGUF-Dateien: nur offensichtlich unvollständige Dateien ablehnen, unabhängig vom Standardmodell
 CUSTOM_MODEL_MIN_VALID_BYTES = 50_000_000
+# Kontext für eigene GGUF-Dateien, deren RAM-Bedarf unbekannt ist
+CUSTOM_MODEL_CTX_PER_SLOT = 1536
+
+METADATA_MAX_TOKENS = 220
+# Lange Prompts (~3500 Tokens) brauchen auf langsameren CPUs deutlich über 30 s
+METADATA_TIMEOUT_SEC = 120.0
+# Passt der PDF-Auszug nicht in den Kontext, wird er schrittweise auf 60 % gekürzt
+_EXCERPT_SHRINK_FACTOR = 0.6
+_MAX_EXCERPT_ATTEMPTS = 5
+
+# Token-Limit-Zustände (PaperMetadata.ai_token_limit)
+TOKEN_LIMIT_SHORTENED = "shortened"  # KI-Ergebnis vorhanden, aber nur aus gekürztem PDF-Text
+TOKEN_LIMIT_FAILED = "failed"  # KI-Ergebnis fehlt (ganz oder teilweise) wegen Token-Limit
 
 # Gepinnter Fallback-Release von ggml-org/llama.cpp (falls GitHub-API-Rate-Limit greift)
 _FALLBACK_LLAMA_TAG = "b13099"
@@ -135,15 +149,28 @@ def get_model_spec(model_key: str | None = None) -> ModelSpec:
     return MODEL_CATALOG[normalize_model_key(model_key)]
 
 
+def _match_catalog_spec(filename: str) -> ModelSpec | None:
+    """Ordnet einen Dateinamen einem Katalogmodell zu (auch bei anderer Quantisierung, z. B. Q5_K_M)."""
+    low = filename.lower()
+    for spec in MODEL_CATALOG.values():
+        if spec.filename.lower().removesuffix("-q4_k_m.gguf") in low:
+            return spec
+    return None
+
+
+def context_tokens_for_model(model_path: Path) -> int:
+    """Kontextfenster (Tokens pro Slot) für die angegebene GGUF-Datei."""
+    spec = _match_catalog_spec(model_path.name)
+    return spec.ctx_per_slot if spec is not None else CUSTOM_MODEL_CTX_PER_SLOT
+
+
 def infer_model_short_name(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY) -> str:
     """Ermittelt einen kompakten Anzeigenamen für das aktuell aktive lokale KI-Modell."""
     if custom_path and custom_path.strip():
         stem = Path(custom_path.strip()).stem
-        low = stem.lower()
-        for spec in MODEL_CATALOG.values():
-            # Dateiname ohne Quantisierungs-Suffix, damit auch andere Quants (z. B. Q5_K_M) erkannt werden
-            if spec.filename.lower().removesuffix("-q4_k_m.gguf") in low:
-                return spec.short_name
+        spec = _match_catalog_spec(stem)
+        if spec is not None:
+            return spec.short_name
         clean = re.sub(r"[-_]?Q\d[_A-Z0-9]*$", "", stem, flags=re.I).strip("-_ ")
         return (clean[:22] or "Local LLM")
     return get_model_spec(model_key).short_name
@@ -707,6 +734,39 @@ def _lower_posix_priority() -> None:
         pass
 
 
+class ContextLimitError(RuntimeError):
+    """Anfrage und Antwort passen nicht in das Kontextfenster des lokalen Modells."""
+
+
+def _raise_for_llm_status(resp: requests.Response) -> None:
+    """Wie raise_for_status(), meldet ein überschrittenes Kontextfenster aber als ContextLimitError."""
+    if resp.status_code == 400:
+        try:
+            error = resp.json().get("error")
+        except (ValueError, AttributeError):
+            error = None
+        if isinstance(error, dict) and error.get("type") == "exceed_context_size_error":
+            raise ContextLimitError(str(error.get("message") or "context size exceeded"))
+    resp.raise_for_status()
+
+
+# Pro Worker-Thread: wurde seit dem letzten Abholen ein Token-Limit erreicht?
+_token_limit_state = threading.local()
+
+
+def _note_token_limit(state: str) -> None:
+    # "failed" ist die stärkere Aussage und wird nicht durch "shortened" ersetzt
+    if getattr(_token_limit_state, "value", "") != TOKEN_LIMIT_FAILED:
+        _token_limit_state.value = state
+
+
+def take_token_limit_state() -> str:
+    """Gibt den Token-Limit-Zustand des aktuellen Threads zurück und setzt ihn zurück."""
+    state = getattr(_token_limit_state, "value", "")
+    _token_limit_state.value = ""
+    return state
+
+
 class LocalTitleLLM:
     """Thread-sicherer Verwalter für den lokalen llama-server-Kindprozess mit Continuous-Batching-Slots."""
 
@@ -719,6 +779,8 @@ class LocalTitleLLM:
     _slot_sem: threading.Semaphore = threading.Semaphore(1)
     _in_flight: int = 0
     _last_used_monotonic: float | None = None
+    # Gesetzt, solange die App herunterfährt: laufende Worker dürfen keinen neuen Server mehr starten
+    _closing: threading.Event = threading.Event()
 
     @classmethod
     def _stop_server_unlocked(cls) -> None:
@@ -763,6 +825,18 @@ class LocalTitleLLM:
             cls._stop_server_unlocked()
 
     @classmethod
+    def begin_shutdown(cls) -> None:
+        """Beendet den Server und sperrt Neustarts bis `end_shutdown()`; laufende Anfragen brechen sofort ab."""
+        # Vor dem Lock setzen: ein gerade startender Server hält das Lock und bricht dadurch vorzeitig ab
+        cls._closing.set()
+        cls.unload()
+
+    @classmethod
+    def end_shutdown(cls) -> None:
+        """Hebt die Startsperre auf, sobald keine Worker mehr laufen."""
+        cls._closing.clear()
+
+    @classmethod
     def unload_if_idle(cls, idle_seconds: float = 60.0) -> bool:
         """Entlädt llama-server automatisch nach längerem Leerlauf, um ~1,6 GB RAM freizugeben."""
         with cls._lock:
@@ -779,8 +853,6 @@ class LocalTitleLLM:
             return False
 
     @classmethod
-    # Gesetzt, solange die App herunterfährt: laufende Worker dürfen keinen neuen Server mehr starten
-    _closing: threading.Event = threading.Event()
     def _ensure_server_running(cls, model_path: Path) -> str | None:
         server_exe = get_llama_server_path()
         if server_exe is None:
@@ -797,14 +869,13 @@ class LocalTitleLLM:
         cpu_count = os.cpu_count() or 4
         # Nicht alle Kerne voll auslasten, damit das System beim Batch-Scannen flüssig bleibt
         n_threads = max(2, min(max(2, cpu_count - 2), 8))
-        # Größere Modelle (>= ~2 GB wie Qwen3.5-4B) auf 1 Slot + schlanken 1536er Kontext begrenzen,
-        # um den RAM-Bedarf deutlich zu reduzieren (~4 GB statt > 7 GB)
+        # Größere Modelle (>= ~2 GB) auf 1 Slot begrenzen; der Kontext pro Slot kommt aus dem Modellkatalog
         try:
             is_large_model = model_path.stat().st_size >= 1_900_000_000 or "4b" in model_path.name.lower()
         except OSError:
             is_large_model = "4b" in model_path.name.lower()
         parallel_slots = 1 if is_large_model else recommended_llama_parallel_slots(cpu_count=cpu_count)
-        ctx_per_slot = 1536
+        ctx_per_slot = context_tokens_for_model(model_path)
         ctx_total = ctx_per_slot * parallel_slots
 
         is_apple_silicon = sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64")
@@ -824,18 +895,6 @@ class LocalTitleLLM:
             "-t", str(n_threads),
             "--reasoning-budget", "0",
             "--no-webui",
-    @classmethod
-    def begin_shutdown(cls) -> None:
-        """Beendet den Server und sperrt Neustarts bis `end_shutdown()`; laufende Anfragen brechen sofort ab."""
-        # Vor dem Lock setzen: ein gerade startender Server hält das Lock und bricht dadurch vorzeitig ab
-        cls._closing.set()
-        cls.unload()
-
-    @classmethod
-    def end_shutdown(cls) -> None:
-        """Hebt die Startsperre auf, sobald keine Worker mehr laufen."""
-        cls._closing.clear()
-
         ]
 
         popen_kwargs: dict[str, Any] = {
@@ -867,6 +926,8 @@ class LocalTitleLLM:
         auth_headers = {"Authorization": f"Bearer {api_key}"}
 
         for ngl in ngl_attempts:
+            if cls._closing.is_set():
+                return None
             cmd = [*base_cmd, "-ngl", ngl]
             try:
                 proc = subprocess.Popen(cmd, **popen_kwargs)
@@ -907,6 +968,8 @@ class LocalTitleLLM:
     @classmethod
     def _acquire_server(cls, model_path: Path) -> tuple[str, str, threading.Semaphore] | None:
         with cls._lock:
+            if cls._closing.is_set():
+                return None
             base_url = cls._ensure_server_running(model_path)
             if not base_url:
                 return None
@@ -926,8 +989,6 @@ class LocalTitleLLM:
         base_url: str,
         messages: list[dict[str, str]],
         max_tokens: int,
-            if cls._closing.is_set():
-                return None
         api_key: str = "",
     ) -> str:
         payload: dict[str, Any] = {
@@ -946,7 +1007,7 @@ class LocalTitleLLM:
             headers=headers,
             timeout=30.0,
         )
-        resp.raise_for_status()
+        _raise_for_llm_status(resp)
         data = resp.json()
         return str(data["choices"][0]["message"].get("content") or "")
 
@@ -968,8 +1029,6 @@ class LocalTitleLLM:
         if not is_runtime_ready() or not is_model_ready(custom_model_path, model_key):
             return None
 
-            if cls._closing.is_set():
-                return None
         target_budget = max(24, int(max_length))
         soft_cap = compute_soft_title_limit(target_budget)
         # Physik-/Fachwörter sind im Schnitt 9-11 Zeichen lang -> lieber ~15 % Puffer + Wortziel angeben!
@@ -1049,6 +1108,8 @@ class LocalTitleLLM:
         if not acquired:
             return None
         base_url, api_key, slot_sem = acquired
+        best_complete: str = ""
+        best_any: str = ""
         try:
             with slot_sem:
                 messages = [
@@ -1056,8 +1117,6 @@ class LocalTitleLLM:
                     {"role": "user", "content": user_prompt},
                 ]
                 orig_ref = "" if abstract_mode else title
-                best_complete: str = ""
-                best_any: str = ""
 
                 for attempt in range(3):
                     raw = cls._chat_completion(
@@ -1123,12 +1182,57 @@ class LocalTitleLLM:
                     return best_complete
                 if best_any:
                     return best_any
+        except ContextLimitError:
+            # Bereits gefundene Titel bleiben nutzbar (nur die Nachbesserung passte nicht mehr)
+            if best_complete or best_any:
+                return best_complete or best_any
+            # Passt nur der Abstract nicht, versucht der Aufrufer es danach noch mit dem Titel allein
+            has_title_fallback = from_abstract_only and bool(title.strip())
+            _note_token_limit(TOKEN_LIMIT_SHORTENED if has_title_fallback else TOKEN_LIMIT_FAILED)
+            return None
         except Exception:
             return None
         finally:
             cls._release_server()
 
         return None
+
+    @staticmethod
+    def _request_metadata(
+        base_url: str,
+        api_key: str,
+        system_prompt: str,
+        hint_line: str,
+        excerpt: str,
+    ) -> tuple[str, bool]:
+        """Stellt eine Metadaten-Anfrage. Rückgabe: (Antworttext, Antwort am Ausgabelimit abgeschnitten)."""
+        payload: dict[str, Any] = {
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": f"{hint_line}\n\nExtracted PDF front-matter text:\n{excerpt}\n\nJSON:",
+                },
+            ],
+            "temperature": 0.0,
+            "max_tokens": METADATA_MAX_TOKENS,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        resp = _LOCAL_SESSION.post(
+            f"{base_url}/v1/chat/completions",
+            json=payload,
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+            timeout=METADATA_TIMEOUT_SEC,
+        )
+        _raise_for_llm_status(resp)
+        data = resp.json()
+        choice = data["choices"][0]
+        cut_off = choice.get("finish_reason") == "length"
+        used = (data.get("usage") or {}).get("completion_tokens")
+        if cut_off and isinstance(used, int) and used < METADATA_MAX_TOKENS:
+            # Nicht max_tokens, sondern das Kontextfenster hat die Antwort beendet
+            raise ContextLimitError("context window exhausted during generation")
+        return str(choice["message"].get("content") or ""), cut_off
 
     @classmethod
     def extract_metadata_from_text(
@@ -1210,7 +1314,6 @@ class LocalTitleLLM:
         hint_line = f"PDF page count: {page_count}."
         if hint_doc_type:
             hint_line += f" Suspected type: {hint_doc_type}."
-        user_prompt = f"{hint_line}\n\nExtracted PDF front-matter text:\n{excerpt}\n\nJSON:"
 
         acquired = cls._acquire_server(model_path)
         if not acquired:
@@ -1218,25 +1321,20 @@ class LocalTitleLLM:
         base_url, api_key, slot_sem = acquired
         try:
             with slot_sem:
-                payload: dict[str, Any] = {
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    "temperature": 0.0,
-                    "max_tokens": 220,
-                    "chat_template_kwargs": {"enable_thinking": False},
-                }
-                headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-                resp = _LOCAL_SESSION.post(
-                    f"{base_url}/v1/chat/completions",
-                    json=payload,
-                    headers=headers,
-                    timeout=35.0,
-                )
-                resp.raise_for_status()
-                raw = str(resp.json()["choices"][0]["message"].get("content") or "")
-                return _parse_llm_metadata_json(raw)
+                for attempt in range(_MAX_EXCERPT_ATTEMPTS):
+                    try:
+                        raw, cut_off = cls._request_metadata(base_url, api_key, system_prompt, hint_line, excerpt)
+                    except ContextLimitError:
+                        excerpt = excerpt[: int(len(excerpt) * _EXCERPT_SHRINK_FACTOR)]
+                        continue
+                    result = _parse_llm_metadata_json(raw)
+                    if result is None and cut_off:
+                        _note_token_limit(TOKEN_LIMIT_FAILED)
+                    elif result is not None and attempt > 0:
+                        _note_token_limit(TOKEN_LIMIT_SHORTENED)
+                    return result
+                _note_token_limit(TOKEN_LIMIT_FAILED)
+                return None
         except Exception:
             return None
         finally:

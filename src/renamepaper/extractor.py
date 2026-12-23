@@ -32,6 +32,7 @@ from .local_llm import (
     is_model_ready,
     is_runtime_ready,
     normalize_model_key,
+    take_token_limit_state,
 )
 from .models import AppSettings, DocumentType, PaperMetadata, normalize_document_date, normalize_edition
 from .title_shortener import clean_raw_title, summarize_title_detailed
@@ -3019,6 +3020,20 @@ def enrich_with_ai_stage(
     allow_ai: bool = True,
 ) -> PaperMetadata:
     """Stufe 2 (AI Lane): Ergänzt fehlende Metadaten (und korrigiert unsichere Buch-Heuristiken) per lokaler KI."""
+    take_token_limit_state()  # Reste früherer Aufrufe in diesem Thread verwerfen
+    meta = _enrich_with_ai(fast_result, settings, custom_journals, allow_ai=allow_ai)
+    meta.ai_token_limit = take_token_limit_state()
+    meta.rebuild_warnings(settings=settings)
+    return meta
+
+
+def _enrich_with_ai(
+    fast_result: FastExtractionResult,
+    settings: AppSettings,
+    custom_journals: dict[str, str] | None,
+    *,
+    allow_ai: bool,
+) -> PaperMetadata:
     meta = deepcopy(fast_result.metadata)
     if not allow_ai or not settings.local_llm_enabled:
         meta.rebuild_warnings(settings=settings)

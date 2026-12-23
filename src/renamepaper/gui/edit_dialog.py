@@ -22,8 +22,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..formatter import build_filename
-from ..i18n import format_missing_warning, localize_source, norm_lang, tr
-from ..local_llm import is_model_ready, is_runtime_ready
+from ..i18n import format_metadata_warnings, localize_source, norm_lang, tr
+from ..local_llm import is_model_ready, is_runtime_ready, take_token_limit_state
 from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, normalize_edition
 from ..title_shortener import summarize_title_detailed
 from .styles import apply_window_titlebar_theme, get_app_stylesheet, get_theme_palette
@@ -402,10 +402,12 @@ class EditPaperDialog(QDialog):
         self.edition_edit.setStyleSheet(norm_css)
 
         if self.edited_metadata.warnings:
-            warn_txt = format_missing_warning(self.lang, missing, self.edited_metadata.doc_type)
-            self.warning_banner.setText(self._t("edit_warn_banner", warn=warn_txt))
+            banner_key = "edit_warn_banner" if missing else "edit_warn_banner_ai"
+            self.warning_banner.setText(
+                self._t(banner_key, warn=format_metadata_warnings(self.lang, self.edited_metadata))
+            )
             self.warning_banner.show()
-            self.ignore_warn_cb.show()
+            self.ignore_warn_cb.setVisible(bool(missing))
         else:
             self.warning_banner.hide()
             self.ignore_warn_cb.hide()
@@ -461,6 +463,7 @@ class EditPaperDialog(QDialog):
         source_title = self.edited_metadata.full_title or self.title_edit.text().strip()
         if source_title or self.edited_metadata.abstract.strip():
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            take_token_limit_state()
             try:
                 short, was_short, method = summarize_title_detailed(
                     source_title,
@@ -477,9 +480,15 @@ class EditPaperDialog(QDialog):
                 QApplication.restoreOverrideCursor()
             self.edited_metadata.title_was_shortened = was_short
             self.edited_metadata.title_summarized_by = method
+            limit_state = take_token_limit_state()
+            if limit_state:
+                self.edited_metadata.ai_token_limit = limit_state
             self.title_edit.setText(short)
+            self._refresh_preview()
 
     def _on_accept(self) -> None:
+        # Mit dem Übernehmen hat der Nutzer die Angaben geprüft -> Token-Limit-Hinweis ist erledigt
+        self.edited_metadata.ai_token_limit = ""
         self._sync_fields_to_metadata()
         self.edited_metadata.warnings_ignored = self.ignore_warn_cb.isChecked()
         edited_tag = "(edited)" if self.lang == "en" else "(bearbeitet)"

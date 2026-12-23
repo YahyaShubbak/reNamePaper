@@ -48,7 +48,15 @@ from ..config import ConfigStore
 from ..extractor import copy_main_metadata_to_si, extract_paper_metadata
 from ..file_lock import format_lock_message, suggest_unique_target, try_rename_pdf, win_io_path
 from ..formatter import build_filename, format_pattern_summary, sanitize_filename
-from ..i18n import format_missing_warning, localize_source, make_flag_icon, norm_lang, status_label, tr
+from ..i18n import (
+    format_metadata_warnings,
+    format_token_limit_warning,
+    localize_source,
+    make_flag_icon,
+    norm_lang,
+    status_label,
+    tr,
+)
 from ..journals import abbreviate_journal
 from ..local_llm import (
     get_model_spec,
@@ -1143,7 +1151,7 @@ class MainWindow(QMainWindow):
                 warn_parts.append(self._t("doc_badge"))
             if item.metadata.no_text_layer:
                 warn_parts.append(self._t("no_text_layer_warn"))
-            warn_txt = format_missing_warning(self.lang, item.metadata.missing_fields, item.metadata.doc_type)
+            warn_txt = format_metadata_warnings(self.lang, item.metadata)
             if warn_txt:
                 warn_parts.append(warn_txt)
             item.status_message = " · ".join(warn_parts) or self._t("no_meta_msg")
@@ -1173,6 +1181,11 @@ class MainWindow(QMainWindow):
             if item.metadata.warnings_ignored and item.metadata.warnings:
                 parts.append(self._t("warn_ignored_tag"))
             item.status_message = " · ".join(parts) or self._t("ready_msg")
+
+        if item.status == RenameStatus.UNCHANGED or not item.target_filename:
+            limit_txt = format_token_limit_warning(self.lang, item.metadata.ai_token_limit)
+            if limit_txt:
+                item.status_message = f"{limit_txt} · {item.status_message}"
 
     # --- Tabellen-Rendering ---
 
@@ -1759,7 +1772,7 @@ class MainWindow(QMainWindow):
         warn_items = [it for it in candidates if it.metadata.has_unresolved_warnings]
         if warn_items and self.settings.confirm_on_warnings:
             preview_lines = "\n".join(
-                f"• {it.current_path.name} ({format_missing_warning(self.lang, it.metadata.missing_fields, it.metadata.doc_type)})"
+                f"• {it.current_path.name} ({format_metadata_warnings(self.lang, it.metadata)})"
                 for it in warn_items[:6]
             )
             if len(warn_items) > 6:
@@ -2414,7 +2427,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self.lock_timer.stop()
-        self.scheduler.shutdown()
-        super().closeEvent(event)
         # Sofort ausblenden: shutdown() wartet auf laufende Analysen (z. B. eine offene DOI-Abfrage)
         self.hide()
+        self.scheduler.shutdown()
+        super().closeEvent(event)

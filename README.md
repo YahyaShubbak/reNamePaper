@@ -49,6 +49,7 @@ https://github.com/user-attachments/assets/67492f42-bf24-42e0-b4a3-f3491e86d21d
     - **`Qwen3.5-4B`** *(Optional)* — slightly better titles (most noticeable for German ones), but slower and needs much more RAM.
     - See [Local AI Model Comparison](#local-ai-model-comparison) for measurements.
   - Automatically unloads the model from RAM after 60 s of inactivity and falls back gracefully to a fast 0 MB offline rule-based shortener when no model is installed or free RAM is low.
+  - Shows a **warning** when a document exceeds the model's token limit: the PDF excerpt is then shortened automatically, and the file is marked for review instead of failing silently.
 - **Customizable Formatting (Live Preview) & Dark Theme:**
   - **Drag-and-drop field order tiles:** Drag a tile onto another tile to **swap** positions, or between tiles to **insert** and shift.
   - Toggle individual paper fields (Year, Author, Journal, Volume, Pages, Title), separator (`-`, `_`, space, ` - `), full page ranges (`16525-16528`) vs. start page only (`16525`), underscores instead of spaces, journal dots, SI suffix, and separate DE / EN book edition prefixes (`Auf.2` / `Ed.2`) with automatic language detection.
