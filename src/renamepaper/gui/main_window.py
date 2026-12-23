@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from copy import deepcopy
 import ctypes
+from functools import lru_cache
 import os
 from pathlib import Path
 import shutil
@@ -329,6 +330,15 @@ def _delete_pdf_from_disk(path: Path, *, permanent: bool = False, lang: str = "d
     return "no_trash", ""
 
 
+@lru_cache(maxsize=20_000)
+def _path_key(path: str) -> str:
+    """Vergleichbare Form eines Pfads. Gemerkt, weil das Auflösen bei großen Listen sonst zehntausendfach anfällt."""
+    try:
+        return os.path.normcase(str(Path(path).resolve()))
+    except OSError:
+        return os.path.normcase(path)
+
+
 def _is_valid_pdf_filename(name: str) -> bool:
     """Prüft auf echte PDF-Dateinamen und ignoriert macOS-AppleDouble-Metadaten (._*.pdf)."""
     return bool(name) and name.lower().endswith(".pdf") and not name.startswith("._")
@@ -545,6 +555,12 @@ class MainWindow(QMainWindow):
         self.custom_journals: dict[str, str] = self.config_store.load_custom_journals()
 
         self.items: list[PaperItem] = []
+        self._row_by_id: dict[str, int] = {}
+        # Fasst die Aktualisierung von Zählern und Knöpfen zusammen, wenn viele Ergebnisse kurz nacheinander eintreffen
+        self._summary_timer = QTimer(self)
+        self._summary_timer.setSingleShot(True)
+        self._summary_timer.setInterval(100)
+        self._summary_timer.timeout.connect(self._update_summary_and_buttons)
         self.undo_stack: list[list[tuple[Path, Path]]] = []
         self._table_updating = False
         self._drag_accepted = False
@@ -1063,10 +1079,12 @@ class MainWindow(QMainWindow):
         self.scheduler.enqueue(item.id, item.current_path, self.settings, self.custom_journals, refresh=True)
 
     def _find_item(self, item_id: str) -> tuple[int, PaperItem] | tuple[None, None]:
-        for idx, it in enumerate(self.items):
-            if it.id == item_id:
-                return idx, it
-        return None, None
+        # Zeilen verschieben sich beim Entfernen: gemerkte Zeile prüfen und das Verzeichnis nur bei Bedarf neu bilden
+        row = self._row_by_id.get(item_id, -1)
+        if not (0 <= row < len(self.items) and self.items[row].id == item_id):
+            self._row_by_id = {it.id: idx for idx, it in enumerate(self.items)}
+            row = self._row_by_id.get(item_id, -1)
+        return (row, self.items[row]) if row >= 0 else (None, None)
 
     def _on_fast_preview(self, item_id: str, metadata: PaperMetadata, target_filename: str) -> None:
         """Zeigt nach Stufe 1 (PyMuPDF/Crossref) sofort eine Vorschau an, während die KI-Queue noch läuft."""
@@ -1109,12 +1127,12 @@ class MainWindow(QMainWindow):
         self._apply_current_format(item)
         # Falls SI mit einem bereits geladenen & fertigen Hauptpaper verknüpft ist, exakt dessen Titel/Metadaten übernehmen
         if item.metadata.is_supplemental and item.metadata.paired_main_path and not item.metadata.custom_filename:
+            main_key = _path_key(str(item.metadata.paired_main_path))
             for other in self.items:
                 if other.id == item.id or other.metadata.is_supplemental:
                     continue
                 if other.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.UNCHANGED, RenameStatus.RENAMED) and (
-                    self._same_path(item.metadata.paired_main_path, other.original_path)
-                    or self._same_path(item.metadata.paired_main_path, other.current_path)
+                    main_key in (_path_key(str(other.original_path)), _path_key(str(other.current_path)))
                 ):
                     item.metadata = copy_main_metadata_to_si(
                         other.metadata,
@@ -1133,7 +1151,7 @@ class MainWindow(QMainWindow):
         self._populate_row(row, item)
         if not item.metadata.is_supplemental:
             self._sync_paired_si_items(item)
-        self._update_summary_and_buttons()
+        self._update_summary_soon()
 
     def _learn_journal(self, full_name: str, abbreviation: str) -> None:
         updated_map, added = self.config_store.add_journal_if_missing(
@@ -1144,15 +1162,11 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _same_path(a: Path | str, b: Path | str) -> bool:
-        if not a or not b:
-            return False
-        try:
-            return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
-        except OSError:
-            return os.path.normcase(str(a)) == os.path.normcase(str(b))
+        return bool(a and b) and _path_key(str(a)) == _path_key(str(b))
 
     def _sync_paired_si_items(self, main_item: PaperItem) -> None:
         """Hält bereits geladene, mit diesem Hauptpaper verknüpfte SI-Dateien automatisch synchron."""
+        main_keys = {_path_key(str(main_item.original_path)), _path_key(str(main_item.current_path))}
         for row, si_item in enumerate(self.items):
             if si_item.id == main_item.id or not si_item.metadata.is_supplemental:
                 continue
@@ -1160,9 +1174,7 @@ class MainWindow(QMainWindow):
                 continue
             if si_item.metadata.custom_filename or not si_item.metadata.paired_main_path:
                 continue
-            if self._same_path(si_item.metadata.paired_main_path, main_item.original_path) or self._same_path(
-                si_item.metadata.paired_main_path, main_item.current_path
-            ):
+            if _path_key(str(si_item.metadata.paired_main_path)) in main_keys:
                 si_item.metadata = copy_main_metadata_to_si(
                     main_item.metadata,
                     main_path=main_item.original_path,
@@ -1203,7 +1215,7 @@ class MainWindow(QMainWindow):
         self.sched_progress.setValue(min(done, total))
         self._refresh_scheduler_bar_labels()
         self.sched_bar.show()
-        self._update_summary_and_buttons()
+        self._update_summary_soon()
 
     def _refresh_scheduler_bar_labels(self) -> None:
         done, total, ai_pending, mode, resources, paused = self._last_sched_state
@@ -2579,7 +2591,14 @@ class MainWindow(QMainWindow):
             self._populate_row(row, item)
         self._update_summary_and_buttons()
 
+    def _update_summary_soon(self) -> None:
+        if not self.scheduler.is_busy:
+            self._update_summary_and_buttons()
+        elif not self._summary_timer.isActive():
+            self._summary_timer.start()
+
     def _update_summary_and_buttons(self) -> None:
+        self._summary_timer.stop()
         total = len(self.items)
         analyzing = sum(1 for it in self.items if it.status == RenameStatus.ANALYZING)
         warnings = sum(1 for it in self.items if it.status == RenameStatus.WARNING)
