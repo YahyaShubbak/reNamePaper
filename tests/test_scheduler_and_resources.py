@@ -314,3 +314,36 @@ def test_main_window_stress_batch_40_pdfs_completes_cleanly(tmp_path: Path):
     assert win.sched_bar.isHidden()
     assert win.accept_all_btn.isEnabled()
     win.close()
+
+
+def test_shutdown_waits_for_running_workers_and_blocks_server_restart(tmp_path: Path, monkeypatch):
+    """Regression: Fenster-/Scheduler-Abbau bei laufendem Worker führte zu einem Segfault in Qt/shiboken."""
+    import threading
+    import time
+
+    from renamepaper.gui import workers
+    from renamepaper.local_llm import LocalTitleLLM
+
+    _ensure_qapp()
+    started = threading.Event()
+    log: list[object] = []
+
+    def slow_stage(*_args, **_kwargs):
+        started.set()
+        time.sleep(0.4)
+        # Während des Herunterfahrens darf kein Worker den KI-Server neu starten
+        log.append(LocalTitleLLM._acquire_server(tmp_path / "model.gguf"))
+        raise RuntimeError("fertig")
+
+    monkeypatch.setattr(workers, "extract_fast_stage", slow_stage)
+    monkeypatch.setattr(LocalTitleLLM, "_ensure_server_running", classmethod(lambda cls, _p: "http://neu-gestartet"))
+
+    pdf = tmp_path / "a.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    sched = AnalysisScheduler(ConfigStore(config_dir=tmp_path / "cfg"))
+    sched.enqueue("a", pdf, AppSettings(), {})
+    assert started.wait(5)
+    sched.shutdown()
+
+    assert log == [None]
+    assert not LocalTitleLLM._closing.is_set()

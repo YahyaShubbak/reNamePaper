@@ -235,10 +235,19 @@ class AnalysisScheduler(QObject):
         return unstarted_ids, stage1_settled
 
     def shutdown(self) -> None:
-        """Sauberes Herunterfahren beim Schließen des Hauptfensters."""
+        """Sauberes Herunterfahren beim Schließen des Hauptfensters.
+
+        Wartet auf laufende Worker: Würden Fenster und Scheduler abgebaut, während ein Worker noch seine
+        Signale nutzt, stürzt der Prozess in Qt/shiboken ab (Segfault).
+        """
         self._idle_timer.stop()
         self.cancel_all()
-        LocalTitleLLM.unload()
+        LocalTitleLLM.begin_shutdown()
+        try:
+            self._fast_pool.waitForDone()
+            self._ai_pool.waitForDone()
+        finally:
+            LocalTitleLLM.end_shutdown()
 
     def _refresh_budget(self, *, force: bool = False) -> SchedulingBudget:
         now = time.monotonic()

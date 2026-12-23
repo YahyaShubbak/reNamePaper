@@ -2416,3 +2416,5 @@ class MainWindow(QMainWindow):
         self.lock_timer.stop()
         self.scheduler.shutdown()
         super().closeEvent(event)
+        # Sofort ausblenden: shutdown() wartet auf laufende Analysen (z. B. eine offene DOI-Abfrage)
+        self.hide()

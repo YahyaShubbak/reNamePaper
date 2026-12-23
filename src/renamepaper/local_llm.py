@@ -779,6 +779,8 @@ class LocalTitleLLM:
             return False
 
     @classmethod
+    # Gesetzt, solange die App herunterfährt: laufende Worker dürfen keinen neuen Server mehr starten
+    _closing: threading.Event = threading.Event()
     def _ensure_server_running(cls, model_path: Path) -> str | None:
         server_exe = get_llama_server_path()
         if server_exe is None:
@@ -822,6 +824,18 @@ class LocalTitleLLM:
             "-t", str(n_threads),
             "--reasoning-budget", "0",
             "--no-webui",
+    @classmethod
+    def begin_shutdown(cls) -> None:
+        """Beendet den Server und sperrt Neustarts bis `end_shutdown()`; laufende Anfragen brechen sofort ab."""
+        # Vor dem Lock setzen: ein gerade startender Server hält das Lock und bricht dadurch vorzeitig ab
+        cls._closing.set()
+        cls.unload()
+
+    @classmethod
+    def end_shutdown(cls) -> None:
+        """Hebt die Startsperre auf, sobald keine Worker mehr laufen."""
+        cls._closing.clear()
+
         ]
 
         popen_kwargs: dict[str, Any] = {
@@ -861,7 +875,7 @@ class LocalTitleLLM:
 
             deadline = time.monotonic() + 30.0
             while time.monotonic() < deadline:
-                if proc.poll() is not None:
+                if proc.poll() is not None or cls._closing.is_set():
                     break
                 try:
                     r = _LOCAL_SESSION.get(f"{base_url}/health", headers=auth_headers, timeout=1.0)
@@ -912,6 +926,8 @@ class LocalTitleLLM:
         base_url: str,
         messages: list[dict[str, str]],
         max_tokens: int,
+            if cls._closing.is_set():
+                return None
         api_key: str = "",
     ) -> str:
         payload: dict[str, Any] = {
@@ -952,6 +968,8 @@ class LocalTitleLLM:
         if not is_runtime_ready() or not is_model_ready(custom_model_path, model_key):
             return None
 
+            if cls._closing.is_set():
+                return None
         target_budget = max(24, int(max_length))
         soft_cap = compute_soft_title_limit(target_budget)
         # Physik-/Fachwörter sind im Schnitt 9-11 Zeichen lang -> lieber ~15 % Puffer + Wortziel angeben!
