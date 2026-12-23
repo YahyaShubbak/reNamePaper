@@ -2,8 +2,12 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
+
+import pytest
 
 
 def _load_helper():
@@ -77,9 +81,60 @@ def test_both_installers_offer_exactly_the_catalog_models():
     root = Path(__file__).resolve().parents[1]
     bat = (root / "install.bat").read_text(encoding="utf-8")
     sh = (root / "install.sh").read_text(encoding="utf-8")
-    assert set(re.findall(r'MODEL_CHOICE=([^"]+)"', bat)) - {"none"} == set(MODEL_CATALOG)
-    assert set(re.findall(r'download-model ([^ "]+)', sh)) == set(MODEL_CATALOG)
+    assert set(re.findall(r'MODEL_CHOICE=([^"]+)"', bat)) - {"none"} == set(MODEL_CATALOG) | {"both"}
+    assert set(re.findall(r'download-model ([^ "]+)', sh)) == set(MODEL_CATALOG) | {"both"}
     for text in (bat, sh):
         assert "Qwen3.5-2B" not in text
         for spec in MODEL_CATALOG.values():
             assert spec.repo_url in text
+
+
+def _record_downloads(helper, monkeypatch, codes: dict[str, int]) -> list[tuple[str, bool]]:
+    calls: list[tuple[str, bool]] = []
+
+    def fake_download(key: str, *, activate: bool = True) -> int:
+        calls.append((key, activate))
+        return codes.get(key, 0)
+
+    monkeypatch.setattr(helper, "cmd_download_model", fake_download)
+    return calls
+
+
+def test_download_both_activates_only_the_default_model(monkeypatch):
+    helper = _load_helper()
+    calls = _record_downloads(helper, monkeypatch, {})
+    assert helper.main(["installer_helper.py", "download-model", "both"]) == 0
+    assert calls == [("gemma-4-e2b", True), ("qwen3.5-4b", False)]
+
+
+def test_download_both_falls_back_to_second_model_and_stops_on_cancel(monkeypatch):
+    helper = _load_helper()
+    calls = _record_downloads(helper, monkeypatch, {"gemma-4-e2b": 1})
+    assert helper.cmd_download_all_models() == 1
+    assert calls == [("gemma-4-e2b", True), ("qwen3.5-4b", True)]
+
+    calls = _record_downloads(helper, monkeypatch, {"gemma-4-e2b": helper.EXIT_CANCELLED})
+    assert helper.cmd_download_all_models() == helper.EXIT_CANCELLED
+    assert calls == [("gemma-4-e2b", True)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows kennt kein Ausführrecht")
+def test_shell_scripts_are_executable():
+    root = Path(__file__).resolve().parents[1]
+    for name in ("install.sh", "start.sh"):
+        assert os.access(root / name, os.X_OK), f"{name} braucht das Ausführrecht (git update-index --chmod=+x)"
+
+
+def test_download_without_activation_keeps_active_model(tmp_path, monkeypatch):
+    from renamepaper import config, local_llm
+
+    helper = _load_helper()
+    real_store = config.ConfigStore
+    monkeypatch.setattr(config, "ConfigStore", lambda: real_store(config_dir=tmp_path))
+    monkeypatch.setattr(local_llm, "is_runtime_ready", lambda: True)
+    monkeypatch.setattr(local_llm, "download_model", lambda **_kw: None)
+
+    assert helper.cmd_download_all_models() == 0
+    assert real_store(config_dir=tmp_path).load_settings().local_llm_model == "gemma-4-e2b"
+    assert helper.cmd_download_model("qwen3.5-4b") == 0
+    assert real_store(config_dir=tmp_path).load_settings().local_llm_model == "qwen3.5-4b"

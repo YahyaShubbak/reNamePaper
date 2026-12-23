@@ -101,7 +101,7 @@ Requires **Python 3.11 – 3.14** (both installers automatically detect the newe
 ### Windows (`install.bat` / `start.bat`)
 
 1. Double-click **`install.bat`**:
-   - **Fresh install:** Explains every step upfront and asks for confirmation (`Y` / `Enter` or `n`). Creates `.venv`, installs dependencies, runs a self-test, and optionally downloads `llama.cpp` (~25 MB) + **`Gemma 4 E2B` (~3.1 GB, Default)** or **`Qwen3.5-4B` (~2.7 GB, Optional)** and creates a Desktop shortcut.
+   - **Fresh install:** Explains every step upfront and asks for confirmation (`Y` / `Enter` or `n`). Creates `.venv`, installs dependencies, runs a self-test, and optionally downloads `llama.cpp` (~25 MB) + **`Gemma 4 E2B` (~3.1 GB, Default)** or **`Qwen3.5-4B` (~2.7 GB, Optional)**, or both, and creates a Desktop shortcut.
    - **Existing installation (`update` / `remove`):**
      - **Update:** Uses `pip`'s dependency resolver (`--dry-run --report`) to upgrade only conflict-free packages after confirmation, followed by `pip check`.
      - **Remove:** Cleanly removes `.venv` and the Desktop shortcut, and asks separately before removing settings/models in `%APPDATA%\RenamePaper`.
@@ -110,11 +110,12 @@ Requires **Python 3.11 – 3.14** (both installers automatically detect the newe
 ### macOS & Linux (`install.sh` / `start.sh`)
 
 ```bash
-chmod +x install.sh start.sh
 ./install.sh
 ```
 
-- **Fresh install:** Automatically detects the newest compatible Python (`3.14` → `3.11`, including Homebrew `/opt/homebrew`, python.org, Conda, and pyenv), checks `venv`/`ensurepip`, installs all packages into `.venv`, offers the optional `llama.cpp` (**Apple Silicon `arm64` with Metal** / Intel `x86_64` / Linux `x86_64` & `aarch64`) + **`Gemma 4 E2B` / `Qwen3.5-4B`** download, and optionally creates a native launcher:
+If your shell reports *Permission denied* (e.g. the executable bit was lost while copying), run `bash install.sh` instead.
+
+- **Fresh install:** Automatically detects the newest compatible Python (`3.14` → `3.11`, including Homebrew `/opt/homebrew`, python.org, Conda, and pyenv), checks `venv`/`ensurepip`, installs all packages into `.venv`, offers the optional `llama.cpp` (**Apple Silicon `arm64` with Metal** / Intel `x86_64` / Linux `x86_64` & `aarch64`) + **`Gemma 4 E2B` / `Qwen3.5-4B`** (or both) download, and optionally creates a native launcher:
   - **macOS:** Creates **`~/Applications/ReNamePaper.app`** with Retina icon, Finder *"Open With → ReNamePaper"*, and Dock PDF drag & drop.
   - **Linux:** Creates **`~/.local/share/applications/renamepaper.desktop`** (and optional Desktop shortcut) with right-click *"Open with ReNamePaper"*.
 - **Existing installation (`update` / `remove`):** Same conflict-free update resolver and clean removal.

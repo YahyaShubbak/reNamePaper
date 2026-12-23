@@ -8,6 +8,8 @@ import subprocess
 import sys
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# Exit code when the user cancels a download (Ctrl+C); stops a multi-model download
+EXIT_CANCELLED = 130
 REQUIREMENTS_FILE = REPO_ROOT / "requirements.txt"
 
 
@@ -222,7 +224,27 @@ def cmd_model_status() -> int:
     return 1
 
 
-def cmd_download_model(model_arg: str = "gemma-4-e2b") -> int:
+def cmd_download_all_models() -> int:
+    """Download every catalog model; the default model (first entry) becomes the active one."""
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+    from renamepaper.local_llm import DEFAULT_MODEL_KEY, MODEL_CATALOG
+
+    keys = [DEFAULT_MODEL_KEY, *(k for k in MODEL_CATALOG if k != DEFAULT_MODEL_KEY)]
+    result = 0
+    active_set = False
+    for key in keys:
+        # If the default model fails, the next successful one is activated instead
+        code = cmd_download_model(key, activate=not active_set)
+        if code == EXIT_CANCELLED:
+            return code
+        if code == 0:
+            active_set = True
+        else:
+            result = code
+    return result
+
+
+def cmd_download_model(model_arg: str = "gemma-4-e2b", *, activate: bool = True) -> int:
     sys.path.insert(0, str(REPO_ROOT / "src"))
     from renamepaper.config import ConfigStore
     from renamepaper.local_llm import (
@@ -264,6 +286,9 @@ def cmd_download_model(model_arg: str = "gemma-4-e2b") -> int:
         print(f"2/2 Checking/downloading {spec.display_name} ({spec.size_hint_en}) -> {dest}")
         download_model(target_path=dest, progress_callback=_make_progress("Model "), model_key=spec.key)
         print("")
+        if not activate:
+            print(f"[OK] {spec.display_name} is ready (select it anytime in Settings).")
+            return 0
         try:
             store = ConfigStore()
             settings = store.load_settings()
@@ -277,7 +302,7 @@ def cmd_download_model(model_arg: str = "gemma-4-e2b") -> int:
         return 0
     except KeyboardInterrupt:
         print("\n[INFO] Download cancelled (progress saved in .part and can be resumed later).")
-        return 1
+        return EXIT_CANCELLED
     except Exception as exc:
         print(f"\n[ERROR] Download failed: {exc}")
         return 1
@@ -351,7 +376,7 @@ def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(
             "Usage: installer_helper.py [probe-python|is-newer|check-updates|apply-updates|"
-            "model-status|download-model [gemma-4-e2b|qwen3.5-4b]|render-macos-icon <iconset_dir>]"
+            "model-status|download-model [gemma-4-e2b|qwen3.5-4b|both]|render-macos-icon <iconset_dir>]"
         )
         return 1
     cmd = argv[1].lower()
@@ -365,6 +390,8 @@ def main(argv: list[str]) -> int:
         return cmd_apply_updates()
     if cmd == "model-status":
         return cmd_model_status()
+    if cmd == "download-model" and len(argv) >= 3 and argv[2].lower() == "both":
+        return cmd_download_all_models()
     if cmd == "download-model":
         return cmd_download_model(argv[2] if len(argv) >= 3 else "gemma-4-e2b")
     if cmd == "render-macos-icon" and len(argv) >= 3:

@@ -325,7 +325,7 @@ REM Optional: Delete settings & local AI model (default: No to protect download)
 if exist "%APPDATA_RP%" (
     echo.
     echo The folder "%APPDATA_RP%" contains saved settings,
-    echo custom journal abbreviations, and any downloaded AI model ^(~1.3 - 2.6 GB^).
+    echo custom journal abbreviations, and any downloaded AI models ^(~2.7 - 5.8 GB^).
     set "DEL_DATA="
     set /p DEL_DATA="Delete this folder as well? [y/N] (Enter = No): "
     if /i "!DEL_DATA!"=="y" (
@@ -364,6 +364,8 @@ echo For high-quality semantic summaries of long titles (including abstract)
 echo and metadata fallback, ReNamePaper can download a local AI model (no Ollama):
 echo   [1] Gemma 4 E2B (Default)  - ~3.1 GB download, ~3 GB RAM, fast (Recommended)
 echo   [2] Qwen3.5-4B  (Optional) - ~2.7 GB download, up to ~7 GB RAM, slower, more accurate titles
+echo   [3] Both                   - ~5.8 GB download, Gemma 4 E2B active, switch anytime in Settings
+echo                                (only the active model is loaded into RAM)
 echo   [N] Skip                   - Use fast 0 MB offline rule-based shortener instead
 echo.
 echo   Engine source: https://github.com/ggml-org/llama.cpp/releases (MIT, ~25 MB)
@@ -373,7 +375,7 @@ echo   (You can download, switch, or delete models anytime later in Settings.)
 echo.
 :ask_ai_model_loop
 set "_MRESP="
-set /p _MRESP="Choose AI model [1 = Gemma 4 E2B / 2 = Qwen3.5-4B / n = skip] (Enter = 1): "
+set /p _MRESP="Choose AI model [1 = Gemma 4 E2B / 2 = Qwen3.5-4B / 3 = both / n = skip] (Enter = 1): "
 if not defined _MRESP (
     set "MODEL_CHOICE=gemma-4-e2b"
     exit /b 0
@@ -392,10 +394,25 @@ if /i "!_MRESP!"=="4b" (
     set "MODEL_CHOICE=qwen3.5-4b"
     exit /b 0
 )
+if /i "!_MRESP!"=="3" (
+    echo [NOTE] Qwen3.5-4B uses up to ~7 GB RAM during analysis when selected in Settings.
+    set "MODEL_CHOICE=both"
+    exit /b 0
+)
+if /i "!_MRESP!"=="b" (
+    echo [NOTE] Qwen3.5-4B uses up to ~7 GB RAM during analysis when selected in Settings.
+    set "MODEL_CHOICE=both"
+    exit /b 0
+)
+if /i "!_MRESP!"=="both" (
+    echo [NOTE] Qwen3.5-4B uses up to ~7 GB RAM during analysis when selected in Settings.
+    set "MODEL_CHOICE=both"
+    exit /b 0
+)
 if /i "!_MRESP!"=="n" set "MODEL_CHOICE=none" & exit /b 0
 if /i "!_MRESP!"=="no" set "MODEL_CHOICE=none" & exit /b 0
 if /i "!_MRESP!"=="skip" set "MODEL_CHOICE=none" & exit /b 0
-echo Please enter 1 (or Enter) for Gemma 4 E2B, 2 for Qwen3.5-4B, or n to skip.
+echo Please enter 1 (or Enter) for Gemma 4 E2B, 2 for Qwen3.5-4B, 3 for both, or n to skip.
 goto :ask_ai_model_loop
 
 

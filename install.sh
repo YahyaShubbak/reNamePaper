@@ -87,6 +87,8 @@ choose_and_download_ai_model() {
     echo "and metadata fallback, ReNamePaper can download a local AI model (no Ollama):"
     echo "  [1] Gemma 4 E2B (Default)  - ~3.1 GB download, ~3 GB RAM, fast (Recommended)"
     echo "  [2] Qwen3.5-4B  (Optional) - ~2.7 GB download, up to ~7 GB RAM, slower, more accurate titles"
+    echo "  [3] Both                   - ~5.8 GB download, Gemma 4 E2B active, switch anytime in Settings"
+    echo "                               (only the active model is loaded into RAM)"
     echo "  [N] Skip                   - Use fast 0 MB offline rule-based shortener instead"
     echo ""
     echo "  Engine source: https://github.com/ggml-org/llama.cpp/releases (MIT, ~25 MB)"
@@ -96,7 +98,7 @@ choose_and_download_ai_model() {
     echo ""
     local mresp=""
     while true; do
-        read -r -p "Choose AI model [1 = Gemma 4 E2B / 2 = Qwen3.5-4B / n = skip] (Enter = 1): " mresp || mresp="n"
+        read -r -p "Choose AI model [1 = Gemma 4 E2B / 2 = Qwen3.5-4B / 3 = both / n = skip] (Enter = 1): " mresp || mresp="n"
         mresp="$(to_lower "$mresp")"
         case "$mresp" in
             ""|1|gemma|y|yes)
@@ -108,12 +110,17 @@ choose_and_download_ai_model() {
                 "$VENV_PYTHON" "$HELPER" download-model qwen3.5-4b || true
                 return 0
                 ;;
+            3|b|both)
+                echo "[NOTE] Qwen3.5-4B uses up to ~7 GB RAM during analysis when selected in Settings."
+                "$VENV_PYTHON" "$HELPER" download-model both || true
+                return 0
+                ;;
             n|no|skip)
                 echo "[INFO] Skipped AI model download (offline rule-based shortener active)."
                 return 0
                 ;;
             *)
-                echo "Please enter 1 (or Enter) for Gemma 4 E2B, 2 for Qwen3.5-4B, or n to skip."
+                echo "Please enter 1 (or Enter) for Gemma 4 E2B, 2 for Qwen3.5-4B, 3 for both, or n to skip."
                 ;;
         esac
     done
@@ -556,7 +563,7 @@ do_remove() {
     if [[ -d "$DATA_DIR" ]]; then
         echo ""
         echo "The folder \"$DATA_DIR\" contains saved settings,"
-        echo "custom journal abbreviations, and any downloaded AI model (~1.3 - 2.6 GB)."
+        echo "custom journal abbreviations, and any downloaded AI models (~2.7 - 5.8 GB)."
         if ask_no_default "Delete this folder as well?"; then
             rm -rf "$DATA_DIR"
             echo "[OK] \"$DATA_DIR\" deleted."
