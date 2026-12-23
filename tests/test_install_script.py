@@ -1,4 +1,4 @@
-"""F-19 und F-20: install.sh mit nachgebautem Python, ohne Netz und außerhalb des Repos."""
+"""install.sh mit nachgebautem Python, ohne Netz und außerhalb des Repos."""
 
 from __future__ import annotations
 

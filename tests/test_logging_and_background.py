@@ -1,4 +1,4 @@
-"""F-04, F-05 und F-14: Protokoll, Rechtefehler und langsame Aktionen außerhalb des GUI-Threads."""
+"""Protokoll, Rechtefehler und langsame Aktionen außerhalb des GUI-Threads."""
 
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ def _add(win: MainWindow, path: Path, target: str = "neu.pdf", status=RenameStat
     return item
 
 
-# --- F-04 ---
+# --- Protokoll ---
 
 
 class _Resp:
@@ -221,7 +221,7 @@ def test_ai_failure_is_shown_and_cleared_by_accepting(app, tmp_path):
     assert dlg.get_result()[0].warnings == []
 
 
-# --- F-05 ---
+# --- Rechtefehler ---
 
 
 @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="braucht POSIX-Rechte ohne root")
@@ -265,7 +265,7 @@ def test_windows_error_codes(tmp_path, monkeypatch, winerror, procs, outcome):
     assert file_lock.try_rename_pdf(src, tmp_path / "b.pdf").outcome == outcome
 
 
-# --- F-14 ---
+# --- Langsame Aktionen ---
 
 
 def test_linking_a_slow_main_paper_does_not_block(app, win, tmp_path, monkeypatch):

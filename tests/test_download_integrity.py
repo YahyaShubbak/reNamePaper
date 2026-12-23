@@ -1,4 +1,4 @@
-"""F-16 bis F-18: Weiterleitungen, festgelegte KI-Runtime und geprüfte Modelldateien."""
+"""Weiterleitungen, festgelegte KI-Runtime und geprüfte Modelldateien."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ def server(monkeypatch):
     return srv
 
 
-# --- F-16 ---
+# --- Weiterleitungen ---
 
 
 @pytest.mark.parametrize(
@@ -109,7 +109,7 @@ def test_redirect_loop_ends(server, tmp_path):
         _stream_download(URL, tmp_path / "datei")
 
 
-# --- F-18 ---
+# --- Modelldateien ---
 
 
 def _get(dest: Path) -> Path:
@@ -167,7 +167,7 @@ def test_catalog_is_pinned():
         local_llm._validate_download_url(asset.url)
 
 
-# --- F-17 ---
+# --- KI-Runtime ---
 
 needs_posix = pytest.mark.skipif(sys.platform == "win32", reason="Shell-Skript als Ersatz-Runtime")
 

@@ -1,4 +1,4 @@
-"""F-03/F-13: Start und Stopp des KI-Servers dürfen die Oberfläche nicht blockieren und sich nicht überholen."""
+"""Start und Stopp des KI-Servers dürfen die Oberfläche nicht blockieren und sich nicht überholen."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""F-06 bis F-08: Einstellungen in laufenden Batches, Rückgängig und vorgemerkte Umbenennungen."""
+"""Einstellungen in laufenden Batches, Rückgängig und vorgemerkte Umbenennungen."""
 
 from __future__ import annotations
 

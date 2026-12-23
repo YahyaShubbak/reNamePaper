@@ -1,4 +1,4 @@
-"""F-09 bis F-11: eine Instanz, beschädigte Konfiguration und Schutz eigener Modelldateien."""
+"""Eine Instanz, beschädigte Konfiguration und Schutz eigener Modelldateien."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def _wait_until(app, cond, timeout: float = 10.0) -> bool:
     return True
 
 
-# --- F-10 ---
+# --- Beschädigte Konfiguration ---
 
 
 @pytest.mark.parametrize(
@@ -95,7 +95,7 @@ def test_older_backups_are_kept(tmp_path):
     assert (tmp_path / "settings.json.bak2").read_text(encoding="utf-8") == "neu"
 
 
-# --- F-09 ---
+# --- Nur eine Instanz ---
 
 
 def test_journal_learned_while_settings_are_open_is_kept(app, tmp_path, monkeypatch):
@@ -180,7 +180,7 @@ def test_crashed_instance_does_not_block_new_start(app, tmp_path):
     instance.release()
 
 
-# --- F-11 ---
+# --- Schutz eigener Modelldateien ---
 
 
 @pytest.fixture

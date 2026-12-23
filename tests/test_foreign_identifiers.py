@@ -1,4 +1,4 @@
-"""F-01: DOI oder arXiv-ID einer zitierten Arbeit darf die PDF nicht umbenennen."""
+"""DOI oder arXiv-ID einer zitierten Arbeit darf die PDF nicht umbenennen."""
 
 from __future__ import annotations
 
