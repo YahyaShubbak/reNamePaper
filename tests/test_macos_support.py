@@ -51,6 +51,8 @@ def test_macos_try_rename_pdf_waits_while_open_and_supports_case_only_rename(tmp
     dst = tmp_path / "2026-Herbig-Test.pdf"
     src.write_bytes(b"%PDF-1.4")
 
+    if os.name == "nt":  # Die Systemfunktion gibt es dort nicht, geprüft wird der Ablauf
+        monkeypatch.setattr(file_lock, "_rename_exclusive", lambda *_a: False)
     monkeypatch.setattr(file_lock.sys, "platform", "darwin")
     monkeypatch.setattr(file_lock, "get_locking_processes", lambda _p: ["Preview"])
 

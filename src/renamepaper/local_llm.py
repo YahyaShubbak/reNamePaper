@@ -1189,7 +1189,7 @@ class LocalTitleLLM:
                 if proc.poll() is not None or _aborted():
                     break
                 # Ohne Schlüssel: Antwortet hier ein fremdes Programm, soll es ihn nicht erfahren
-                if cls._answers_on(base_url) and cls._stays_alive(proc):
+                if cls._is_ready(base_url) and proc.poll() is None:
                     with cls._lock:
                         if _aborted():
                             break
@@ -1217,20 +1217,18 @@ class LocalTitleLLM:
         return None
 
     @staticmethod
-    def _answers_on(base_url: str) -> bool:
+    def _is_ready(base_url: str) -> bool:
+        """True, wenn dort ein bereiter llama-server antwortet, der einen Schlüssel verlangt.
+
+        Belegt ein fremdes Programm den Port, fehlt die Ablehnung mit 401.
+        """
         try:
-            return _LOCAL_SESSION.get(f"{base_url}/health", timeout=1.0).status_code == 200
+            return (
+                _LOCAL_SESSION.get(f"{base_url}/health", timeout=1.0).status_code == 200
+                and _LOCAL_SESSION.get(f"{base_url}/props", timeout=1.0).status_code == 401
+            )
         except Exception:
             return False
-
-    @staticmethod
-    def _stays_alive(proc: subprocess.Popen[bytes]) -> bool:
-        """False, wenn sich der Server gerade beendet, weil ein fremdes Programm seinen Port belegt."""
-        try:
-            proc.wait(timeout=0.3)
-        except subprocess.TimeoutExpired:
-            return True
-        return False
 
     @classmethod
     def _acquire_server(cls, model_path: Path) -> tuple[str, str] | None:

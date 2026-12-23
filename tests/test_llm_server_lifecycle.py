@@ -31,7 +31,8 @@ open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "starts"), "a").wr
 time.sleep({START_SECONDS})
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200); self.end_headers()
+        # Wie der echte Server: nur /health geht ohne Schlüssel
+        self.send_response(200 if self.path == "/health" else 401); self.end_headers()
     def log_message(self, *a): pass
 # Nicht HTTPServer: Der fragt beim Start den Rechnernamen per DNS ab, was unter macOS über 30 s dauern kann
 socketserver.TCPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
@@ -133,13 +134,14 @@ def test_running_job_does_not_restart_server_after_unload(server):
 def test_port_taken_by_another_program_is_retried(server, monkeypatch):
     model, starts = server
     exe = local_llm.get_llama_server_path()
-    # Der echte Server beendet sich bei belegtem Port sofort mit dieser Meldung
+    # Der echte Server beendet sich bei belegtem Port mit dieser Meldung, auf langsamen Rechnern verzögert
     exe.write_text(
         FAKE_SERVER.replace(
             f"time.sleep({START_SECONDS})",
             "import socket\n"
             "with socket.socket() as probe:\n"
             "    if probe.connect_ex(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1]))) == 0:\n"
+            "        time.sleep(1)\n"
             "        sys.exit(\"couldn't bind HTTP server socket\")",
         ),
         encoding="utf-8",
@@ -217,7 +219,7 @@ def test_too_long_request_over_real_http(server, monkeypatch):
         "        data = json.dumps(body).encode()\n"
         "        self.send_response(code); self.send_header('Content-Length', str(len(data))); self.end_headers()\n"
         "        self.wfile.write(data)\n"
-        "    def do_GET(self): self.reply(200, {})\n"
+        "    def do_GET(self): self.reply(200 if self.path == '/health' else 401, {})\n"
         "    def do_POST(self):\n"
         "        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))\n"
         "        if self.headers['Authorization'] != 'Bearer ' + os.environ['LLAMA_API_KEY']:\n"
