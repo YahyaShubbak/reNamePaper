@@ -254,6 +254,11 @@ _CITE_YEAR_FIRST_RE = re.compile(
     r"(?P<vol>\d{1,5})\s*,\s*(?P<pages>\d{1,6}\s*[-\u2013\u2014\u2212\u00b7]\s*\d{1,6}|[A-Za-z]?\d{4,7})",
 )
 
+# Anfang eines nummerierten Literatureintrags mit Initialen: "(1) Patel, S. S.; ..." oder "1 A. Smith and ..."
+_REFERENCE_START_RE = re.compile(
+    r"[\(\[]?\d{1,3}(?:[\)\].]\s*(?:\([a-z]\)\s*)?(?=[^\W\d_][^\n]{0,60}?[A-Z]\.)|\s+(?=[A-Z]\.\s))"
+)
+
 # 6) Running Header mit Erstautor: "F. Ahrend et al. / Journal ..." oder "153504-2 Holzinger et al."
 _RUNNING_AUTHOR_RE = re.compile(
     r"(?:^|\s)(?:[A-Z]\.\s*)*([A-Z][A-Za-z\u00C0-\u017F'\-]{1,30})\s+et\s+al\.",
@@ -1467,9 +1472,41 @@ def _fix_ocr_pages(raw_pages: str) -> str:
     return p
 
 
+def _reference_spans(text: str) -> list[tuple[int, int]]:
+    """Findet nummerierte Literatureinträge samt Folgezeilen, z. B. ACS-Fußnoten auf der ersten Seite."""
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    start = -1
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if _REFERENCE_START_RE.match(stripped):
+            if start >= 0:
+                spans.append((start, pos))
+            start = pos
+        pos += len(line)
+        if start >= 0 and re.search(r"\d[a-z]?\.$", stripped):
+            spans.append((start, pos))
+            start = -1
+    if start >= 0:
+        spans.append((start, pos))
+    return spans
+
+
+def _is_cited_reference(text: str, start: int, end: int, spans: list[tuple[int, int]]) -> bool:
+    """True, wenn die Zitierzeile zu einem Literatureintrag gehört und nicht die eigene des Papers ist."""
+    if not any(a <= start < b for a, b in spans):
+        return False
+    # Die eigene Zitierzeile steht allein in ihrer Zeile und endet ohne Punkt
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    rest = text[end : line_end if line_end >= 0 else len(text)]
+    return bool(text[line_start:start].strip() or rest.strip())
+
+
 def _extract_citation_from_text(text: str) -> dict[str, str]:
     """Sucht Journal, Volume, Jahr und Pages aus Zitierzeilen (Elsevier, AIP, Academic Press, Pergamon, ACS...)."""
     snippet = _slice_before_cutoff(text)
+    reference_spans = _reference_spans(snippet)
     patterns = (
         _CITE_ELSEVIER_RE,
         _CITE_AIP_RE,
@@ -1479,6 +1516,8 @@ def _extract_citation_from_text(text: str) -> dict[str, str]:
     )
     for pattern in patterns:
         for m in pattern.finditer(snippet):
+            if _is_cited_reference(snippet, m.start(), m.end(), reference_spans):
+                continue
             journal = _clean_journal_candidate(m.group("journal"))
             if len(journal) < 3 or re.search(
                 r"\b(?:received|accepted|available|downloaded|fig\.|table|equation|copyright|printed|chapter)\b",
@@ -2733,8 +2772,12 @@ def _compare_online_record(record: dict[str, Any], raw: _PdfRawInfo) -> str:
     tokens = _match_tokens("\n".join(_slice_before_cutoff(p) for p in raw.page_texts[:page_limit]))
     title_found = _title_in_tokens(title, tokens)
     author_found = _author_in_tokens(author, tokens)
-    if title_found and (author_found or not author or record.get("doc_type") == "book"):
+    if title_found and (author_found or not author):
         return "match"
+    # Bei Büchern (Herausgeber statt Autor) genügt ein aussagekräftiger Titel, nicht aber "Surface Forces"
+    if title_found and record.get("doc_type") == "book":
+        if len({t for t in _match_tokens(title) if len(t) >= 3 and t not in _MATCH_STOPWORDS}) >= 4:
+            return "match"
     return "partial" if (title_found or author_found) else "mismatch"
 
 

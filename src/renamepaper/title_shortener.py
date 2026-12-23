@@ -189,6 +189,12 @@ def _word_boundary_trim(text: str, max_length: int, *, original_title: str = "")
     else:
         cut = text[:max_length]
     result = _strip_incomplete_tail(cut, original_title=original_title or text)
+    if len(result) < max_length * 0.4:
+        # Zu viel zurückgezogen ("Über die von der ..." -> "Über die"): nur Artikel und Präpositionen am Ende entfernen
+        words = cut.split()
+        while len(words) > 2 and words[-1].rstrip(",;:-").lower() in _DANGLING_END_WORDS:
+            words.pop()
+        result = " ".join(words).rstrip(" ,;:-")
     return result or text[:max_length].rstrip(" ,;:-")
 
 
