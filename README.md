@@ -63,6 +63,7 @@ https://github.com/user-attachments/assets/67492f42-bf24-42e0-b4a3-f3491e86d21d
   - **Open-PDF Lock Queue:** Detects files open in PDF readers (Windows Restart Manager API / Linux `/proc/<pid>/fd` / macOS `lsof`), warns with the app name, and automatically renames them once closed (persisted across restarts, also while a USB or network drive is disconnected).
 - **Safety & Data Integrity:**
   - Atomic non-overwriting renames (`os.link` + `unlink` on Linux/macOS, non-overwriting `os.rename` on Windows), same-directory & `.pdf`-only guards, macOS AppleDouble (`._*.pdf`) & `__MACOSX` filtering, Unicode Bidi-spoofing (`U+202E`) and Windows reserved device-name (`CON`, `NUL`, …) protection, UTF-8 255-byte filename limits, and **Undo** (for the current session; failed files can be retried).
+  - **Single window:** Starting ReNamePaper again hands the files to the window that is already open.
 
 ---
 
@@ -90,7 +91,8 @@ All models were run through ReNamePaper's own prompts on a desktop CPU **without
 
 - **PDF files never leave your computer:** No PDF content or filenames are ever uploaded.
 - **Identifier-only online lookups:** When *Online DOI / ISBN* is enabled, only the extracted DOI (`api.crossref.org`), arXiv ID (`export.arxiv.org`), or ISBN (DNB / Open Library) is queried. Disable the checkbox for 100% offline operation.
-- **Hardened local AI downloads & runtime:** Optional downloads of `llama.cpp` (~25 MB, GitHub) and `Gemma 4 E2B` / `Qwen3.5-4B` (Hugging Face) enforce HTTPS on allowlisted domains, Zip-Slip / Tar-Symlink extraction guards, SHA-256 verification (when provided by GitHub), and GGUF magic-header checks. `llama-server` binds strictly to `127.0.0.1` with a random session API key, `--no-webui`, and system proxies disabled.
+- **Hardened local AI downloads & runtime:** Optional downloads of `llama.cpp` (~25 MB, GitHub) and `Gemma 4 E2B` / `Qwen3.5-4B` (Hugging Face) use pinned versions with SHA-256 checksums stored in the source code, enforce HTTPS on allowlisted domains for every redirect, and extract archives with Zip-Slip / Tar-Symlink guards. `llama-server` binds strictly to `127.0.0.1` with a random session API key, `--no-webui`, and system proxies disabled.
+- **Local error log:** Problems with the AI, online lookups, or renaming are written to `logs/renamepaper.log` in the data folder (*Settings → Open log*). It stays on your computer and contains no PDF text, but may contain file paths and DOIs.
 - **Read-only PDF access:** ReNamePaper never modifies PDF contents — it only renames files within their existing folder.
 
 ---
@@ -104,7 +106,7 @@ Requires **Python 3.11 – 3.14** (both installers automatically detect the newe
 1. Double-click **`install.bat`**:
    - **Fresh install:** Explains every step upfront and asks for confirmation (`Y` / `Enter` or `n`). Creates `.venv`, installs dependencies, runs a self-test, and optionally downloads `llama.cpp` (~25 MB) + **`Gemma 4 E2B` (~3.1 GB, Default)** or **`Qwen3.5-4B` (~2.7 GB, Optional)**, or both, and creates a Desktop shortcut.
    - **Existing installation (`update` / `remove`):**
-     - **Update:** Uses `pip`'s dependency resolver (`--dry-run --report`) to upgrade only conflict-free packages after confirmation, followed by `pip check`.
+     - **Update:** Uses `pip`'s dependency resolver (`--dry-run --report`) to upgrade only conflict-free packages after confirmation, followed by `pip check`. If the folder is a git checkout, it also tells you when a new ReNamePaper version is available (get it with `git pull`). When switching to a newer Python version, the previous environment is kept until the new one works.
      - **Remove:** Cleanly removes `.venv` and the Desktop shortcut, and asks separately before removing settings/models in `%APPDATA%\RenamePaper`.
 2. Launch via **`start.bat`** (you can also drag PDFs directly onto `start.bat`).
 
