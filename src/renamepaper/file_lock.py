@@ -13,6 +13,8 @@ import subprocess
 import sys
 import uuid
 
+from .applog import describe_error, log
+
 if sys.platform == "win32":
     from ctypes import wintypes
 
@@ -22,7 +24,8 @@ CCH_RM_MAX_SVC_NAME = 63
 CCH_RM_SESSION_KEY = 32
 
 # Windows-Fehlercodes für gesperrte / geöffnete Dateien
-_LOCK_WINERRORS: set[int] = {5, 32, 33}  # ACCESS_DENIED, SHARING_VIOLATION, LOCK_VIOLATION
+_SHARING_WINERRORS: set[int] = {32, 33}  # SHARING_VIOLATION, LOCK_VIOLATION: sicher noch geöffnet
+_LOCK_WINERRORS: set[int] = {5, *_SHARING_WINERRORS}  # zusätzlich ACCESS_DENIED: geöffnet oder fehlende Rechte
 
 # Harmlose Linux-Hintergrund-Indexer, die eine PDF nicht als "vom Nutzer geöffnet" blockieren sollen
 _IGNORED_LINUX_PROCS: set[str] = {
@@ -188,60 +191,66 @@ def _get_windows_locking_processes(path: Path) -> list[str]:
             pass
 
 
-def _get_linux_locking_processes(path: Path, proc_root: Path = Path("/proc")) -> list[str]:
-    """Ermittelt unter Linux über /proc/<pid>/fd, welche Nutzerprozesse eine PDF aktuell geöffnet haben."""
-    if not proc_root.is_dir():
-        return []
-
-    try:
-        target_real = os.path.realpath(str(path))
-    except OSError:
-        return []
-
+def _scan_linux_open_files(paths: list[Path], proc_root: Path = Path("/proc")) -> dict[Path, list[str]]:
+    """Ermittelt über /proc/<pid>/fd in einem Durchlauf, welche Nutzerprozesse die Dateien geöffnet haben."""
+    found: dict[Path, list[str]] = {path: [] for path in paths}
+    targets: dict[str, list[Path]] = {}
+    for path in found:
+        try:
+            targets.setdefault(os.path.realpath(str(path)), []).append(path)
+        except OSError:
+            continue
+    names = {os.path.basename(target) for target in targets}
     my_pid = str(os.getpid())
-    found: list[str] = []
 
     try:
         entries = list(os.scandir(proc_root))
     except OSError:
-        return []
+        return found
 
     for entry in entries:
         pid = entry.name
         if not pid.isdigit() or pid == my_pid:
             continue
-        fd_dir = Path(entry.path) / "fd"
         try:
-            fds = list(os.scandir(fd_dir))
+            fds = list(os.scandir(Path(entry.path) / "fd"))
         except OSError:
             continue
 
-        matched = False
+        opened: set[str] = set()
         for fd_entry in fds:
             try:
                 link_target = os.readlink(fd_entry.path)
             except OSError:
                 continue
-            # Gelöschte Suffixe (" (deleted)") ignorieren, nur aktive Pfade vergleichen
-            if link_target == target_real or os.path.realpath(link_target) == target_real:
-                matched = True
-                break
-
-        if not matched:
+            # Gelöschte Suffixe (" (deleted)") ignorieren, nur aktive Pfade vergleichen. Der Kernel liefert
+            # aufgelöste Pfade; realpath nur bei gleichem Dateinamen, sonst dauert jede Prüfung zu lange.
+            if link_target in targets:
+                opened.add(link_target)
+            elif os.path.basename(link_target) in names:
+                resolved = os.path.realpath(link_target)
+                if resolved in targets:
+                    opened.add(resolved)
+        if not opened:
             continue
 
-        comm_path = Path(entry.path) / "comm"
         try:
-            proc_name = comm_path.read_text(encoding="utf-8", errors="replace").strip()
+            proc_name = (Path(entry.path) / "comm").read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             proc_name = f"PID {pid}"
-
-        if proc_name.lower() in _IGNORED_LINUX_PROCS:
+        if not proc_name or proc_name.lower() in _IGNORED_LINUX_PROCS:
             continue
-        if proc_name and proc_name not in found:
-            found.append(proc_name)
+        for target in opened:
+            for path in targets[target]:
+                if proc_name not in found[path]:
+                    found[path].append(proc_name)
 
     return found
+
+
+def _get_linux_locking_processes(path: Path, proc_root: Path = Path("/proc")) -> list[str]:
+    """Ermittelt unter Linux, welche Nutzerprozesse eine PDF aktuell geöffnet haben."""
+    return _scan_linux_open_files([path], proc_root)[path]
 
 
 def _parse_macos_lsof_output(output: str, *, own_pid: int | None = None) -> list[str]:
@@ -301,6 +310,13 @@ def get_locking_processes(path: Path) -> list[str]:
     if sys.platform == "darwin":
         return _get_macos_locking_processes(path)
     return []
+
+
+def get_locking_processes_many(paths: list[Path]) -> dict[Path, list[str]]:
+    """Wie get_locking_processes() für viele Dateien; unter Linux kostet das nur einen Durchlauf."""
+    if sys.platform.startswith("linux"):
+        return _scan_linux_open_files(paths)
+    return {path: get_locking_processes(path) for path in paths}
 
 
 @dataclass
@@ -535,18 +551,12 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
                 else f"Zieldatei existiert bereits: {target.name}"
             ),
         )
-    except PermissionError:
-        procs = get_locking_processes(source)
-        return RenameResult(
-            outcome="locked",
-            source=source,
-            target=target,
-            message=format_lock_message(procs, lang=lang),
-            blocking_processes=procs,
-        )
     except OSError as exc:
-        if getattr(exc, "winerror", None) in _LOCK_WINERRORS:
-            procs = get_locking_processes(source)
+        winerror = getattr(exc, "winerror", None)
+        denied = isinstance(exc, PermissionError) or exc.errno == errno.EROFS
+        procs = get_locking_processes(source) if denied or winerror in _LOCK_WINERRORS else []
+        # "Zugriff verweigert" (EACCES, WinError 5) heißt ohne blockierendes Programm: fehlende Rechte, nicht "geöffnet"
+        if procs or winerror in _SHARING_WINERRORS:
             return RenameResult(
                 outcome="locked",
                 source=source,
@@ -554,12 +564,25 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
                 message=format_lock_message(procs, lang=lang),
                 blocking_processes=procs,
             )
-        return RenameResult(
-            outcome="error",
-            source=source,
-            target=target,
-            message=(f"Rename failed: {exc}" if en else f"Fehler beim Umbenennen: {exc}"),
-        )
+        log.warning("Umbenennen fehlgeschlagen: %s", describe_error(exc))
+        if denied:
+            message = format_denied_message(source, lang=lang)
+        else:
+            message = f"Rename failed: {exc}" if en else f"Fehler beim Umbenennen: {exc}"
+        return RenameResult(outcome="error", source=source, target=target, message=message)
+
+
+def format_denied_message(source: Path, *, lang: str = "de") -> str:
+    """Meldung für fehlende Rechte (schreibgeschützter Ordner oder geschützte Datei)."""
+    en = _is_en(lang)
+    folder = source.parent.name or str(source.parent)
+    if not os.access(win_io_path(source.parent), os.W_OK):
+        if en:
+            return f"No write permission in folder “{folder}”. The file was not renamed."
+        return f"Keine Schreibrechte im Ordner „{folder}“. Die Datei wurde nicht umbenannt."
+    if en:
+        return "Access denied: the file is protected or open on another computer. It was not renamed."
+    return "Zugriff verweigert: Die Datei ist geschützt oder auf einem anderen Rechner geöffnet. Sie wurde nicht umbenannt."
 
 
 def format_lock_message(procs: list[str], *, lang: str = "de") -> str:

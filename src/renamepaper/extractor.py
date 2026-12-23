@@ -23,6 +23,7 @@ import pymupdf
 import requests
 
 from . import __version__
+from .applog import describe_error, log
 from .config import ConfigStore
 from .file_lock import win_io_path
 from .formatter import detect_document_language
@@ -35,6 +36,7 @@ from .local_llm import (
     is_model_ready,
     is_runtime_ready,
     normalize_model_key,
+    take_ai_failure,
     take_token_limit_state,
 )
 from .models import AppSettings, DocumentType, PaperMetadata, normalize_document_date, normalize_edition
@@ -73,11 +75,17 @@ class _CrossrefRateLimiter:
                 self._next_allowed = target
 
 
-_CROSSREF_LIMITER = _CrossrefRateLimiter()
+# Crossref erlaubt 5 Anfragen pro Sekunde und eine gleichzeitig (Antwort-Header x-rate-limit-limit, x-concurrency-limit)
+_CROSSREF_LIMITER = _CrossrefRateLimiter(min_interval_sec=0.22)
+_CROSSREF_SLOT = threading.Semaphore(1)
+_CROSSREF_ATTEMPTS = 3
 _ISBN_LIMITER = _CrossrefRateLimiter(min_interval_sec=0.15)
 _ARXIV_LIMITER = _CrossrefRateLimiter(min_interval_sec=0.35)
 # PyMuPDF / MuPDF ist nicht thread-sicher (paralleles fitz.open führt bei mehreren Threads zu C-Crashes)
 _PYMUPDF_LOCK = threading.Lock()
+
+# Ohne eingebettete Bilder: Sie werden nicht gebraucht, kosten bei Scans aber Sekunden und blockieren die Oberfläche
+_TEXT_DICT_FLAGS = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
 
 # Einstellungen der Analyse, die im aktuellen Thread läuft
 _current_analysis = threading.local()
@@ -92,7 +100,38 @@ def _http_get(url: str, **kwargs: Any) -> requests.Response:
     settings = getattr(_current_analysis, "settings", None)
     if settings is not None and not settings.online_doi_lookup:
         raise _OnlineDisabledError("online lookup disabled")
-    return requests.get(url, **kwargs)
+    host = urlparse(url).netloc
+    try:
+        resp = requests.get(url, **kwargs)
+    except requests.RequestException as exc:
+        log.warning("Online-Abfrage bei %s fehlgeschlagen: %s", host, describe_error(exc))
+        raise
+    # 404 heißt nur: dort nicht verzeichnet
+    if resp.status_code not in (200, 404):
+        log.warning("Online-Abfrage bei %s: HTTP %s", host, resp.status_code)
+    return resp
+
+
+def _crossref_get(url: str, **kwargs: Any) -> requests.Response:
+    """Fragt Crossref innerhalb der erlaubten Rate ab und versucht es bei HTTP 429 (zu viele Anfragen) erneut."""
+    for attempt in range(1, _CROSSREF_ATTEMPTS + 1):
+        # Antwortet Crossref langsam oder gar nicht, warten die anderen Analysen nicht endlos auf den freien Platz
+        acquired = _CROSSREF_SLOT.acquire(timeout=2.0)
+        try:
+            _CROSSREF_LIMITER.wait()
+            resp = _http_get(url, **kwargs)
+        finally:
+            if acquired:
+                _CROSSREF_SLOT.release()
+        if resp.status_code != 429:
+            return resp
+        try:
+            _CROSSREF_LIMITER.backoff(float(resp.headers.get("Retry-After", "2")))
+        except ValueError:
+            _CROSSREF_LIMITER.backoff(2.0)
+        if attempt == _CROSSREF_ATTEMPTS:
+            break
+    return resp
 
 
 @dataclass
@@ -608,7 +647,7 @@ def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
             for idx in range(initial_pages):
                 page = doc[idx]
                 raw.page_texts.append(page.get_text("text") or "")
-                raw.page_dicts.append(page.get_text("dict") or {})
+                raw.page_dicts.append(page.get_text("dict", flags=_TEXT_DICT_FLAGS) or {})
                 try:
                     raw.page_links.append(page.get_links() or [])
                 except Exception:
@@ -620,7 +659,7 @@ def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
                 for idx in range(initial_pages, extra_limit):
                     page = doc[idx]
                     raw.page_texts.append(page.get_text("text") or "")
-                    raw.page_dicts.append(page.get_text("dict") or {})
+                    raw.page_dicts.append(page.get_text("dict", flags=_TEXT_DICT_FLAGS) or {})
                     try:
                         raw.page_links.append(page.get_links() or [])
                     except Exception:
@@ -1038,19 +1077,11 @@ def fetch_crossref_metadata(
 
     url = f"https://api.crossref.org/works/{quote(norm_doi, safe='')}"
     try:
-        _CROSSREF_LIMITER.wait()
-        resp = _http_get(
+        resp = _crossref_get(
             url,
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             timeout=timeout,
         )
-        if resp.status_code == 429:
-            retry_after = resp.headers.get("Retry-After", "2")
-            try:
-                _CROSSREF_LIMITER.backoff(float(retry_after))
-            except ValueError:
-                _CROSSREF_LIMITER.backoff(2.0)
-            return None
         if resp.status_code != 200:
             return None
         data = resp.json()
@@ -1326,8 +1357,7 @@ def _fetch_openlibrary_isbn(isbn: str, timeout: float = 8.0) -> dict[str, Any] |
 def _fetch_crossref_book_by_isbn(isbn: str, timeout: float = 8.0) -> dict[str, Any] | None:
     """Letztes Online-Backup: Crossref-ISBN-Suche mit striktem Buch-Typ-Filter (keine book-chapter)."""
     try:
-        _CROSSREF_LIMITER.wait()
-        resp = _http_get(
+        resp = _crossref_get(
             "https://api.crossref.org/works",
             params={
                 "filter": f"isbn:{isbn},type:book,type:monograph,type:edited-book,type:reference-book",
@@ -1336,9 +1366,6 @@ def _fetch_crossref_book_by_isbn(isbn: str, timeout: float = 8.0) -> dict[str, A
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             timeout=timeout,
         )
-        if resp.status_code == 429:
-            _CROSSREF_LIMITER.backoff(2.0)
-            return None
         if resp.status_code != 200:
             return None
         items = resp.json().get("message", {}).get("items") or []
@@ -3263,9 +3290,11 @@ def enrich_with_ai_stage(
 ) -> PaperMetadata:
     """Stufe 2 (AI Lane): Ergänzt fehlende Metadaten (und korrigiert unsichere Buch-Heuristiken) per lokaler KI."""
     take_token_limit_state()  # Reste früherer Aufrufe in diesem Thread verwerfen
+    take_ai_failure()
     with LocalTitleLLM.job():
         meta = _enrich_with_ai(fast_result, settings, custom_journals, allow_ai=allow_ai)
     meta.ai_token_limit = take_token_limit_state()
+    meta.ai_failed = take_ai_failure()
     meta.rebuild_warnings(settings=settings)
     return meta
 

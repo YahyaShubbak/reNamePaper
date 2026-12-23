@@ -85,6 +85,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_text_layer_msg": "Gescannte PDF ohne Textlayer (OCR erforderlich) – bitte manuell bearbeiten",
         "no_text_layer_warn": "Kein Textlayer (OCR nötig)",
         "online_match_unsure": "DOI/arXiv-ID gehört evtl. zu einer anderen Arbeit, Angaben bitte prüfen",
+        "ai_failed_hint": "KI ausgefallen, Name nur nach festen Regeln erstellt (Ursache im Protokoll)",
         "ai_token_limit_shortened": "KI-Token-Limit erreicht: nur ein Teil des PDF-Texts ausgewertet",
         "ai_token_limit_failed": "KI-Token-Limit erreicht: KI-Ergebnis fehlt oder ist unvollständig, Name bitte prüfen",
         "already_matching": "{source} · Name bereits passend",
@@ -131,6 +132,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ctx_link_main": "Mit Hauptpaper verknüpfen…",
         "ctx_link_main_pick": "PDF-Datei auswählen…",
         "link_main_dialog_title": "Zugehöriges Hauptpaper auswählen",
+        "link_main_running_msg": "Lese Hauptpaper…",
+        "link_main_failed": "Das Hauptpaper konnte nicht gelesen werden (beschädigt oder verschlüsselt):\n{name}",
+        "scan_running": "Ordner wird durchsucht…",
+        "scan_no_pdfs": "Keine PDF-Dateien im Ordner gefunden",
+        "edit_shorten_running": "Kürze Titel…",
         "link_main_self_warn": "Eine Datei kann nicht mit sich selbst verknüpft werden.",
         "ctx_reanalyze": "Erneut analysieren",
         "ctx_reanalyze_n": "Erneut analysieren ({n})",
@@ -246,6 +252,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "edit_preview_empty": "(Bitte mindestens ein Feld ausfüllen)",
         "edit_ignore_warn": "Warnung für fehlende Felder ignorieren",
         "btn_cancel": "Abbrechen",
+        "btn_open_log": "Protokoll öffnen",
+        "btn_open_log_tip": "Ordner mit den Fehlerprotokollen anzeigen (enthalten keinen PDF-Text)",
         "btn_apply": "Übernehmen",
         "btn_save": "Speichern",
         # Settings dialog
@@ -461,6 +469,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_text_layer_msg": "Scanned PDF without text layer (OCR required) – please edit manually",
         "no_text_layer_warn": "No text layer (OCR required)",
         "online_match_unsure": "DOI/arXiv ID may belong to a different work, please check the values",
+        "ai_failed_hint": "AI failed, name created by fixed rules only (see the log for the cause)",
         "ai_token_limit_shortened": "AI token limit reached: only part of the PDF text was analyzed",
         "ai_token_limit_failed": "AI token limit reached: AI result missing or incomplete, please check the name",
         "already_matching": "{source} · Filename already matches",
@@ -507,6 +516,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ctx_link_main": "Link to Main Paper…",
         "ctx_link_main_pick": "Choose PDF File…",
         "link_main_dialog_title": "Select Matching Main Paper",
+        "link_main_running_msg": "Reading main paper…",
+        "link_main_failed": "The main paper could not be read (damaged or encrypted):\n{name}",
+        "scan_running": "Searching folder…",
+        "scan_no_pdfs": "No PDF files found in the folder",
+        "edit_shorten_running": "Shortening title…",
         "link_main_self_warn": "A file cannot be linked to itself.",
         "ctx_reanalyze": "Re-analyze",
         "ctx_reanalyze_n": "Re-analyze ({n})",
@@ -622,6 +636,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "edit_preview_empty": "(Please fill in at least one field)",
         "edit_ignore_warn": "Ignore warning for missing fields",
         "btn_cancel": "Cancel",
+        "btn_open_log": "Open log",
+        "btn_open_log_tip": "Show the folder with the error logs (they contain no PDF text)",
         "btn_apply": "Apply",
         "btn_save": "Save",
         # Settings dialog
@@ -867,6 +883,7 @@ def format_review_hints(lang: str, meta: PaperMetadata) -> str:
     parts = (
         tr(lang, "online_match_unsure") if meta.online_match_unsure else "",
         format_token_limit_warning(lang, meta.ai_token_limit),
+        tr(lang, "ai_failed_hint") if meta.ai_failed else "",
     )
     return " · ".join(p for p in parts if p)
 

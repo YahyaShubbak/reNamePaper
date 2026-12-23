@@ -7,7 +7,6 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -23,9 +22,16 @@ from PySide6.QtWidgets import (
 
 from ..formatter import build_filename
 from ..i18n import format_metadata_warnings, localize_source, norm_lang, tr
-from ..local_llm import is_model_ready, is_runtime_ready, take_token_limit_state
+from ..local_llm import (
+    LocalTitleLLM,
+    is_model_ready,
+    is_runtime_ready,
+    take_ai_failure,
+    take_token_limit_state,
+)
 from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, normalize_edition
 from ..title_shortener import summarize_title_detailed
+from .background import run_in_background
 from .styles import apply_window_titlebar_theme, get_app_stylesheet, get_theme_palette
 
 
@@ -72,6 +78,7 @@ class EditPaperDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._finished = False
         self.item = item
         self.settings = settings
         self.lang = norm_lang(settings.language)
@@ -461,34 +468,61 @@ class EditPaperDialog(QDialog):
 
     def _on_shorten_title(self) -> None:
         source_title = self.edited_metadata.full_title or self.title_edit.text().strip()
-        if source_title or self.edited_metadata.abstract.strip():
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        if not source_title and not self.edited_metadata.abstract.strip():
+            return
+        settings = deepcopy(self.settings)
+        abstract = self.edited_metadata.abstract
+        keywords = list(self.edited_metadata.keywords)
+        title_before = self.title_edit.text()
+        button_text = self.shorten_title_btn.text()
+        self.shorten_title_btn.setEnabled(False)
+        self.shorten_title_btn.setText(self._t("edit_shorten_running"))
+
+        def work() -> tuple[str, bool, str, str, bool]:
             take_token_limit_state()
-            try:
-                short, was_short, method = summarize_title_detailed(
+            take_ai_failure()
+            with LocalTitleLLM.job():
+                result = summarize_title_detailed(
                     source_title,
-                    max_length=self.settings.max_title_length,
-                    abstract=self.edited_metadata.abstract,
-                    keywords=self.edited_metadata.keywords,
-                    local_llm_enabled=self.settings.local_llm_enabled,
-                    local_llm_use_abstract=self.settings.local_llm_use_abstract,
-                    local_llm_model=self.settings.local_llm_model,
-                    local_llm_model_path=self.settings.local_llm_model_path,
-                    always_use_abstract=self.settings.always_summarize_from_abstract,
+                    max_length=settings.max_title_length,
+                    abstract=abstract,
+                    keywords=keywords,
+                    local_llm_enabled=settings.local_llm_enabled,
+                    local_llm_use_abstract=settings.local_llm_use_abstract,
+                    local_llm_model=settings.local_llm_model,
+                    local_llm_model_path=settings.local_llm_model_path,
+                    always_use_abstract=settings.always_summarize_from_abstract,
                 )
-            finally:
-                QApplication.restoreOverrideCursor()
+            return *result, take_token_limit_state(), take_ai_failure()
+
+        def done(result: tuple[str, bool, str, str, bool] | None) -> None:
+            # Nach dem Schließen darf ein spätes Ergebnis die übernommenen Angaben nicht mehr ändern
+            if self._finished:
+                return
+            self.shorten_title_btn.setEnabled(True)
+            self.shorten_title_btn.setText(button_text)
+            # Hat der Nutzer den Titel inzwischen selbst geändert, gilt seine Eingabe
+            if result is None or self.title_edit.text() != title_before:
+                return
+            short, was_short, method, limit_state, ai_failed = result
             self.edited_metadata.title_was_shortened = was_short
             self.edited_metadata.title_summarized_by = method
-            limit_state = take_token_limit_state()
             if limit_state:
                 self.edited_metadata.ai_token_limit = limit_state
+            self.edited_metadata.ai_failed = ai_failed
             self.title_edit.setText(short)
             self._refresh_preview()
+
+        run_in_background(self, work, done, lambda _exc: done(None))
+
+    def done(self, result: int) -> None:
+        self._finished = True
+        super().done(result)
 
     def _on_accept(self) -> None:
         # Mit dem Übernehmen hat der Nutzer die Angaben geprüft -> Prüfhinweise sind erledigt
         self.edited_metadata.ai_token_limit = ""
+        self.edited_metadata.ai_failed = False
         self.edited_metadata.online_match_unsure = False
         self._sync_fields_to_metadata()
         self.edited_metadata.warnings_ignored = self.ignore_warn_cb.isChecked()

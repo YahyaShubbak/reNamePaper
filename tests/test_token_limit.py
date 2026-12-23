@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -193,6 +194,10 @@ def test_shorten_button_in_edit_dialog_reports_limit(tmp_path, fake_llm):
     dlg = EditPaperDialog(item, AppSettings(language="de", local_llm_enabled=True))
     assert dlg.warning_banner.isHidden()
     dlg._on_shorten_title()
+    deadline = time.monotonic() + 5
+    while not dlg.shorten_title_btn.isEnabled() and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
     assert "KI-Token-Limit erreicht" in dlg.warning_banner.text()
     assert not dlg.warning_banner.isHidden()
     assert item.metadata.ai_token_limit == ""  # Original bleibt bis zum Übernehmen unberührt

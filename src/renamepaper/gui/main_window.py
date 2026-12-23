@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import ctypes
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 
 from PySide6.QtCore import QFile, QMimeData, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -46,7 +48,13 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..config import ConfigStore
 from ..extractor import copy_main_metadata_to_si, extract_paper_metadata
-from ..file_lock import format_lock_message, suggest_unique_target, try_rename_pdf, win_io_path
+from ..file_lock import (
+    format_lock_message,
+    get_locking_processes_many,
+    suggest_unique_target,
+    try_rename_pdf,
+    win_io_path,
+)
 from ..formatter import build_filename, format_pattern_summary, sanitize_filename
 from ..i18n import (
     format_metadata_warnings,
@@ -59,6 +67,7 @@ from ..i18n import (
 )
 from ..journals import abbreviate_journal
 from ..local_llm import (
+    LocalTitleLLM,
     get_model_spec,
     infer_model_short_name,
     is_llama_cpp_available,
@@ -68,6 +77,7 @@ from ..local_llm import (
 from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, RenameStatus
 from ..resources import SystemResources
 from ..title_shortener import summarize_title_detailed
+from .background import run_in_background, wait_for_background
 from .edit_dialog import EditPaperDialog
 from .scheduler import AnalysisScheduler
 from .settings_dialog import SettingsDialog, shutdown_downloads
@@ -314,29 +324,32 @@ def _is_valid_pdf_filename(name: str) -> bool:
     return bool(name) and name.lower().endswith(".pdf") and not name.startswith("._")
 
 
-def _has_any_pdf(raw_paths: list[str]) -> bool:
-    """Schnelle Vorprüfung für dragEnterEvent: bricht sofort beim ersten gefundenen PDF ab."""
+def _may_contain_pdf(raw_paths: list[str]) -> bool:
+    """Vorprüfung beim Ziehen: PDF-Datei oder Ordner. Ordner werden erst nach dem Ablegen durchsucht."""
     for rp in raw_paths:
-        p = Path(rp)
-        try:
-            io_p = p if p.exists() else _win_io_path(p)
-            if not io_p.exists():
-                continue
-            if io_p.is_file() and _is_valid_pdf_filename(p.name):
-                return True
-            if io_p.is_dir():
-                if p.name in _SKIP_SCAN_DIRS:
-                    continue
-                for _root, dirs, files in os.walk(io_p, followlinks=False):
-                    dirs[:] = [d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")]
-                    if any(_is_valid_pdf_filename(f) for f in files):
-                        return True
-        except OSError:
-            continue
+        name = Path(rp).name
+        if _is_valid_pdf_filename(name) or (name not in _SKIP_SCAN_DIRS and _is_dir_safe(Path(rp))):
+            return True
     return False
 
 
-def _scan_dropped_paths(raw_paths: list[str]) -> tuple[list[Path], list[Path], int]:
+def _is_dir_safe(path: Path) -> bool:
+    try:
+        return path.is_dir() or _win_io_path(path).is_dir()
+    except OSError:
+        return False
+
+
+def _probe_locked_files(paths: dict[str, Path]) -> dict[str, list[str] | None]:
+    """Prüft vorgemerkte Dateien: Programme, die sie geöffnet haben, oder None bei nicht erreichbarem Ordner."""
+    reachable = {item_id: path for item_id, path in paths.items() if _path_exists_safe(path.parent)}
+    blocking = get_locking_processes_many(list(reachable.values()))
+    return {item_id: blocking[path] if item_id in reachable else None for item_id, path in paths.items()}
+
+
+def _scan_dropped_paths(
+    raw_paths: list[str], cancelled: threading.Event | None = None
+) -> tuple[list[Path], list[Path], int]:
     """Trennt abgelegte PDFs in oberste Ebene und Unterordner (ohne Symlink-Schleifen).
 
     Rückgabe: (top_level_pdfs, subfolder_pdfs, subfolder_dir_count)
@@ -370,6 +383,8 @@ def _scan_dropped_paths(raw_paths: list[str]) -> tuple[list[Path], list[Path], i
                 continue
             base_resolved = os.path.normcase(_win_strip_extended_prefix(p))
             for root, dirs, files in os.walk(check_p, followlinks=False):
+                if cancelled is not None and cancelled.is_set():
+                    return [], [], 0
                 dirs[:] = sorted(d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith("."))
                 clean_root = Path(_win_strip_extended_prefix(root)) if sys.platform == "win32" else Path(root)
                 root_key = os.path.normcase(str(clean_root))
@@ -457,12 +472,17 @@ class DropZoneWidget(QFrame):
         )
 
     def set_language(self, lang: str) -> None:
+        self._lang = lang
         self.title_lbl.setText(tr(lang, "drop_title"))
-        self.sub_lbl.setText(tr(lang, "drop_sub"))
+        self.set_status("")
+
+    def set_status(self, text: str) -> None:
+        """Zeigt einen Zwischenstand anstelle des Hinweistexts ("" stellt ihn wieder her)."""
+        self.sub_lbl.setText(text or tr(self._lang, "drop_sub"))
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         paths = _extract_dropped_paths(event.mimeData())
-        self._drag_accepted = _has_any_pdf(paths)
+        self._drag_accepted = _may_contain_pdf(paths)
         if self._drag_accepted:
             self.setStyleSheet(self._active_style)
             event.acceptProposedAction()
@@ -484,7 +504,7 @@ class DropZoneWidget(QFrame):
         self._drag_accepted = False
         self.setStyleSheet(self._idle_style)
         paths = _extract_dropped_paths(event.mimeData())
-        if _has_any_pdf(paths):
+        if _may_contain_pdf(paths):
             self.files_dropped.emit(paths)
             event.acceptProposedAction()
             return
@@ -540,7 +560,12 @@ class MainWindow(QMainWindow):
         # Timer zum automatischen Nachführen gesperrter/geöffneter PDFs
         self.lock_timer = QTimer(self)
         self.lock_timer.setInterval(self.settings.retry_interval_ms)
-        self.lock_timer.timeout.connect(self._process_pending_locks)
+        self.lock_timer.timeout.connect(self._poll_pending_locks)
+        self._lock_probe_running = False
+        # Einstellungen laufender Hintergrundaktionen: „Online aus“ muss auch für sie sofort gelten
+        self._background_settings: list[AppSettings] = []
+        self._scans_running = 0
+        self._closing_event = threading.Event()
 
         if self.settings.always_on_top:
             self.ontop_cb.setChecked(True)
@@ -687,7 +712,7 @@ class MainWindow(QMainWindow):
         self.lock_banner_lbl.setObjectName("lockBannerLbl")
         self.retry_now_btn = QPushButton()
         self.retry_now_btn.setFixedHeight(26)
-        self.retry_now_btn.clicked.connect(self._process_pending_locks)
+        self.retry_now_btn.clicked.connect(lambda: self._poll_pending_locks())
         lb_layout.addWidget(self.lock_banner_lbl, 1)
         lb_layout.addWidget(self.retry_now_btn)
         self.lock_banner.hide()
@@ -849,7 +874,7 @@ class MainWindow(QMainWindow):
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         paths = _extract_dropped_paths(event.mimeData())
-        self._drag_accepted = _has_any_pdf(paths)
+        self._drag_accepted = _may_contain_pdf(paths)
         if self._drag_accepted:
             event.acceptProposedAction()
             return
@@ -868,7 +893,7 @@ class MainWindow(QMainWindow):
     def dropEvent(self, event: QDropEvent) -> None:
         self._drag_accepted = False
         paths = _extract_dropped_paths(event.mimeData())
-        if _has_any_pdf(paths):
+        if _may_contain_pdf(paths):
             self.handle_dropped_paths(paths)
             event.acceptProposedAction()
             return
@@ -886,7 +911,37 @@ class MainWindow(QMainWindow):
 
     def handle_dropped_paths(self, raw_paths: list[str]) -> None:
         """Verarbeitet abgelegte Dateien/Ordner und fragt bei Unterordnern gezielt nach."""
-        top_pdfs, sub_pdfs, sub_dir_count = _scan_dropped_paths(raw_paths)
+        if not any(_is_dir_safe(Path(rp)) for rp in raw_paths):
+            self._load_scanned_pdfs(*_scan_dropped_paths(raw_paths))
+            return
+        # Ordner können groß sein oder auf langsamen Netzlaufwerken liegen
+        self._scans_running += 1
+        self.drop_zone.set_status(self._t("scan_running"))
+
+        def finished() -> None:
+            self._scans_running -= 1
+            if not self._scans_running:
+                self.drop_zone.set_status("")
+
+        def done(result: tuple[list[Path], list[Path], int]) -> None:
+            finished()
+            if not result[0] and not result[1]:
+                self.drop_zone.set_status(self._t("scan_no_pdfs"))
+                QTimer.singleShot(4000, self, finished_hint)
+            self._load_scanned_pdfs(*result)
+
+        def finished_hint() -> None:
+            if not self._scans_running:
+                self.drop_zone.set_status("")
+
+        run_in_background(
+            self,
+            lambda: _scan_dropped_paths(raw_paths, self._closing_event),
+            done,
+            lambda _exc: finished(),
+        )
+
+    def _load_scanned_pdfs(self, top_pdfs: list[Path], sub_pdfs: list[Path], sub_dir_count: int) -> None:
         if not top_pdfs and not sub_pdfs:
             return
 
@@ -1680,29 +1735,51 @@ class MainWindow(QMainWindow):
             ):
                 self._link_si_to_loaded_item(row, other.id)
                 return
-        # Andernfalls Metadaten des gewählten Hauptpapers nur lesend extrahieren
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            main_meta = extract_paper_metadata(
-                main_path,
-                settings=self.settings,
-                custom_journals=self.custom_journals,
-                config_store=self.config_store,
-            )
-        finally:
-            QApplication.restoreOverrideCursor()
-        si_item.metadata = copy_main_metadata_to_si(
-            main_meta,
-            main_path=main_path,
-            si_page_count=si_item.metadata.page_count,
-        )
-        si_item.target_filename = (
-            build_filename(si_item.metadata, self.settings, parent_dir=si_item.current_path.parent)
-            or si_item.current_path.name
-        )
-        self._recompute_item_status(si_item)
-        self._populate_row(row, si_item)
+        self._link_si_to_external_file(si_item, main_path)
+
+    def _link_si_to_external_file(self, si_item: PaperItem, main_path: Path) -> None:
+        """Liest ein nicht geladenes Hauptpaper im Hintergrund (Netz und KI können dauern) und übernimmt es."""
+        settings = deepcopy(self.settings)
+        journals = dict(self.custom_journals)
+        self._background_settings.append(settings)
+        item_id = si_item.id
+        si_item.status = RenameStatus.ANALYZING
+        si_item.status_message = self._t("link_main_running_msg")
+        self._refresh_item_row(item_id)
         self._update_summary_and_buttons()
+
+        def work() -> PaperMetadata:
+            with LocalTitleLLM.job():
+                return extract_paper_metadata(
+                    main_path, settings=settings, custom_journals=journals, config_store=self.config_store
+                )
+
+        def finish(main_meta: PaperMetadata | None) -> bool:
+            self._background_settings.remove(settings)
+            row, item = self._find_item(item_id)
+            # Inzwischen entfernt, neu analysiert oder umbenannt
+            if item is None or item.status != RenameStatus.ANALYZING:
+                return False
+            if main_meta is not None:
+                item.metadata = copy_main_metadata_to_si(
+                    main_meta, main_path=main_path, si_page_count=item.metadata.page_count
+                )
+                item.target_filename = (
+                    build_filename(item.metadata, self.settings, parent_dir=item.current_path.parent)
+                    or item.current_path.name
+                )
+            self._recompute_item_status(item)
+            self._populate_row(row, item)
+            self._update_summary_and_buttons()
+            return True
+
+        def failed(_exc: Exception) -> None:
+            if finish(None):
+                QMessageBox.warning(
+                    self, self._t("link_main_dialog_title"), self._t("link_main_failed", name=main_path.name)
+                )
+
+        run_in_background(self, work, lambda meta: finish(meta) and None, failed)
 
     def _cancel_locked_wait(self, row: int) -> None:
         item = self.items[row]
@@ -1933,13 +2010,48 @@ class MainWindow(QMainWindow):
 
     def _retry_single_locked(self, row: int) -> None:
         if 0 <= row < len(self.items):
-            self._process_pending_locks(only_item_id=self.items[row].id)
+            self._process_pending_locks({self.items[row].id})
 
-    def _process_pending_locks(self, only_item_id: str | None = None) -> None:
+    def _poll_pending_locks(self) -> None:
+        """Prüft vorgemerkte Dateien im Hintergrund und benennt die frei gewordenen um."""
+        waiting = {it.id: it.current_path for it in self.items if it.status == RenameStatus.LOCKED_PENDING}
+        if not waiting:
+            self._process_pending_locks()
+            return
+        if self._lock_probe_running:
+            return
+        self._lock_probe_running = True
+
+        def done(blocking: dict[str, list[str] | None]) -> None:
+            self._lock_probe_running = False
+            free: set[str] = set()
+            for item_id, procs in blocking.items():
+                _, item = self._find_item(item_id)
+                if item is None or item.status != RenameStatus.LOCKED_PENDING:
+                    continue
+                if procs is not None and not procs:
+                    free.add(item_id)
+                    continue
+                message = (
+                    self._t("pending_unreachable_msg") if procs is None else format_lock_message(procs, lang=self.lang)
+                )
+                if item.status_message != message:
+                    item.status_message = message
+                    item.blocking_processes = procs or []
+                    self._refresh_item_row(item_id)
+            if free:
+                self._process_pending_locks(free)
+
+        def failed(_exc: Exception) -> None:
+            self._lock_probe_running = False
+
+        run_in_background(self, lambda: _probe_locked_files(waiting), done, failed)
+
+    def _process_pending_locks(self, only_ids: set[str] | None = None) -> None:
         locked_items = [
             it for it in self.items
             if it.status == RenameStatus.LOCKED_PENDING
-            and (only_item_id is None or it.id == only_item_id)
+            and (only_ids is None or it.id in only_ids)
         ]
         if not locked_items:
             if not any(it.status == RenameStatus.LOCKED_PENDING for it in self.items):
@@ -2199,7 +2311,7 @@ class MainWindow(QMainWindow):
 
     def _on_online_toggled(self, checked: bool) -> None:
         self.settings.online_doi_lookup = checked
-        self.scheduler.update_settings(self.settings, self.custom_journals)
+        self._push_settings_to_running_jobs()
         self.config_store.save_settings(self.settings)
 
     def _on_always_on_top_toggled(self, checked: bool) -> None:
@@ -2245,7 +2357,7 @@ class MainWindow(QMainWindow):
                 self.settings.local_llm_model_path,
             )
             title_cfg_changed = old_title_cfg != new_title_cfg
-            self.scheduler.update_settings(self.settings, self.custom_journals)
+            self._push_settings_to_running_jobs()
             if title_cfg_changed:
                 # Laufende Aufträge haben Titel und KI-Modell noch nach den alten Einstellungen gewählt
                 self._restart_running_analyses()
@@ -2253,6 +2365,11 @@ class MainWindow(QMainWindow):
                 self._reanalyze_pending_items_async()
             else:
                 self._reformat_pending_items(resummarize_titles=title_cfg_changed)
+
+    def _push_settings_to_running_jobs(self) -> None:
+        self.scheduler.update_settings(self.settings, self.custom_journals)
+        for running in self._background_settings:
+            running.online_doi_lookup = self.settings.online_doi_lookup
 
     def _restart_running_analyses(self) -> None:
         pending = self.scheduler.pending_item_ids()
@@ -2499,5 +2616,10 @@ class MainWindow(QMainWindow):
         # Sofort ausblenden: shutdown() wartet auf laufende Analysen (z. B. eine offene DOI-Abfrage)
         self.hide()
         shutdown_downloads()
+        self._closing_event.set()
+        for running in self._background_settings:
+            running.online_doi_lookup = False
+        LocalTitleLLM.begin_shutdown()
+        wait_for_background()
         self.scheduler.shutdown()
         super().closeEvent(event)

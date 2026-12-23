@@ -8,6 +8,7 @@ auf 127.0.0.1 – ohne Ollama und ohne C++-Compiler.
 from __future__ import annotations
 
 import atexit
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ import zipfile
 import requests
 
 from . import __version__
+from .applog import describe_error, log
 from .config import get_config_dir
 from .models import normalize_document_date
 from .resources import recommended_llama_parallel_slots
@@ -388,8 +390,8 @@ def _resolve_runtime_download_url() -> tuple[str, str, str]:
                             if url:
                                 _validate_download_url(url)
                                 return url, name, sha256
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Suche nach der KI-Runtime fehlgeschlagen: %s", describe_error(exc))
 
     fallback_url = f"https://github.com/ggml-org/llama.cpp/releases/download/{_FALLBACK_LLAMA_TAG}/{fallback_name}"
     return fallback_url, fallback_name, ""
@@ -750,7 +752,55 @@ def _raise_for_llm_status(resp: requests.Response) -> None:
             error = None
         if isinstance(error, dict) and error.get("type") == "exceed_context_size_error":
             raise ContextLimitError(str(error.get("message") or "context size exceeded"))
-    resp.raise_for_status()
+    if resp.status_code >= 400:
+        # Ohne den Meldungstext des Servers: der kann Teile der Anfrage und damit PDF-Text enthalten
+        raise requests.HTTPError(f"HTTP {resp.status_code} {_llm_error_type(resp)}".strip())
+
+
+def _llm_error_type(resp: requests.Response) -> str:
+    try:
+        error = resp.json().get("error")
+        return str(error.get("type") or "")[:60] if isinstance(error, dict) else ""
+    except (ValueError, AttributeError):
+        return ""
+
+
+# Pro Worker-Thread: ist die KI seit dem letzten Abholen ausgefallen?
+_ai_failure_state = threading.local()
+
+
+def take_ai_failure() -> bool:
+    """True, wenn im aktuellen Thread eine KI-Anfrage gescheitert ist; setzt den Zustand zurück."""
+    failed = getattr(_ai_failure_state, "value", False)
+    _ai_failure_state.value = False
+    return failed
+
+
+class _ServerOutput:
+    """Hält die letzten Ausgabezeilen des KI-Servers für das Protokoll bereit (nur im Speicher)."""
+
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        self._lines: deque[str] = deque(maxlen=40)
+        self._thread: threading.Thread | None = None
+        stream = getattr(proc, "stdout", None)
+        if stream is not None:
+            self._thread = threading.Thread(target=self._read, args=(stream,), daemon=True)
+            self._thread.start()
+
+    def _read(self, stream: Any) -> None:
+        try:
+            with stream:
+                for line in stream:
+                    text = line.decode("utf-8", errors="replace").strip()
+                    if text and "api_key" not in text and "api-key" not in text:
+                        self._lines.append(text[:300])
+        except (OSError, ValueError):
+            pass
+
+    def tail(self) -> str:
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+        return " | ".join(list(self._lines)[-12:]) or "keine Ausgabe"
 
 
 # Pro Worker-Thread: wurde seit dem letzten Abholen ein Token-Limit erreicht?
@@ -786,6 +836,7 @@ class LocalTitleLLM:
     _api_key: str = ""
     _parallel_slots: int = 1
     _slot_sem: threading.Semaphore = threading.Semaphore(1)
+    _output: _ServerOutput | None = None
     _in_flight: int = 0
     _last_used_monotonic: float | None = None
     # Gesetzt, solange die App herunterfährt: laufende Worker dürfen keinen neuen Server mehr starten
@@ -802,6 +853,12 @@ class LocalTitleLLM:
         cls._parallel_slots = 1
         cls._last_used_monotonic = None
         return proc
+
+    @staticmethod
+    def _log_unexpected_exit(proc: subprocess.Popen[bytes] | None, output: _ServerOutput | None) -> None:
+        if proc is not None and proc.poll() is not None:
+            tail = output.tail() if output is not None else ""
+            log.error("KI-Server unerwartet beendet (Exit %s): %s", proc.poll(), tail)
 
     @staticmethod
     def _terminate(proc: subprocess.Popen[bytes] | None) -> None:
@@ -876,7 +933,7 @@ class LocalTitleLLM:
             if cls._proc is None:
                 return False
             if cls._proc.poll() is not None:
-                cls._detach_server_unlocked()
+                cls._log_unexpected_exit(cls._detach_server_unlocked(), cls._output)
                 return False
             if cls._in_flight > 0:
                 return False
@@ -890,6 +947,7 @@ class LocalTitleLLM:
     def _ensure_server_running(cls, model_path: Path) -> str | None:
         server_exe = get_llama_server_path()
         if server_exe is None:
+            log.error("KI-Server nicht gestartet: llama-server fehlt")
             return None
 
         resolved = str(model_path.resolve())
@@ -898,6 +956,8 @@ class LocalTitleLLM:
                 return f"http://127.0.0.1:{cls._port}"
             epoch = cls._epoch
             previous = cls._detach_server_unlocked()
+            previous_output = cls._output
+        cls._log_unexpected_exit(previous, previous_output)
         cls._terminate(previous)
 
         def _aborted() -> bool:
@@ -939,8 +999,8 @@ class LocalTitleLLM:
         popen_kwargs: dict[str, Any] = {
             "cwd": str(server_exe.parent),
             "stdin": subprocess.DEVNULL,
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
         }
         if sys.platform == "win32":
             create_no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -972,8 +1032,10 @@ class LocalTitleLLM:
             cmd = [*base_cmd, "-ngl", ngl]
             try:
                 proc = subprocess.Popen(cmd, **popen_kwargs)
-            except OSError:
+            except OSError as exc:
+                log.error("KI-Server nicht gestartet: %s", describe_error(exc))
                 return None
+            output = _ServerOutput(proc)
 
             deadline = time.monotonic() + 30.0
             while time.monotonic() < deadline:
@@ -986,6 +1048,7 @@ class LocalTitleLLM:
                             if _aborted():
                                 break
                             cls._proc = proc
+                            cls._output = output
                             cls._port = port
                             cls._loaded_path = resolved
                             cls._api_key = api_key
@@ -998,7 +1061,11 @@ class LocalTitleLLM:
                 time.sleep(0.15)
 
             # Timeout oder Fehlstart -> Prozess sauber aufräumen, ggf. CPU-Fallback probieren
+            exit_code = proc.poll()
             cls._terminate(proc)
+            if not _aborted():
+                reason = "Zeitüberschreitung" if exit_code is None else f"Exit {exit_code}"
+                log.error("KI-Server nicht gestartet (%s, Modell %s): %s", reason, model_path.name, output.tail())
         return None
 
     @classmethod
@@ -1008,6 +1075,8 @@ class LocalTitleLLM:
                 return None
             base_url = cls._ensure_server_running(model_path)
             if not base_url:
+                if not cls._is_job_stale():
+                    _ai_failure_state.value = True
                 return None
             with cls._lock:
                 # Zwischen Start und hier kann unload() gelaufen sein
@@ -1016,6 +1085,14 @@ class LocalTitleLLM:
                 cls._in_flight += 1
                 cls._last_used_monotonic = time.monotonic()
                 return base_url, cls._api_key, cls._slot_sem
+
+    @classmethod
+    def _note_request_failure(cls, exc: Exception) -> None:
+        """Protokolliert eine gescheiterte Anfrage, außer sie wurde durch Abbrechen oder Beenden beendet."""
+        if cls._is_job_stale():
+            return
+        log.error("KI-Anfrage fehlgeschlagen: %s", describe_error(exc))
+        _ai_failure_state.value = True
 
     @classmethod
     def _release_server(cls) -> None:
@@ -1230,7 +1307,8 @@ class LocalTitleLLM:
             has_title_fallback = from_abstract_only and bool(title.strip())
             _note_token_limit(TOKEN_LIMIT_SHORTENED if has_title_fallback else TOKEN_LIMIT_FAILED)
             return None
-        except Exception:
+        except Exception as exc:
+            cls._note_request_failure(exc)
             return None
         finally:
             cls._release_server()
@@ -1375,7 +1453,8 @@ class LocalTitleLLM:
                     return result
                 _note_token_limit(TOKEN_LIMIT_FAILED)
                 return None
-        except Exception:
+        except Exception as exc:
+            cls._note_request_failure(exc)
             return None
         finally:
             cls._release_server()

@@ -9,6 +9,7 @@ import sys
 from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication
 
+from .applog import setup_logging
 from .config import get_config_dir
 from .gui.main_window import MainWindow
 from .gui.styles import load_app_icon
@@ -64,6 +65,8 @@ def main(argv: list[str] | None = None) -> int:
         # Das andere Fenster antwortet nicht (z. B. abgestürzt oder beim Beenden): normal starten
         instance.acquire()
 
+    # Erst jetzt: ein zweiter Start, der nur Dateien übergibt, soll das Protokoll des ersten nicht anfassen
+    setup_logging(get_config_dir())
     window = MainWindow(initial_files=initial_files)
     instance.files_received.connect(window.open_from_other_instance)
     window.closing.connect(instance.release)

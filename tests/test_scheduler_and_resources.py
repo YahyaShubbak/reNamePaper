@@ -13,7 +13,7 @@ from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication
 
 from renamepaper.config import ConfigStore
-from renamepaper.gui.main_window import MainWindow, _has_any_pdf, _scan_dropped_paths
+from renamepaper.gui.main_window import MainWindow, _may_contain_pdf, _scan_dropped_paths
 from renamepaper.gui.scheduler import AnalysisScheduler
 from renamepaper.local_llm import LocalTitleLLM
 from renamepaper.models import AppSettings, PaperMetadata, RenameStatus
@@ -188,16 +188,17 @@ def test_recursive_folder_scanner_separates_top_and_subfolders_and_skips_hidden(
     (hidden / "ignore.pdf").write_bytes(b"%PDF-1.4")
     (venv / "ignore2.pdf").write_bytes(b"%PDF-1.4")
 
-    assert _has_any_pdf([str(root)]) is True
+    assert _may_contain_pdf([str(root)]) is True
+    assert _may_contain_pdf([str(hidden)]) is False
     top_pdfs, sub_pdfs, sub_dirs = _scan_dropped_paths([str(root)])
     assert [p.name for p in top_pdfs] == ["top1.pdf"]
     assert sorted(p.name for p in sub_pdfs) == ["book1.pdf", "s1.pdf", "s2.pdf"]
     assert sub_dirs == 2
 
-    # Leerer Ordner ohne PDFs -> False
+    # Leerer Ordner: wird erst nach dem Ablegen durchsucht
     empty_dir = tmp_path / "empty"
     empty_dir.mkdir()
-    assert _has_any_pdf([str(empty_dir)]) is False
+    assert _scan_dropped_paths([str(empty_dir)]) == ([], [], 0)
 
 
 def test_scheduler_low_ram_falls_back_gracefully_without_starting_llm(tmp_path: Path, monkeypatch):

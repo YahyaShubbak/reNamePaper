@@ -6,8 +6,8 @@ from collections.abc import Iterable, Sequence
 from copy import deepcopy
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QMimeData, QPoint, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QDrag, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QPainter, QPen, QPixmap
+from PySide6.QtCore import QByteArray, QMimeData, QPoint, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QDrag, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -33,6 +33,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..applog import log_dir
+from ..config import get_config_dir
 from ..formatter import build_filename, format_si_suffix
 from ..i18n import norm_lang, tr
 from ..local_llm import (
@@ -1017,6 +1019,10 @@ class SettingsDialog(QDialog):
 
         # --- Dialog-Buttons unten ---
         btn_row = QHBoxLayout()
+        self.open_log_btn = QPushButton(self._t("btn_open_log"))
+        self.open_log_btn.setToolTip(self._t("btn_open_log_tip"))
+        self.open_log_btn.clicked.connect(self._open_log_folder)
+        btn_row.addWidget(self.open_log_btn)
         btn_row.addStretch(1)
         cancel_btn = QPushButton(self._t("btn_cancel"))
         self.save_btn = QPushButton(self._t("btn_save"))
@@ -1424,6 +1430,11 @@ class SettingsDialog(QDialog):
         for r in rows:
             self.journal_table.removeRow(r)
         self._update_journal_count()
+
+    def _open_log_folder(self) -> None:
+        folder = log_dir(get_config_dir())
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _on_save(self) -> None:
         updated = self._build_draft_settings()

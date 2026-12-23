@@ -10,7 +10,7 @@ import re
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from renamepaper import config, file_lock, local_llm, resources
-from renamepaper.gui.main_window import _has_any_pdf, _scan_dropped_paths
+from renamepaper.gui.main_window import _may_contain_pdf, _scan_dropped_paths
 from renamepaper.i18n import tr
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -129,9 +129,9 @@ def test_macos_folder_scan_skips_appledouble_and_macosx_and_finder_labels(tmp_pa
     (sub / "sub_real.pdf").write_bytes(b"%PDF-1.4")
     (sub / "._sub_real.pdf").write_bytes(b"\x00\x05\x16\x07")
 
-    assert _has_any_pdf([str(root / "._real.pdf")]) is False
-    assert _has_any_pdf([str(macosx)]) is False
-    assert _has_any_pdf([str(root)]) is True
+    assert _may_contain_pdf([str(root / "._real.pdf")]) is False
+    assert _may_contain_pdf([str(macosx)]) is False
+    assert _may_contain_pdf([str(root)]) is True
 
     top, nested, sub_dirs = _scan_dropped_paths([str(root)])
     assert [p.name for p in top] == ["real.pdf"]
