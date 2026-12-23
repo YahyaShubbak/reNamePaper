@@ -24,14 +24,15 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Testserver ist 
 
 START_SECONDS = 1.5
 FAKE_SERVER = f"""#!{sys.executable}
-import http.server, os, sys, time
+import http.server, os, socketserver, sys, time
 open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "starts"), "a").write(f"{{os.getpid()}}\\n")
 time.sleep({START_SECONDS})
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.end_headers()
     def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
+# Nicht HTTPServer: Der fragt beim Start den Rechnernamen per DNS ab, was unter macOS über 30 s dauern kann
+socketserver.TCPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
 """
 
 
