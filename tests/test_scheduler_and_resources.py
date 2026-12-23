@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 from renamepaper.config import ConfigStore
 from renamepaper.gui.main_window import MainWindow, _may_contain_pdf, _scan_dropped_paths
 from renamepaper.gui.scheduler import AnalysisScheduler
-from renamepaper.local_llm import LocalTitleLLM
+from renamepaper.local_llm import MODEL_CATALOG, LocalTitleLLM, required_free_ram_mb
 from renamepaper.models import AppSettings, PaperMetadata, RenameStatus
 from renamepaper.resources import (
     ResourceMonitor,
@@ -23,7 +23,6 @@ from renamepaper.resources import (
     _parse_linux_meminfo,
     _parse_linux_stat_cpu,
     compute_scheduling_budget,
-    recommended_llama_parallel_slots,
 )
 
 
@@ -66,39 +65,35 @@ class _FakeMonitor(ResourceMonitor):
 
 
 def test_compute_scheduling_budget_all_modes():
-    # 1. Entspanntes, starkes System -> volle Fahrt + 2 AI-Slots
+    # 1. Entspanntes, starkes System -> volle Fahrt
     fast_res = SystemResources(cpu_percent=18.0, ram_available_mb=8200.0, ram_total_mb=32000.0, cpu_count=12)
-    b_fast = compute_scheduling_budget(fast_res, llm_loaded=False, max_ai_slots=2)
+    b_fast = compute_scheduling_budget(fast_res, llm_loaded=False)
     assert b_fast.mode == "fast"
     assert b_fast.fast_workers == 4
-    assert b_fast.ai_workers == 2
     assert b_fast.ai_cooldown_ms == 0
     assert b_fast.allow_ai is True
 
     # 2. Mittlere Last -> ausgewogen
     med_res = SystemResources(cpu_percent=52.0, ram_available_mb=3000.0, ram_total_mb=16000.0, cpu_count=8)
-    b_med = compute_scheduling_budget(med_res, llm_loaded=False, max_ai_slots=2)
+    b_med = compute_scheduling_budget(med_res, llm_loaded=False)
     assert b_med.mode == "balanced"
     assert b_med.fast_workers == 2
-    assert b_med.ai_workers == 1
     assert b_med.ai_cooldown_ms > 0
     assert b_med.allow_ai is True
 
     # 3. Hohe CPU-Last (>= 70%) -> gedrosselt mit Atempause
     busy_res = SystemResources(cpu_percent=78.0, ram_available_mb=6000.0, ram_total_mb=16000.0, cpu_count=8)
-    b_busy = compute_scheduling_budget(busy_res, llm_loaded=True, max_ai_slots=2)
+    b_busy = compute_scheduling_budget(busy_res, llm_loaded=True)
     assert b_busy.mode == "throttled"
     assert b_busy.fast_workers == 1
-    assert b_busy.ai_workers == 1
     assert b_busy.ai_cooldown_ms >= 400
     assert b_busy.allow_ai is True
 
     # 4. Knapp 2 GB RAM vor LLM-Start -> KI wird blockiert (OOM-Schutz!)
     low_before = SystemResources(cpu_percent=20.0, ram_available_mb=1700.0, ram_total_mb=8192.0, cpu_count=8)
-    b_low = compute_scheduling_budget(low_before, llm_loaded=False, max_ai_slots=2)
+    b_low = compute_scheduling_budget(low_before, llm_loaded=False)
     assert b_low.mode == "low_ram"
     assert b_low.allow_ai is False
-    assert b_low.ai_workers == 0
 
     # Wenn Modell schon geladen ist, reichen 1,2 GB frei noch; erst < 850 MB schaltet auf low_ram
     b_still_ok = compute_scheduling_budget(
@@ -112,10 +107,6 @@ def test_compute_scheduling_budget_all_modes():
     )
     assert b_crit.mode == "low_ram"
     assert b_crit.allow_ai is False
-
-    # Slot-Empfehlung
-    assert recommended_llama_parallel_slots(ram_total_mb=16384.0, cpu_count=8) == 2
-    assert recommended_llama_parallel_slots(ram_total_mb=8192.0, cpu_count=4) == 1
 
 
 def test_linux_proc_parsers():
@@ -220,7 +211,7 @@ def test_scheduler_low_ram_falls_back_gracefully_without_starting_llm(tmp_path: 
     low_ram_monitor = _FakeMonitor(
         SystemResources(cpu_percent=25.0, ram_available_mb=1400.0, ram_total_mb=8192.0, cpu_count=8)
     )
-    sched = AnalysisScheduler(store, resource_monitor=low_ram_monitor)
+    sched = AnalysisScheduler(store, resource_monitor=low_ram_monitor, low_ram_wait_seconds=0.0)
 
     finished_events: list[tuple[str, PaperMetadata, str, bool]] = []
     sched.item_finished.connect(lambda iid, m, t, fb: finished_events.append((iid, m, t, fb)))
@@ -238,6 +229,53 @@ def test_scheduler_low_ram_falls_back_gracefully_without_starting_llm(tmp_path: 
     assert all(fb is True for _, _, _, fb in finished_events)
     assert all(len(m.title) <= 70 for _, m, _, _ in finished_events)
     sched.shutdown()
+
+
+def test_waiting_ai_jobs_continue_after_short_ram_shortage(tmp_path: Path, monkeypatch):
+    _ensure_qapp()
+    monkeypatch.setattr("renamepaper.extractor.is_runtime_ready", lambda: True)
+    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda _p="": True)
+    monkeypatch.setattr(LocalTitleLLM, "summarize_title", classmethod(lambda cls, title, **_kw: "Compact AI title"))
+    monkeypatch.setattr(LocalTitleLLM, "is_loaded", classmethod(lambda cls: False))
+    monitor = _FakeMonitor(
+        SystemResources(cpu_percent=25.0, ram_available_mb=1400.0, ram_total_mb=8192.0, cpu_count=8)
+    )
+    sched = AnalysisScheduler(ConfigStore(config_dir=tmp_path / "cfg"), resource_monitor=monitor)
+    finished: list[tuple[str, bool]] = []
+    sched.item_finished.connect(lambda _iid, m, _t, fallback: finished.append((m.title, fallback)))
+    long_title = (
+        "Do carbon dioxide, volatile organic compounds and atmospheric pressure affect "
+        "cognitive performance in indoor environments? Results of a large-scale study"
+    )
+    pdfs = [_make_sample_pdf(tmp_path / f"long_{i}.pdf", long_title) for i in range(3)]
+    settings = AppSettings(online_doi_lookup=False, local_llm_enabled=True, max_title_length=70)
+    sched.enqueue_many([(f"id-{i}", p) for i, p in enumerate(pdfs)], settings, {})
+
+    assert _spin_until(lambda: sched.ai_pending_count == 3, timeout_sec=10.0)
+    _spin_until(lambda: False, timeout_sec=1.2)  # mindestens ein weiterer Prüftakt
+    assert finished == []
+    monitor.res = SystemResources(cpu_percent=25.0, ram_available_mb=6000.0, ram_total_mb=8192.0, cpu_count=8)
+    assert _spin_until(lambda: len(finished) == 3 and not sched.is_busy, timeout_sec=10.0)
+    assert finished == [("Compact AI title", False)] * 3
+    sched.shutdown()
+
+
+def test_ram_requirement_follows_model_file(tmp_path: Path):
+    for spec in MODEL_CATALOG.values():
+        # Unter hartem Speicherlimit gemessen: Gemma braucht 2,4 GB, Qwen 3,4 GB, dazu 400 MB Reserve
+        measured = {"gemma-4-e2b": 2400.0, "qwen3.5-4b": 3400.0}[spec.key]
+        assert required_free_ram_mb("", spec.key) >= measured + 400.0
+
+    big = tmp_path / "Qwen3.5-4B-custom.gguf"
+    with big.open("wb") as fh:
+        fh.truncate(6 * 1024**3)  # belegt als Lochdatei keinen Platz
+    needed = required_free_ram_mb(str(big), "gemma-4-e2b")
+    assert needed > 6 * 1024
+    budget = compute_scheduling_budget(
+        SystemResources(cpu_percent=10.0, ram_available_mb=4096.0, ram_total_mb=16384.0, cpu_count=8),
+        min_free_ram_before_llm_mb=needed,
+    )
+    assert budget.mode == "low_ram" and not budget.allow_ai
 
 
 def test_scheduler_two_stage_fast_and_ai_lanes_with_pause_and_cancel(tmp_path: Path, monkeypatch):

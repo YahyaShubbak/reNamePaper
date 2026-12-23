@@ -20,10 +20,9 @@ if sys.platform == "win32":
     from ctypes import wintypes
 
 # Schwellenwerte für den adaptiven Scheduler
-LOW_RAM_BEFORE_LLM_MB = 2000.0   # < ~2,0 GB frei -> llama-server (~1,6 GB) nicht neu starten
-LOW_RAM_WHILE_LOADED_MB = 850.0  # < ~0,85 GB frei trotz geladenem Modell -> KI drosseln / Regel-Fallback
+LOW_RAM_BEFORE_LLM_MB = 2800.0   # Vorgabe, bis der Bedarf des gewählten Modells bekannt ist
+LOW_RAM_WHILE_LOADED_MB = 850.0  # < ~0,85 GB frei trotz geladenem Modell -> KI wartet
 COMFORTABLE_RAM_MB = 3400.0
-DUAL_SLOT_RAM_MB = 4200.0
 HIGH_CPU_PERCENT = 70.0
 MEDIUM_CPU_PERCENT = 40.0
 
@@ -44,7 +43,6 @@ class SchedulingBudget:
 
     mode: str  # "fast" | "balanced" | "throttled" | "low_ram"
     fast_workers: int
-    ai_workers: int
     ai_cooldown_ms: int
     allow_ai: bool
 
@@ -274,17 +272,6 @@ def read_memory_mb() -> tuple[float, float]:
         return 4096.0, 8192.0
 
 
-def recommended_llama_parallel_slots(ram_total_mb: float | None = None, cpu_count: int | None = None) -> int:
-    """Bestimmt die sinnvolle Slot-Anzahl (--parallel) für eine einzelne llama-server-Instanz."""
-    cores = cpu_count if cpu_count is not None else (os.cpu_count() or 4)
-    if ram_total_mb is None:
-        _, ram_total_mb = read_memory_mb()
-    # 2 parallele Slots kosten nur wenige MB KV-Cache zusätzlich und beschleunigen Batches auf starken PCs
-    if cores >= 6 and ram_total_mb >= 10000.0:
-        return 2
-    return 1
-
-
 class ResourceMonitor:
     """Nicht-blockierender Sampler für System-CPU-Auslastung (%) und freien RAM (MB)."""
 
@@ -335,7 +322,6 @@ def compute_scheduling_budget(
     resources: SystemResources,
     *,
     llm_loaded: bool = False,
-    max_ai_slots: int = 2,
     min_free_ram_before_llm_mb: float = LOW_RAM_BEFORE_LLM_MB,
 ) -> SchedulingBudget:
     """Berechnet dynamisch Worker-Anzahlen und Pacing anhand von CPU-Last und freiem RAM."""
@@ -349,7 +335,6 @@ def compute_scheduling_budget(
         return SchedulingBudget(
             mode="low_ram",
             fast_workers=1 if avail < 700.0 else 2,
-            ai_workers=0,
             ai_cooldown_ms=0,
             allow_ai=False,
         )
@@ -359,7 +344,6 @@ def compute_scheduling_budget(
         return SchedulingBudget(
             mode="throttled",
             fast_workers=1,
-            ai_workers=1,
             ai_cooldown_ms=450,
             allow_ai=True,
         )
@@ -367,11 +351,9 @@ def compute_scheduling_budget(
     # 3. Entspanntes System (CPU < 40%, reichlich RAM) -> volle Geschwindigkeit
     if cpu < MEDIUM_CPU_PERCENT and avail >= COMFORTABLE_RAM_MB:
         fast_w = min(4, max(2, cores // 2))
-        can_dual_ai = max_ai_slots >= 2 and cores >= 6 and avail >= DUAL_SLOT_RAM_MB
         return SchedulingBudget(
             mode="fast",
             fast_workers=fast_w,
-            ai_workers=2 if can_dual_ai else 1,
             ai_cooldown_ms=0,
             allow_ai=True,
         )
@@ -380,7 +362,6 @@ def compute_scheduling_budget(
     return SchedulingBudget(
         mode="balanced",
         fast_workers=2,
-        ai_workers=1,
         ai_cooldown_ms=100,
         allow_ai=True,
     )

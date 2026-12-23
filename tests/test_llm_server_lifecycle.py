@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.server
 import os
 from pathlib import Path
+import socketserver
 import stat
 import sys
 import threading
@@ -79,7 +81,6 @@ def test_gui_stays_responsive_while_server_starts(server, tmp_path):
     while thread.is_alive():
         t = time.monotonic()
         LocalTitleLLM.is_loaded()
-        LocalTitleLLM.get_parallel_slots()
         longest_call = max(longest_call, time.monotonic() - t)
         app.processEvents()
         time.sleep(0.005)
@@ -127,3 +128,48 @@ def test_running_job_does_not_restart_server_after_unload(server):
     with LocalTitleLLM.job():
         assert LocalTitleLLM._acquire_server(model) is not None
         LocalTitleLLM._release_server()
+
+
+def test_port_taken_by_another_program_is_retried(server, monkeypatch):
+    model, starts = server
+    exe = local_llm.get_llama_server_path()
+    # Der echte Server beendet sich bei belegtem Port sofort mit dieser Meldung
+    exe.write_text(
+        FAKE_SERVER.replace(
+            f"time.sleep({START_SECONDS})",
+            "import socket\n"
+            "with socket.socket() as probe:\n"
+            "    if probe.connect_ex(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1]))) == 0:\n"
+            "        sys.exit(\"couldn't bind HTTP server socket\")",
+        ),
+        encoding="utf-8",
+    )
+    keys: list[str | None] = []
+
+    class Stranger(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            keys.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_a):
+            pass
+
+    stranger = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Stranger)
+    threading.Thread(target=stranger.serve_forever, daemon=True).start()
+    taken = stranger.server_address[1]
+    real, calls = local_llm._find_free_port, []
+
+    def ports() -> int:
+        calls.append(taken if not calls else real())
+        return calls[-1]
+
+    monkeypatch.setattr(local_llm, "_find_free_port", ports)
+    try:
+        acquired = LocalTitleLLM._acquire_server(model)
+        LocalTitleLLM._release_server()
+    finally:
+        stranger.shutdown()
+        stranger.server_close()
+    assert acquired is not None and acquired[0].endswith(f":{calls[1]}")
+    assert set(keys) <= {None}

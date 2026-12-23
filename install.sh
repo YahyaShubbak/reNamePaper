@@ -108,7 +108,7 @@ choose_and_download_ai_model() {
     echo "For high-quality semantic summaries of long titles (including abstract)"
     echo "and metadata fallback, ReNamePaper can download a local AI model (no Ollama):"
     echo "  [1] Gemma 4 E2B (Default)  - ~3.1 GB download, ~3 GB RAM, fast (Recommended)"
-    echo "  [2] Qwen3.5-4B  (Optional) - ~2.7 GB download, up to ~7 GB RAM, slower, more accurate titles"
+    echo "  [2] Qwen3.5-4B  (Optional) - ~2.7 GB download, needs ~4 GB free RAM, slower, more accurate titles"
     echo "  [3] Both                   - ~5.8 GB download, Gemma 4 E2B active, switch anytime in Settings"
     echo "                               (only the active model is loaded into RAM)"
     echo "  [N] Skip                   - Use fast 0 MB offline rule-based shortener instead"
@@ -128,12 +128,12 @@ choose_and_download_ai_model() {
                 return 0
                 ;;
             2|4b)
-                echo "[NOTE] Qwen3.5-4B uses up to ~7 GB RAM during analysis and unloads automatically after 60 s idle."
+                echo "[NOTE] Qwen3.5-4B needs ~4 GB of free RAM during analysis and unloads automatically after 60 s idle."
                 "$VENV_PYTHON" "$HELPER" download-model qwen3.5-4b || true
                 return 0
                 ;;
             3|b|both)
-                echo "[NOTE] Qwen3.5-4B uses up to ~7 GB RAM during analysis when selected in Settings."
+                echo "[NOTE] Qwen3.5-4B needs ~4 GB of free RAM during analysis when selected in Settings."
                 "$VENV_PYTHON" "$HELPER" download-model both || true
                 return 0
                 ;;
@@ -406,7 +406,7 @@ do_fresh_install() {
     echo "  3. Verify package dependencies (pip check) and run a self-test."
     echo "  4. Optional: Download the official llama.cpp engine (~25 MB) + local AI model:"
     echo "     - Gemma 4 E2B (~3.1 GB, ~3 GB RAM, fast - Default)"
-    echo "     - Qwen3.5-4B  (~2.7 GB, up to ~7 GB RAM, slower, more accurate titles - Optional)"
+    echo "     - Qwen3.5-4B  (~2.7 GB, needs ~4 GB free RAM, slower, more accurate titles - Optional)"
     echo "     for semantic title/abstract summarization and metadata fallback (no Ollama)."
     if (( IS_MACOS )); then
         echo "  5. Optional: Create a native macOS app launcher (~/Applications/ReNamePaper.app)."

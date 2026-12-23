@@ -13,9 +13,15 @@ from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal
 from ..config import ConfigStore
 from ..extractor import FastExtractionResult
 from ..formatter import build_filename
-from ..local_llm import DEFAULT_MODEL_KEY, LocalTitleLLM, get_model_spec
+from ..local_llm import LocalTitleLLM, required_free_ram_mb
 from ..models import AppSettings, PaperMetadata
-from ..resources import ResourceMonitor, SchedulingBudget, SystemResources, compute_scheduling_budget
+from ..resources import (
+    LOW_RAM_BEFORE_LLM_MB,
+    ResourceMonitor,
+    SchedulingBudget,
+    SystemResources,
+    compute_scheduling_budget,
+)
 from .workers import AiEnrichWorker, FastAnalyzeWorker
 
 
@@ -41,7 +47,7 @@ class _AiJob:
 class AnalysisScheduler(QObject):
     """Koordiniert große PDF-Batches ressourcenschonend in zwei getrennten Lanes:
     - Fast Lane: PyMuPDF + Crossref-DOI + sofortiger Regel-Titel (1–4 Worker)
-    - AI Lane:   lokales KI-Modell via llama-server (0–2 Slots je nach freiem RAM & CPU-Last)
+    - AI Lane:   lokales KI-Modell via llama-server (ein Auftrag nach dem anderen; wartet, solange der RAM knapp ist)
     """
 
     # item_id, metadata, target_filename
@@ -61,17 +67,19 @@ class AnalysisScheduler(QObject):
         *,
         resource_monitor: ResourceMonitor | None = None,
         idle_unload_seconds: float = 60.0,
+        low_ram_wait_seconds: float = 60.0,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self.config_store = config_store
         self.resource_monitor = resource_monitor or ResourceMonitor()
         self.idle_unload_seconds = idle_unload_seconds
+        self.low_ram_wait_seconds = low_ram_wait_seconds
 
         self._fast_pool = QThreadPool(self)
         self._fast_pool.setMaxThreadCount(4)
         self._ai_pool = QThreadPool(self)
-        self._ai_pool.setMaxThreadCount(2)
+        self._ai_pool.setMaxThreadCount(1)
 
         self._fast_queue: deque[_FastJob] = deque()
         self._ai_queue: deque[_AiJob] = deque()
@@ -85,7 +93,8 @@ class AnalysisScheduler(QObject):
         self._paused: bool = False
         self._batch_total: int = 0
         self._batch_done: int = 0
-        self._active_model_key: str = DEFAULT_MODEL_KEY
+        self._required_ram_mb: float = LOW_RAM_BEFORE_LLM_MB
+        self._low_ram_since: float | None = None
 
         self._last_sample_ts: float = 0.0
         self._last_resources: SystemResources = self.resource_monitor.sample()
@@ -97,7 +106,7 @@ class AnalysisScheduler(QObject):
         self._pump_timer.setInterval(900)
         self._pump_timer.timeout.connect(self._on_pump_tick)
 
-        # Idle-Timer zum automatischen Freigeben von ~1,6 GB RAM nach Leerlauf
+        # Idle-Timer zum automatischen Freigeben des KI-RAMs nach Leerlauf
         self._idle_timer = QTimer(self)
         self._idle_timer.setInterval(10_000)
         self._idle_timer.timeout.connect(self._check_idle_unload)
@@ -129,10 +138,11 @@ class AnalysisScheduler(QObject):
         if not self.is_busy:
             self._batch_total = 0
             self._batch_done = 0
+            self._low_ram_since = None
             self._cancelled_ids.clear()
 
         self._cancelled_ids.discard(item_id)
-        self._active_model_key = settings.local_llm_model
+        self._required_ram_mb = required_free_ram_mb(settings.local_llm_model_path, settings.local_llm_model)
         self._fast_queue.append(
             _FastJob(
                 item_id=item_id,
@@ -161,10 +171,11 @@ class AnalysisScheduler(QObject):
             return
         snap_settings = deepcopy(settings)
         snap_journals = dict(custom_journals)
-        self._active_model_key = snap_settings.local_llm_model
+        self._required_ram_mb = required_free_ram_mb(snap_settings.local_llm_model_path, snap_settings.local_llm_model)
         if not self.is_busy:
             self._batch_total = 0
             self._batch_done = 0
+            self._low_ram_since = None
             self._cancelled_ids.clear()
         for item_id, pdf_path in jobs:
             self._cancelled_ids.discard(item_id)
@@ -191,7 +202,7 @@ class AnalysisScheduler(QObject):
         for job in (*self._fast_queue, *self._ai_queue):
             job.settings = snap_settings
             job.custom_journals = snap_journals
-        self._active_model_key = snap_settings.local_llm_model
+        self._required_ram_mb = required_free_ram_mb(snap_settings.local_llm_model_path, snap_settings.local_llm_model)
 
     def pending_item_ids(self) -> set[str]:
         """IDs aller wartenden und laufenden Einträge."""
@@ -283,14 +294,22 @@ class AnalysisScheduler(QObject):
         if force or (now - self._last_sample_ts) >= 0.75:
             self._last_resources = self.resource_monitor.sample()
             self._last_sample_ts = now
-            spec = get_model_spec(self._active_model_key)
             self._last_budget = compute_scheduling_budget(
                 self._last_resources,
                 llm_loaded=LocalTitleLLM.is_loaded(),
-                max_ai_slots=min(LocalTitleLLM.get_parallel_slots(), spec.max_parallel_slots),
-                min_free_ram_before_llm_mb=spec.min_free_ram_mb,
+                min_free_ram_before_llm_mb=self._required_ram_mb,
             )
+            if self._last_budget.allow_ai:
+                self._low_ram_since = None
+            elif self._low_ram_since is None:
+                self._low_ram_since = now
         return self._last_budget
+
+    def _give_up_waiting_for_ram(self) -> bool:
+        """True, wenn der RAM nie reichen kann oder schon länger als die Wartezeit knapp ist."""
+        if self._last_resources.ram_total_mb < self._required_ram_mb:
+            return True
+        return self._low_ram_since is not None and time.monotonic() - self._low_ram_since >= self.low_ram_wait_seconds
 
     def _on_pump_tick(self) -> None:
         if not self.is_busy:
@@ -326,8 +345,10 @@ class AnalysisScheduler(QObject):
 
             # 2) AI Lane (adaptiv nach freiem RAM & CPU-Last)
             if self._ai_queue:
-                if not budget.allow_ai:
-                    # Low-RAM-Schutz: statt Crash/Swap sauber auf 0-MB-Regel-Fallback abschließen
+                if not budget.allow_ai and not self._give_up_waiting_for_ram():
+                    pass  # Der Zeitgeber prüft weiter; sobald wieder RAM frei ist, geht es mit der KI weiter
+                elif not budget.allow_ai:
+                    # Dauerhaft zu wenig RAM: statt Crash/Swap sauber auf 0-MB-Regel-Fallback abschließen
                     drained = 0
                     while self._ai_queue and drained < 16:
                         ajob = self._ai_queue.popleft()
@@ -347,7 +368,7 @@ class AnalysisScheduler(QObject):
                         delay_ms = max(40, int((self._ai_cooldown_until - now) * 1000))
                         QTimer.singleShot(delay_ms, self._on_cooldown_ready)
                     else:
-                        while self._ai_queue and len(self._ai_active) < budget.ai_workers:
+                        while self._ai_queue and not self._ai_active:
                             ajob = self._ai_queue.popleft()
                             if ajob.item_id in self._cancelled_ids:
                                 continue

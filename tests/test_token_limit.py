@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import threading
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -61,7 +60,7 @@ def fake_llm(monkeypatch):
     monkeypatch.setattr(
         LocalTitleLLM,
         "_acquire_server",
-        classmethod(lambda cls, path: ("http://127.0.0.1:1", "key", threading.Semaphore(1))),
+        classmethod(lambda cls, path: ("http://127.0.0.1:1", "key")),
     )
     monkeypatch.setattr(local_llm._LOCAL_SESSION, "post", post)
     take_token_limit_state()
@@ -82,7 +81,7 @@ def test_context_size_comes_from_model_catalog():
     assert context_tokens_for_model(Path("gemma-4-E2B-it-Q4_K_M.gguf")) == 8192
     assert context_tokens_for_model(Path("gemma-4-E2B-it-Q5_K_M.gguf")) == 8192
     assert context_tokens_for_model(Path("Qwen3.5-4B-Q4_K_M.gguf")) == 4096
-    assert context_tokens_for_model(Path("something-else.gguf")) == local_llm.CUSTOM_MODEL_CTX_PER_SLOT
+    assert context_tokens_for_model(Path("something-else.gguf")) == local_llm.CUSTOM_MODEL_CTX_TOKENS
 
 
 def test_server_is_started_with_catalog_context_and_without_prompt_cache(tmp_path, monkeypatch):
@@ -98,10 +97,12 @@ def test_server_is_started_with_catalog_context_and_without_prompt_cache(tmp_pat
     monkeypatch.setattr(local_llm.subprocess, "Popen", fake_popen)
     model = tmp_path / "gemma-4-E2B-it-Q4_K_M.gguf"
     model.write_bytes(b"GGUF")
-    monkeypatch.setattr(local_llm, "recommended_llama_parallel_slots", lambda **_kw: 1)
     assert LocalTitleLLM._ensure_server_running(model) is None
     cmd = started[0]
     assert cmd[cmd.index("-c") + 1] == "8192"
+    # Der Schlüssel darf nicht in der für alle lesbaren Kommandozeile stehen
+    assert "--api-key" not in cmd and envs[0]["LLAMA_API_KEY"] not in " ".join(cmd)
+    assert len(envs[0]["LLAMA_API_KEY"]) >= 32
     assert envs[0]["LLAMA_ARG_CACHE_RAM"] == "0"
     assert envs[0]["PATH"] == os.environ["PATH"]
 

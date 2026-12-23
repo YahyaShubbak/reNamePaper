@@ -83,6 +83,8 @@ All models were run through ReNamePaper's own prompts on a desktop CPU **without
 
 **How to read this:** This is a small, informal comparison, not a scientific benchmark. *Title quality* covers 38 generated titles (30 shortened titles, 6 of them German, plus 8 written from abstracts), each rated 0–2 by an AI assistant (Claude) without knowing which model wrote it. *Metadata* counts correctly extracted fields in 16 partly synthetic test documents. Treat small differences as noise; timings depend on your CPU.
 
+**RAM today:** The *Peak RAM* column was measured while `llama-server` still kept old prompts in memory. ReNamePaper has since switched that off. It now starts Gemma 4 E2B with about 3 GB and Qwen3.5-4B with about 4 GB of free RAM. For your own GGUF file the required amount is calculated from its size. If RAM is short, waiting PDFs pause for up to a minute and then continue with the built-in rules.
+
 **Bring your own model:** In *Settings → Local AI Model*, click **Choose GGUF…** and select any chat/instruct model in GGUF format that `llama.cpp` supports. The prompt format is taken from the chat template embedded in the file. To return to a built-in model, simply select it again in the model list.
 
 ---

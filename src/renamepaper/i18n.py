@@ -64,7 +64,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "sched_mode_fast": "CPU {cpu:.0f}% · {ram:.1f} GB RAM frei (Schnell)",
         "sched_mode_balanced": "CPU {cpu:.0f}% · {ram:.1f} GB RAM frei (Ausgewogen)",
         "sched_mode_throttled": "CPU {cpu:.0f}% – gedrosselt ({ram:.1f} GB RAM frei)",
-        "sched_mode_low_ram": "Wenig RAM ({ram:.1f} GB frei) – Regel-Fallback aktiv",
+        "sched_mode_low_ram": "Wenig RAM ({ram:.1f} GB frei) – KI wartet",
         "btn_pause": "Pause",
         "btn_resume": "Fortsetzen",
         "btn_cancel_analysis": "Abbrechen",
@@ -348,9 +348,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "grp_llm": "Lokales KI-Modell ({model})",
         "set_llm_model": "Modell:",
         "llm_model_gemma": "Gemma 4 E2B (Standard · ~3,1 GB · schnell, ~3 GB RAM)",
-        "llm_model_4b": "Qwen3.5-4B (Optional · ~2,7 GB · präziser, bis ~7 GB RAM)",
+        "llm_model_4b": "Qwen3.5-4B (Optional · ~2,7 GB · präziser, braucht ~4 GB freien RAM)",
         "set_llm_4b_ram_notice": (
-            "Hinweis: Qwen3.5-4B belegt bis zu ~7 GB RAM (statt ~3 GB bei Gemma 4 E2B) und arbeitet "
+            "Hinweis: Qwen3.5-4B braucht ~4 GB freien RAM (statt ~3 GB bei Gemma 4 E2B) und arbeitet "
             "auf CPU deutlich langsamer — liefert dafür präzisere Titel- und Abstract-Zusammenfassungen. "
             "Nach 60 s Leerlauf wird das Modell automatisch aus dem RAM entladen."
         ),
@@ -464,7 +464,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "sched_mode_fast": "CPU {cpu:.0f}% · {ram:.1f} GB RAM free (Fast)",
         "sched_mode_balanced": "CPU {cpu:.0f}% · {ram:.1f} GB RAM free (Balanced)",
         "sched_mode_throttled": "CPU {cpu:.0f}% – throttled ({ram:.1f} GB RAM free)",
-        "sched_mode_low_ram": "Low RAM ({ram:.1f} GB free) – rule fallback active",
+        "sched_mode_low_ram": "Low RAM ({ram:.1f} GB free) – AI is waiting",
         "btn_pause": "Pause",
         "btn_resume": "Resume",
         "btn_cancel_analysis": "Cancel",
@@ -747,9 +747,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "grp_llm": "Local AI Model ({model})",
         "set_llm_model": "Model:",
         "llm_model_gemma": "Gemma 4 E2B (Default · ~3.1 GB · fast, ~3 GB RAM)",
-        "llm_model_4b": "Qwen3.5-4B (Optional · ~2.7 GB · more accurate, up to ~7 GB RAM)",
+        "llm_model_4b": "Qwen3.5-4B (Optional · ~2.7 GB · more accurate, needs ~4 GB free RAM)",
         "set_llm_4b_ram_notice": (
-            "Note: Qwen3.5-4B uses up to ~7 GB of RAM (vs. ~3 GB for Gemma 4 E2B) and runs "
+            "Note: Qwen3.5-4B needs ~4 GB of free RAM (vs. ~3 GB for Gemma 4 E2B) and runs "
             "considerably slower on CPU, in exchange for somewhat better title and abstract summaries. "
             "The model is automatically unloaded from RAM after 60 s of inactivity."
         ),

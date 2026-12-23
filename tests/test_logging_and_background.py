@@ -112,7 +112,7 @@ def _ask() -> dict | None:
 
 
 def test_http_400_from_ai_is_logged_once_without_text_or_key(logfile, ai_ready, monkeypatch):
-    server = ("http://127.0.0.1:1", "SCHLUESSEL", threading.Semaphore(1))
+    server = ("http://127.0.0.1:1", "SCHLUESSEL")
     monkeypatch.setattr(LocalTitleLLM, "_acquire_server", classmethod(lambda cls, _p: server))
     body = {"error": {"type": "invalid_request_error", "message": "GEHEIMER PDF-TEXT"}}
     monkeypatch.setattr(local_llm._LOCAL_SESSION, "post", lambda *_a, **_k: _Resp(400, body))

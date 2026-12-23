@@ -263,7 +263,6 @@ def test_model_catalog_and_4b_title_shortener_routing(monkeypatch):
     assert list(MODEL_CATALOG) == ["gemma-4-e2b", "qwen3.5-4b"]
     spec_4b = get_model_spec("qwen3.5-4b")
     assert spec_4b.short_name == "Qwen3.5-4B"
-    assert spec_4b.max_parallel_slots == 1
     assert spec_4b.min_free_ram_mb >= 3500.0
     assert infer_model_short_name("", "qwen3.5-4b") == "Qwen3.5-4B"
     assert infer_model_short_name("C:/models/Qwen3.5-4B-Q4_K_M.gguf", "gemma-4-e2b") == "Qwen3.5-4B"

@@ -39,7 +39,7 @@ from .applog import describe_error, log
 from .config import get_config_dir
 from .errors import UserError
 from .models import normalize_document_date
-from .resources import recommended_llama_parallel_slots
+from . import child_guard
 
 _USER_AGENT = f"ReNamePaper/{__version__}"
 _TRUSTED_DOWNLOAD_HOSTS: tuple[str, ...] = (
@@ -78,8 +78,7 @@ class ModelSpec:
     download_size: int  # Größe und SHA-256 der Datei in der festen Revision aus download_url
     sha256: str
     min_free_ram_mb: float
-    ctx_per_slot: int
-    max_parallel_slots: int
+    ctx_tokens: int
 
 
 DEFAULT_MODEL_KEY = "gemma-4-e2b"
@@ -94,15 +93,15 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
         repo_url="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF",
         size_hint_de="~3,1 GB",
         size_hint_en="~3.1 GB",
-        ram_hint_de="~3 GB RAM",
-        ram_hint_en="~3 GB RAM",
+        ram_hint_de="~3 GB freier RAM",
+        ram_hint_en="~3 GB free RAM",
         min_valid_bytes=2_500_000_000,
         download_size=3_106_738_272,
         sha256="740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
-        min_free_ram_mb=2400.0,
+        # Gemessen: ~1,3 GB fest belegt; mit 2,4 GB noch ohne Zeitverlust (Rest liest das System bei Bedarf nach)
+        min_free_ram_mb=2800.0,
         # Gemessen: 8192 statt 1536 Tokens kosten nur rund 40 MB RAM zusätzlich
-        ctx_per_slot=8192,
-        max_parallel_slots=1,
+        ctx_tokens=8192,
     ),
     "qwen3.5-4b": ModelSpec(
         key="qwen3.5-4b",
@@ -111,17 +110,17 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
         filename="Qwen3.5-4B-Q4_K_M.gguf",
         download_url="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
         repo_url="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF",
-        size_hint_de="~2,6 GB",
-        size_hint_en="~2.6 GB",
-        ram_hint_de="bis ~7 GB RAM",
-        ram_hint_en="up to ~7 GB RAM",
+        size_hint_de="~2,7 GB",
+        size_hint_en="~2.7 GB",
+        ram_hint_de="~4 GB freier RAM",
+        ram_hint_en="~4 GB free RAM",
         min_valid_bytes=2_000_000_000,
         download_size=2_740_937_888,
         sha256="00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+        # Gemessen: ~1,7 GB fest belegt; mit 3,4 GB ohne Zeitverlust, mit 2,4 GB kommt keine Antwort mehr
         min_free_ram_mb=3800.0,
         # Reicht für den längsten Auszug (2800 Zeichen, gemessen bis 3412 Tokens); rund 80 MB mehr RAM als mit 1536
-        ctx_per_slot=4096,
-        max_parallel_slots=1,
+        ctx_tokens=4096,
     ),
 }
 
@@ -134,7 +133,7 @@ MODEL_DOWNLOAD_URL = MODEL_CATALOG[DEFAULT_MODEL_KEY].download_url
 # Eigene GGUF-Dateien: nur offensichtlich unvollständige Dateien ablehnen, unabhängig vom Standardmodell
 CUSTOM_MODEL_MIN_VALID_BYTES = 50_000_000
 # Kontext für eigene GGUF-Dateien, deren RAM-Bedarf unbekannt ist
-CUSTOM_MODEL_CTX_PER_SLOT = 1536
+CUSTOM_MODEL_CTX_TOKENS = 1536
 
 METADATA_MAX_TOKENS = 220
 # Lange Prompts (~3500 Tokens) brauchen auf langsameren CPUs deutlich über 30 s
@@ -218,9 +217,25 @@ def _match_catalog_spec(filename: str) -> ModelSpec | None:
 
 
 def context_tokens_for_model(model_path: Path) -> int:
-    """Kontextfenster (Tokens pro Slot) für die angegebene GGUF-Datei."""
+    """Kontextfenster in Tokens für die angegebene GGUF-Datei."""
     spec = _match_catalog_spec(model_path.name)
-    return spec.ctx_per_slot if spec is not None else CUSTOM_MODEL_CTX_PER_SLOT
+    return spec.ctx_tokens if spec is not None else CUSTOM_MODEL_CTX_TOKENS
+
+
+def required_free_ram_mb(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY) -> float:
+    """Freier RAM, ab dem das aktive Modell starten darf (bei eigenen GGUF-Dateien aus der Dateigröße)."""
+    spec = get_model_spec(model_key)
+    if not (custom_path and custom_path.strip()):
+        return spec.min_free_ram_mb
+    try:
+        size = Path(custom_path.strip()).stat().st_size
+    except OSError:
+        return spec.min_free_ram_mb
+    for known in MODEL_CATALOG.values():
+        if size == known.download_size:
+            return known.min_free_ram_mb
+    # Modelldatei, ein Viertel für umsortierte Gewichte und 500 MB für Kontext und Rechenpuffer
+    return size / 1_048_576 * 1.25 + 500.0
 
 
 def infer_model_short_name(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY) -> str:
@@ -999,7 +1014,7 @@ def take_token_limit_state() -> str:
 
 
 class LocalTitleLLM:
-    """Thread-sicherer Verwalter für den lokalen llama-server-Kindprozess mit Continuous-Batching-Slots."""
+    """Thread-sicherer Verwalter für den lokalen llama-server-Kindprozess (ein Auftrag nach dem anderen)."""
 
     # _lock schützt nur den Zustand und wird nie während eines Starts gehalten (die Oberfläche fragt ihn laufend ab).
     # _start_lock sorgt dafür, dass immer nur ein Thread einen Server startet.
@@ -1012,8 +1027,8 @@ class LocalTitleLLM:
     _port: int = 0
     _loaded_path: str = ""
     _api_key: str = ""
-    _parallel_slots: int = 1
-    _slot_sem: threading.Semaphore = threading.Semaphore(1)
+    # Der Server bearbeitet immer nur eine Anfrage
+    _request_lock = threading.Lock()
     _output: _ServerOutput | None = None
     _in_flight: int = 0
     _last_used_monotonic: float | None = None
@@ -1028,7 +1043,6 @@ class LocalTitleLLM:
         cls._port = 0
         cls._loaded_path = ""
         cls._api_key = ""
-        cls._parallel_slots = 1
         cls._last_used_monotonic = None
         return proc
 
@@ -1052,20 +1066,13 @@ class LocalTitleLLM:
                     proc.wait(timeout=2.0)
         except Exception:
             pass
+        child_guard.release(proc)
 
     @classmethod
     def is_loaded(cls) -> bool:
         """Gibt True zurück, wenn llama-server aktuell im Hintergrund läuft."""
         with cls._lock:
             return cls._proc is not None and cls._proc.poll() is None
-
-    @classmethod
-    def get_parallel_slots(cls) -> int:
-        """Aktive (oder empfohlene) Parallel-Slots des lokalen llama-server."""
-        with cls._lock:
-            if cls._proc is not None and cls._proc.poll() is None:
-                return cls._parallel_slots
-        return recommended_llama_parallel_slots()
 
     @classmethod
     def unload(cls) -> None:
@@ -1106,12 +1113,14 @@ class LocalTitleLLM:
 
     @classmethod
     def unload_if_idle(cls, idle_seconds: float = 60.0) -> bool:
-        """Entlädt llama-server automatisch nach längerem Leerlauf, um ~1,6 GB RAM freizugeben."""
+        """Entlädt llama-server automatisch nach längerem Leerlauf, um seinen RAM freizugeben."""
         with cls._lock:
             if cls._proc is None:
                 return False
             if cls._proc.poll() is not None:
-                cls._log_unexpected_exit(cls._detach_server_unlocked(), cls._output)
+                exited = cls._detach_server_unlocked()
+                cls._log_unexpected_exit(exited, cls._output)
+                cls._terminate(exited)
                 return False
             if cls._in_flight > 0:
                 return False
@@ -1141,19 +1150,10 @@ class LocalTitleLLM:
         def _aborted() -> bool:
             return cls._closing.is_set() or cls._epoch != epoch
 
-        port = _find_free_port()
         api_key = secrets.token_hex(24)
         cpu_count = os.cpu_count() or 4
         # Nicht alle Kerne voll auslasten, damit das System beim Batch-Scannen flüssig bleibt
         n_threads = max(2, min(max(2, cpu_count - 2), 8))
-        # Größere Modelle (>= ~2 GB) auf 1 Slot begrenzen; der Kontext pro Slot kommt aus dem Modellkatalog
-        try:
-            is_large_model = model_path.stat().st_size >= 1_900_000_000 or "4b" in model_path.name.lower()
-        except OSError:
-            is_large_model = "4b" in model_path.name.lower()
-        parallel_slots = 1 if is_large_model else recommended_llama_parallel_slots(cpu_count=cpu_count)
-        ctx_per_slot = context_tokens_for_model(model_path)
-        ctx_total = ctx_per_slot * parallel_slots
 
         is_apple_silicon = sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64")
         # Auf Apple Silicon nutzt llama.cpp Metal GPU über Unified Memory (5-10x schneller);
@@ -1164,10 +1164,8 @@ class LocalTitleLLM:
             str(server_exe),
             "-m", resolved,
             "--host", "127.0.0.1",
-            "--port", str(port),
-            "--api-key", api_key,
-            "--parallel", str(parallel_slots),
-            "-c", str(ctx_total),
+            "--parallel", "1",
+            "-c", str(context_tokens_for_model(model_path)),
             "-b", "256",
             "-t", str(n_threads),
             "--reasoning-budget", "0",
@@ -1191,55 +1189,76 @@ class LocalTitleLLM:
         # llama-server hebt sonst alte Prompts im RAM auf (bis 8 GB, bei Qwen ~310 MB je Dokument). Jede PDF ist
         # anders, der Cache nützt hier nichts. Als Umgebungsvariable, weil ältere Runtimes die Option nicht kennen.
         env["LLAMA_ARG_CACHE_RAM"] = "0"
+        # Nicht als Argument: Die Kommandozeile können unter Linux alle Benutzer des Rechners lesen
+        env["LLAMA_API_KEY"] = api_key
         popen_kwargs["env"] = env
 
-        base_url = f"http://127.0.0.1:{port}"
-        auth_headers = {"Authorization": f"Bearer {api_key}"}
-
-        for ngl in ngl_attempts:
+        attempts = deque(ngl_attempts)
+        port_retries = 2
+        while attempts:
             if _aborted():
                 return None
-            cmd = [*base_cmd, "-ngl", ngl]
+            port = _find_free_port()
+            base_url = f"http://127.0.0.1:{port}"
+            cmd = [*base_cmd, "--port", str(port), "-ngl", attempts[0]]
             try:
                 proc = subprocess.Popen(cmd, **popen_kwargs)
             except OSError as exc:
                 log.error("KI-Server nicht gestartet: %s", describe_error(exc))
                 return None
+            child_guard.tie_to_app(proc)
             output = _ServerOutput(proc)
 
             deadline = time.monotonic() + 30.0
             while time.monotonic() < deadline:
                 if proc.poll() is not None or _aborted():
                     break
-                try:
-                    r = _LOCAL_SESSION.get(f"{base_url}/health", headers=auth_headers, timeout=1.0)
-                    if r.status_code == 200:
-                        with cls._lock:
-                            if _aborted():
-                                break
-                            cls._proc = proc
-                            cls._output = output
-                            cls._port = port
-                            cls._loaded_path = resolved
-                            cls._api_key = api_key
-                            cls._parallel_slots = parallel_slots
-                            cls._slot_sem = threading.Semaphore(parallel_slots)
-                            cls._last_used_monotonic = time.monotonic()
-                        return base_url
-                except Exception:
-                    pass
+                # Ohne Schlüssel: Antwortet hier ein fremdes Programm, soll es ihn nicht erfahren
+                if cls._answers_on(base_url) and cls._stays_alive(proc):
+                    with cls._lock:
+                        if _aborted():
+                            break
+                        cls._proc = proc
+                        cls._output = output
+                        cls._port = port
+                        cls._loaded_path = resolved
+                        cls._api_key = api_key
+                        cls._last_used_monotonic = time.monotonic()
+                    return base_url
                 time.sleep(0.15)
 
-            # Timeout oder Fehlstart -> Prozess sauber aufräumen, ggf. CPU-Fallback probieren
+            # Timeout oder Fehlstart -> Prozess sauber aufräumen, ggf. neuen Port oder CPU-Fallback probieren
             exit_code = proc.poll()
             cls._terminate(proc)
-            if not _aborted():
-                reason = "Zeitüberschreitung" if exit_code is None else f"Exit {exit_code}"
-                log.error("KI-Server nicht gestartet (%s, Modell %s): %s", reason, model_path.name, output.tail())
+            if _aborted():
+                return None
+            reason = "Zeitüberschreitung" if exit_code is None else f"Exit {exit_code}"
+            tail = output.tail()
+            log.error("KI-Server nicht gestartet (%s, Modell %s): %s", reason, model_path.name, tail)
+            if exit_code is not None and "bind" in tail and port_retries > 0:
+                port_retries -= 1  # Ein anderes Programm hat den eben noch freien Port belegt
+            else:
+                attempts.popleft()
         return None
 
+    @staticmethod
+    def _answers_on(base_url: str) -> bool:
+        try:
+            return _LOCAL_SESSION.get(f"{base_url}/health", timeout=1.0).status_code == 200
+        except Exception:
+            return False
+
+    @staticmethod
+    def _stays_alive(proc: subprocess.Popen[bytes]) -> bool:
+        """False, wenn sich der Server gerade beendet, weil ein fremdes Programm seinen Port belegt."""
+        try:
+            proc.wait(timeout=0.3)
+        except subprocess.TimeoutExpired:
+            return True
+        return False
+
     @classmethod
-    def _acquire_server(cls, model_path: Path) -> tuple[str, str, threading.Semaphore] | None:
+    def _acquire_server(cls, model_path: Path) -> tuple[str, str] | None:
         with cls._start_lock:
             if cls._is_job_stale():
                 return None
@@ -1254,7 +1273,7 @@ class LocalTitleLLM:
                     return None
                 cls._in_flight += 1
                 cls._last_used_monotonic = time.monotonic()
-                return base_url, cls._api_key, cls._slot_sem
+                return base_url, cls._api_key
 
     @classmethod
     def _note_request_failure(cls, exc: Exception) -> None:
@@ -1394,11 +1413,11 @@ class LocalTitleLLM:
         acquired = cls._acquire_server(model_path)
         if not acquired:
             return None
-        base_url, api_key, slot_sem = acquired
+        base_url, api_key = acquired
         best_complete: str = ""
         best_any: str = ""
         try:
-            with slot_sem:
+            with cls._request_lock:
                 messages = [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
@@ -1606,9 +1625,9 @@ class LocalTitleLLM:
         acquired = cls._acquire_server(model_path)
         if not acquired:
             return None
-        base_url, api_key, slot_sem = acquired
+        base_url, api_key = acquired
         try:
-            with slot_sem:
+            with cls._request_lock:
                 for attempt in range(_MAX_EXCERPT_ATTEMPTS):
                     try:
                         raw, cut_off = cls._request_metadata(base_url, api_key, system_prompt, hint_line, excerpt)
