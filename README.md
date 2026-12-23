@@ -62,7 +62,7 @@ https://github.com/user-attachments/assets/67492f42-bf24-42e0-b4a3-f3491e86d21d
   - Multi-selection (`Shift+Click`, `Ctrl+Click`, `Ctrl+A`) with batch context-menu actions, **Apply to all** for filename collisions, and confirmed **Delete from disk** (moves to OS Recycle Bin / Trash first).
   - **Open-PDF Lock Queue:** Detects files open in PDF readers (Windows Restart Manager API / Linux `/proc/<pid>/fd` / macOS `lsof`), warns with the app name, and automatically renames them once closed (persisted across restarts, also while a USB or network drive is disconnected).
 - **Safety & Data Integrity:**
-  - Atomic non-overwriting renames (`os.link` + `unlink` on Linux/macOS, non-overwriting `os.rename` on Windows), same-directory & `.pdf`-only guards, macOS AppleDouble (`._*.pdf`) & `__MACOSX` filtering, Unicode Bidi-spoofing (`U+202E`) and Windows reserved device-name (`CON`, `NUL`, …) protection, UTF-8 255-byte filename limits, and **Undo** (for the current session; failed files can be retried).
+  - Atomic renames that never overwrite an existing file (`renameat2` on Linux, `renamex_np` on macOS, `os.rename` on Windows; on drives without this support hard links or, as a last resort, a check right before renaming), same-directory & `.pdf`-only guards, macOS AppleDouble (`._*.pdf`) & `__MACOSX` filtering, Unicode Bidi-spoofing (`U+202E`) and Windows reserved device-name (`CON`, `NUL`, …) protection, UTF-8 255-byte filename limits, and **Undo** (for the current session; failed files can be retried).
   - **Single window:** Starting ReNamePaper again hands the files to the window that is already open.
 
 ---
@@ -152,7 +152,7 @@ ruff check src scripts tests
 
 ## License & Third-Party Components
 
-Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE).
+Licensed under the **GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)** — see [LICENSE](LICENSE).
 
 Third-party components:
 - [PyMuPDF](https://github.com/pymupdf/PyMuPDF) — **AGPL-3.0**

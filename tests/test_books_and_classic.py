@@ -103,7 +103,7 @@ def test_book_detection_and_local_llm_metadata_fallback(tmp_path: Path, monkeypa
 
     # Simuliere lokalen Qwen3.5-2B KI-Extraktions-Fallback
     monkeypatch.setattr("renamepaper.extractor.is_runtime_ready", lambda: True)
-    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda _p="": True)
+    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda *_a: True)
     monkeypatch.setattr(
         LocalTitleLLM,
         "extract_metadata_from_text",
@@ -275,7 +275,7 @@ def test_isbn_cascade_uses_dnb_and_openlibrary_with_cache_and_skips_ai(tmp_path:
 
     monkeypatch.setattr("renamepaper.extractor.requests.get", fake_get)
     monkeypatch.setattr("renamepaper.extractor.is_runtime_ready", lambda: True)
-    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda _p="": True)
+    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda *_a: True)
     monkeypatch.setattr(
         LocalTitleLLM,
         "extract_metadata_from_text",
@@ -353,7 +353,7 @@ def test_book_edited_by_and_lecture_notes_offline_and_ai_override(tmp_path: Path
     # Mit lokaler KI wird das Inhaltsverzeichnis übersprungen und sauber extrahiert
     captured_front = {}
     monkeypatch.setattr("renamepaper.extractor.is_runtime_ready", lambda: True)
-    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda _p="": True)
+    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda *_a: True)
 
     def fake_extract(cls, front_text, **kwargs):
         captured_front["text"] = front_text
@@ -389,7 +389,7 @@ def test_scanned_pdf_without_text_layer_warns_cleanly_and_skips_ai(tmp_path: Pat
     doc.close()
 
     monkeypatch.setattr("renamepaper.extractor.is_runtime_ready", lambda: True)
-    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda _p="": True)
+    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda *_a: True)
 
     fast = extract_fast_stage(
         scan_pdf,

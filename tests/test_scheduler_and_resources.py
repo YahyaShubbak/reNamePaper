@@ -198,7 +198,7 @@ def test_scheduler_low_ram_falls_back_gracefully_without_starting_llm(tmp_path: 
 
     llm_called = {"count": 0}
     monkeypatch.setattr("renamepaper.extractor.is_runtime_ready", lambda: True)
-    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda _p="": True)
+    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda *_a: True)
 
     def _boom(*_args, **_kwargs):
         llm_called["count"] += 1
@@ -234,7 +234,7 @@ def test_scheduler_low_ram_falls_back_gracefully_without_starting_llm(tmp_path: 
 def test_waiting_ai_jobs_continue_after_short_ram_shortage(tmp_path: Path, monkeypatch):
     _ensure_qapp()
     monkeypatch.setattr("renamepaper.extractor.is_runtime_ready", lambda: True)
-    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda _p="": True)
+    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda *_a: True)
     monkeypatch.setattr(LocalTitleLLM, "summarize_title", classmethod(lambda cls, title, **_kw: "Compact AI title"))
     monkeypatch.setattr(LocalTitleLLM, "is_loaded", classmethod(lambda cls: False))
     monitor = _FakeMonitor(
@@ -283,7 +283,7 @@ def test_scheduler_two_stage_fast_and_ai_lanes_with_pause_and_cancel(tmp_path: P
     store = ConfigStore(config_dir=tmp_path / "cfg")
 
     monkeypatch.setattr("renamepaper.extractor.is_runtime_ready", lambda: True)
-    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda _p="": True)
+    monkeypatch.setattr("renamepaper.extractor.is_model_ready", lambda *_a: True)
 
     def _fake_summarize(cls, title: str, **_kwargs):
         time.sleep(0.05)

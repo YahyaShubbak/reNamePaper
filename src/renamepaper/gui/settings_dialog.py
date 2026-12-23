@@ -242,8 +242,6 @@ class _FieldTile(QFrame):
         mime.setData(_FIELD_TILE_MIME, QByteArray(self.field_key.encode("utf-8")))
 
         self.set_dragging(True)
-        if self._owner is not None:
-            self._owner._begin_drag(self.field_key)
 
         drag = QDrag(self)
         drag.setMimeData(mime)
@@ -282,7 +280,6 @@ class FieldOrderWidget(QFrame):
         self._full_order: list[str] = list(PAPER_CORE_FIELDS)
         self._enabled: set[str] = set(PAPER_CORE_FIELDS)
         self._tiles: list[_FieldTile] = []
-        self._dragging_key: str | None = None
         self._drag_active: bool = False
         self._drop_indicator: tuple[str, str, int] | None = None  # (mode, target_key, line_x)
 
@@ -370,11 +367,7 @@ class FieldOrderWidget(QFrame):
         finally:
             self.setUpdatesEnabled(True)
 
-    def _begin_drag(self, field_key: str) -> None:
-        self._dragging_key = field_key
-
     def _end_drag(self) -> None:
-        self._dragging_key = None
         self._drag_active = False
         self._set_drop_indicator(None)
         self._apply_container_style()

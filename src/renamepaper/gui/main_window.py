@@ -426,12 +426,6 @@ def _scan_dropped_paths(
     return top_pdfs, sub_pdfs, len(sub_dirs_with_pdfs)
 
 
-def _collect_pdf_paths(raw_paths: list[str], *, recursive: bool = False) -> list[Path]:
-    """Extrahiert PDF-Pfade aus abgelegten Dateien und Ordnern (optional rekursiv)."""
-    top_pdfs, sub_pdfs, _ = _scan_dropped_paths(raw_paths)
-    return top_pdfs + sub_pdfs if recursive else top_pdfs
-
-
 class DropZoneWidget(QFrame):
     """Interaktive Drag-&-Drop-Fläche für PDF-Dateien."""
 

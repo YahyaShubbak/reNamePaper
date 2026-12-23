@@ -138,3 +138,42 @@ def test_download_without_activation_keeps_active_model(tmp_path, monkeypatch):
     assert real_store(config_dir=tmp_path).load_settings().local_llm_model == "gemma-4-e2b"
     assert helper.cmd_download_model("qwen3.5-4b") == 0
     assert real_store(config_dir=tmp_path).load_settings().local_llm_model == "qwen3.5-4b"
+
+
+def test_update_check_reports_and_uses_exit_codes(monkeypatch, capsys):
+    helper = _load_helper()
+    plan = ([("requests", "2.31.0", "2.34.2")], [("numpy", "2.5.0", "3.0.0")], "")
+    monkeypatch.setattr(helper, "plan_safe_updates", lambda: plan)
+    assert helper.cmd_check_updates() == 10
+    out = capsys.readouterr().out
+    assert "requests: 2.31.0  ->  2.34.2" in out and "numpy: staying at 2.5.0" in out
+    monkeypatch.setattr(helper, "plan_safe_updates", lambda: ([], [], ""))
+    assert helper.cmd_check_updates() == 0
+    monkeypatch.setattr(helper, "plan_safe_updates", lambda: ([], [], "kein Netz"))
+    assert helper.cmd_check_updates() == 2
+
+
+@pytest.mark.parametrize(("install", "check", "expected"), [(0, 0, 0), (1, 0, 1), (0, 1, 1)])
+def test_failed_update_is_not_reported_as_success(monkeypatch, capsys, install, check, expected):
+    helper = _load_helper()
+    monkeypatch.setattr(helper.subprocess, "run", lambda cmd, **_k: subprocess.CompletedProcess(cmd, install))
+    monkeypatch.setattr(helper, "_run_pip", lambda args: subprocess.CompletedProcess(args, check, "", ""))
+    assert helper.cmd_apply_updates() == expected
+    assert ("[OK]" in capsys.readouterr().out) == (expected == 0)
+
+
+def test_model_status_without_and_with_model(monkeypatch, capsys, tmp_path):
+    from renamepaper import config, local_llm
+
+    helper = _load_helper()
+    monkeypatch.setattr(config, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(local_llm, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(local_llm, "is_model_ready", lambda *_a: False)
+    monkeypatch.setattr(local_llm, "is_runtime_ready", lambda: True)
+    assert helper.cmd_model_status() == 1
+    assert "not downloaded yet" in capsys.readouterr().out
+    monkeypatch.setattr(local_llm, "is_model_ready", lambda _path, key: key == "qwen3.5-4b")
+    assert helper.cmd_model_status() == 0
+    assert "Qwen3.5-4B" in capsys.readouterr().out
+    monkeypatch.setattr(local_llm, "is_runtime_ready", lambda: False)
+    assert helper.cmd_model_status() == 1

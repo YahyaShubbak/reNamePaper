@@ -1,8 +1,7 @@
 @echo off
 setlocal
-cd /d "%~dp0"
 
-if not exist ".venv\Scripts\pythonw.exe" (
+if not exist "%~dp0.venv\Scripts\pythonw.exe" (
     echo Virtual environment ".venv" has not been created yet.
     echo Please run "install.bat" first.
     echo.
@@ -10,6 +9,8 @@ if not exist ".venv\Scripts\pythonw.exe" (
     exit /b 1
 )
 
-start "" "%~dp0.venv\Scripts\pythonw.exe" -m renamepaper %*
+rem Keep the current folder so that relative paths in the arguments stay valid.
+rem -P: never load modules from that folder.
+start "" "%~dp0.venv\Scripts\pythonw.exe" -P -m renamepaper %*
 endlocal
 exit /b 0

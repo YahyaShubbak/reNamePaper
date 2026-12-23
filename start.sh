@@ -10,4 +10,5 @@ if [[ ! -x "$VENV_PYTHON" ]]; then
     exit 1
 fi
 
-exec "$VENV_PYTHON" -m renamepaper "$@"
+# -P: Module nie aus dem aktuellen Ordner laden
+exec "$VENV_PYTHON" -P -m renamepaper "$@"

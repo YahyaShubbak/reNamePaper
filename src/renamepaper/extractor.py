@@ -27,13 +27,10 @@ from .config import ConfigStore
 from .formatter import detect_document_language
 from .journals import abbreviate_journal
 from .local_llm import (
-    DEFAULT_MODEL_KEY,
     LocalTitleLLM,
-    get_default_model_path,
     infer_model_short_name,
     is_model_ready,
     is_runtime_ready,
-    normalize_model_key,
     take_ai_failure,
     take_token_limit_state,
 )
@@ -805,12 +802,6 @@ def extract_isbns(raw: _PdfRawInfo) -> list[str]:
     return [code for _, code in candidates]
 
 
-def extract_isbn(raw: _PdfRawInfo) -> str:
-    """Extrahiert die beste (priorisierte, gültige) ISBN-13 oder ISBN-10 aus Metadaten oder Front-Seiten."""
-    isbns = extract_isbns(raw)
-    return isbns[0] if isbns else ""
-
-
 def clean_arxiv_id(raw_id: str) -> str:
     """Normalisiert eine neue ('2401.12345v2') oder klassische ('cond-mat/0110442v1') arXiv-ID."""
     if not raw_id:
@@ -1002,11 +993,6 @@ def fetch_arxiv_metadata(
         return cached
     _store_record(config_store, cache_key, parsed)
     return parsed
-
-
-def extract_doi(raw: _PdfRawInfo) -> str:
-    """Liefert die wahrscheinlichste eigene DOI des Artikels oder Buchs."""
-    return next((doi for doi, _trusted in _iter_doi_candidates(raw)), "")
 
 
 def _iter_doi_candidates(raw: _PdfRawInfo) -> Iterator[tuple[str, bool]]:
@@ -3240,12 +3226,7 @@ def _extract_fast_stage(
     )
     meta.rebuild_warnings(settings=settings)
 
-    model_key = normalize_model_key(settings.local_llm_model)
-    model_ready = (
-        is_model_ready(settings.local_llm_model_path)
-        if (settings.local_llm_model_path.strip() or model_key == DEFAULT_MODEL_KEY)
-        else is_model_ready(settings.local_llm_model_path, model_key)
-    )
+    model_ready = is_model_ready(settings.local_llm_model_path, settings.local_llm_model)
     ai_available = settings.local_llm_enabled and is_runtime_ready() and model_ready
     is_arxiv_paper = (not is_book) and (journal.strip().lower() == "arxiv" or journal_full.strip().lower() == "arxiv")
     unpaired_headless_si = bool(
@@ -3331,15 +3312,6 @@ def _enrich_with_ai(
     is_book = meta.doc_type == DocumentType.BOOK
     allow_book_override = is_book and not fast_result.from_verified_online
     model_short = infer_model_short_name(settings.local_llm_model_path, settings.local_llm_model)
-    effective_model_path = (
-        settings.local_llm_model_path
-        if (settings.local_llm_model_path and settings.local_llm_model_path.strip())
-        else (
-            str(get_default_model_path(settings.local_llm_model))
-            if normalize_model_key(settings.local_llm_model) != DEFAULT_MODEL_KEY
-            else ""
-        )
-    )
 
     allow_general_doc = bool(
         settings.local_llm_general_documents
@@ -3362,7 +3334,8 @@ def _enrich_with_ai(
             page_count=meta.page_count,
             hint_doc_type=hint_type,
             allow_general_document=allow_general_doc,
-            custom_model_path=effective_model_path,
+            custom_model_path=settings.local_llm_model_path,
+            model_key=settings.local_llm_model,
         )
         if ai_meta:
             if ai_meta.get("doc_type") == "document" and allow_general_doc:

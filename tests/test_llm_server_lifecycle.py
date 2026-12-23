@@ -173,3 +173,65 @@ def test_port_taken_by_another_program_is_retried(server, monkeypatch):
         stranger.server_close()
     assert acquired is not None and acquired[0].endswith(f":{calls[1]}")
     assert set(keys) <= {None}
+
+
+def _use_script(monkeypatch, body: str) -> None:
+    exe = local_llm.get_llama_server_path()
+    exe.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+
+
+def test_server_that_never_gets_ready_is_stopped(server, monkeypatch):
+    model, starts = server
+    _use_script(
+        monkeypatch,
+        "import os, time\n"
+        "open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'starts'), 'a').write(f'{os.getpid()}\\n')\n"
+        "time.sleep(60)\n",
+    )
+    monkeypatch.setattr(local_llm, "_SERVER_START_TIMEOUT_SEC", 1.0)
+    monkeypatch.setattr(local_llm.platform, "machine", lambda: "x86_64")  # ohne zweiten Versuch für Metal
+    assert LocalTitleLLM._acquire_server(model) is None
+    assert local_llm.take_ai_failure() and not LocalTitleLLM.is_loaded()
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(starts.read_text()), 0)
+
+
+def test_server_that_fails_to_start_is_reported(server, monkeypatch):
+    model, _starts = server
+    messages: list[str] = []
+    monkeypatch.setattr(local_llm.log, "error", lambda msg, *args: messages.append(msg % args))
+    _use_script(monkeypatch, "import sys\nsys.exit('error loading model')\n")
+    assert LocalTitleLLM._acquire_server(model) is None
+    assert local_llm.take_ai_failure()
+    assert "error loading model" in messages[0]
+
+
+def test_too_long_request_over_real_http(server, monkeypatch):
+    """Anfrage, HTTP 400 und Wiederholung mit kürzerem Text laufen über einen echten Serverprozess."""
+    model, _starts = server
+    _use_script(
+        monkeypatch,
+        "import http.server, json, os, socketserver, sys\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def reply(self, code, body):\n"
+        "        data = json.dumps(body).encode()\n"
+        "        self.send_response(code); self.send_header('Content-Length', str(len(data))); self.end_headers()\n"
+        "        self.wfile.write(data)\n"
+        "    def do_GET(self): self.reply(200, {})\n"
+        "    def do_POST(self):\n"
+        "        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))\n"
+        "        if self.headers['Authorization'] != 'Bearer ' + os.environ['LLAMA_API_KEY']:\n"
+        "            return self.reply(401, {})\n"
+        "        if len(body['messages'][1]['content']) > 1200:\n"
+        "            return self.reply(400, {'error': {'type': 'exceed_context_size_error', 'message': 'zu lang'}})\n"
+        "        content = json.dumps({'doc_type': 'paper', 'title': 'Kurz genug'})\n"
+        "        self.reply(200, {'choices': [{'finish_reason': 'stop', 'message': {'content': content}}],\n"
+        "                         'usage': {'completion_tokens': 9}})\n"
+        "    def log_message(self, *a): pass\n"
+        "socketserver.TCPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_forever()\n",
+    )
+    monkeypatch.setattr(local_llm, "is_runtime_ready", lambda: True)
+    monkeypatch.setattr(local_llm, "is_model_ready", lambda *_a: True)
+    result = LocalTitleLLM.extract_metadata_from_text("Wort " * 500, custom_model_path=str(model))
+    assert result is not None and result["title"] == "Kurz genug"
+    assert local_llm.take_token_limit_state() == local_llm.TOKEN_LIMIT_SHORTENED

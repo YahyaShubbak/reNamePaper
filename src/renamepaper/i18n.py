@@ -347,7 +347,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_confirm_warn": "Vor Umbenennen nachfragen, falls Angaben fehlen",
         "grp_llm": "Lokales KI-Modell ({model})",
         "set_llm_model": "Modell:",
-        "llm_model_gemma": "Gemma 4 E2B (Standard · ~3,1 GB · schnell, ~3 GB RAM)",
+        "llm_model_gemma": "Gemma 4 E2B (Standard · ~3,1 GB · schnell, braucht ~3 GB freien RAM)",
         "llm_model_4b": "Qwen3.5-4B (Optional · ~2,7 GB · präziser, braucht ~4 GB freien RAM)",
         "set_llm_4b_ram_notice": (
             "Hinweis: Qwen3.5-4B braucht ~4 GB freien RAM (statt ~3 GB bei Gemma 4 E2B) und arbeitet "
@@ -746,7 +746,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_confirm_warn": "Ask before renaming when metadata fields are missing",
         "grp_llm": "Local AI Model ({model})",
         "set_llm_model": "Model:",
-        "llm_model_gemma": "Gemma 4 E2B (Default · ~3.1 GB · fast, ~3 GB RAM)",
+        "llm_model_gemma": "Gemma 4 E2B (Default · ~3.1 GB · fast, needs ~3 GB free RAM)",
         "llm_model_4b": "Qwen3.5-4B (Optional · ~2.7 GB · more accurate, needs ~4 GB free RAM)",
         "set_llm_4b_ram_notice": (
             "Note: Qwen3.5-4B needs ~4 GB of free RAM (vs. ~3 GB for Gemma 4 E2B) and runs "

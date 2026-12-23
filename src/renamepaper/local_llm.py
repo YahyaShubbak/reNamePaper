@@ -72,8 +72,6 @@ class ModelSpec:
     repo_url: str
     size_hint_de: str
     size_hint_en: str
-    ram_hint_de: str
-    ram_hint_en: str
     min_valid_bytes: int
     download_size: int  # Größe und SHA-256 der Datei in der festen Revision aus download_url
     sha256: str
@@ -93,8 +91,6 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
         repo_url="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF",
         size_hint_de="~3,1 GB",
         size_hint_en="~3.1 GB",
-        ram_hint_de="~3 GB freier RAM",
-        ram_hint_en="~3 GB free RAM",
         min_valid_bytes=2_500_000_000,
         download_size=3_106_738_272,
         sha256="740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
@@ -112,8 +108,6 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
         repo_url="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF",
         size_hint_de="~2,7 GB",
         size_hint_en="~2.7 GB",
-        ram_hint_de="~4 GB freier RAM",
-        ram_hint_en="~4 GB free RAM",
         min_valid_bytes=2_000_000_000,
         download_size=2_740_937_888,
         sha256="00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -124,12 +118,6 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
     ),
 }
 
-# Abwärtskompatible Standard-Konstanten (Standardmodell)
-MODEL_SHORT_NAME = MODEL_CATALOG[DEFAULT_MODEL_KEY].short_name
-MODEL_DISPLAY_NAME = MODEL_CATALOG[DEFAULT_MODEL_KEY].display_name
-MODEL_SIZE_HINT = MODEL_CATALOG[DEFAULT_MODEL_KEY].size_hint_de
-MODEL_FILENAME = MODEL_CATALOG[DEFAULT_MODEL_KEY].filename
-MODEL_DOWNLOAD_URL = MODEL_CATALOG[DEFAULT_MODEL_KEY].download_url
 # Eigene GGUF-Dateien: nur offensichtlich unvollständige Dateien ablehnen, unabhängig vom Standardmodell
 CUSTOM_MODEL_MIN_VALID_BYTES = 50_000_000
 # Kontext für eigene GGUF-Dateien, deren RAM-Bedarf unbekannt ist
@@ -196,6 +184,7 @@ _RUNTIME_ASSETS: dict[tuple[str, str], RuntimeAsset] = {
     ),
 }
 _MAX_REDIRECTS = 5
+_SERVER_START_TIMEOUT_SEC = 30.0
 
 
 def normalize_model_key(model_key: str | None) -> str:
@@ -781,20 +770,6 @@ def _clean_llm_output(raw_text: str) -> str:
     return line
 
 
-def _build_qwen3_non_thinking_prompt(messages: list[dict[str, str]]) -> str:
-    """Erzeugt das offizielle Qwen3 / Qwen3.5 ChatML-Prompt mit deaktiviertem Thinking-Modus."""
-    parts: list[str] = []
-    for msg in messages:
-        role = msg["role"]
-        content = msg["content"]
-        if role == "assistant":
-            parts.append(f"<|im_start|>assistant\n<think>\n\n</think>\n\n{content}<|im_end|>\n")
-        else:
-            parts.append(f"<|im_start|>{role}\n{content}<|im_end|>\n")
-    parts.append("<|im_start|>assistant\n<think>\n\n</think>\n\n")
-    return "".join(parts)
-
-
 _GERMAN_LANG_WORDS: set[str] = {
     "der", "die", "das", "den", "dem", "des", "ein", "eine", "einer", "eines", "einem", "einen",
     "und", "oder", "für", "fuer", "über", "ueber", "von", "vom", "zur", "zum", "mit", "bei",
@@ -1209,7 +1184,7 @@ class LocalTitleLLM:
             child_guard.tie_to_app(proc)
             output = _ServerOutput(proc)
 
-            deadline = time.monotonic() + 30.0
+            deadline = time.monotonic() + _SERVER_START_TIMEOUT_SEC
             while time.monotonic() < deadline:
                 if proc.poll() is not None or _aborted():
                     break
@@ -1336,7 +1311,6 @@ class LocalTitleLLM:
             return None
 
         target_budget = max(24, int(max_length))
-        soft_cap = compute_soft_title_limit(target_budget)
         # Physik-/Fachwörter sind im Schnitt 9-11 Zeichen lang -> lieber ~15 % Puffer + Wortziel angeben!
         aim_chars = max(24, int(round(target_budget * 0.85)))
         max_words = max(4, min(8, target_budget // 10))
@@ -1443,7 +1417,7 @@ class LocalTitleLLM:
                         if not best_complete:
                             best_complete = cand
                         else:
-                            # Bevorzuge vollständigen Titel <= target_budget; sonst kürzesten vollständigen <= soft_cap
+                            # Bevorzuge vollständigen Titel <= target_budget; sonst den kürzesten vollständigen
                             cur_in = len(cand) <= target_budget
                             best_in = len(best_complete) <= target_budget
                             if (cur_in and not best_in) or (cur_in == best_in and len(cand) < len(best_complete)):
@@ -1481,9 +1455,7 @@ class LocalTitleLLM:
                         break
                     messages.append({"role": "user", "content": feedback})
 
-                # Auswahl: lieber vollständiger, sinnvoller Titel (auch bis soft_cap) als ein abgehackter!
-                if best_complete and len(best_complete) <= soft_cap:
-                    return best_complete
+                # Auswahl: lieber vollständiger, sinnvoller Titel (auch etwas über dem Ziel) als ein abgehackter!
                 if best_complete:
                     return best_complete
                 if best_any:

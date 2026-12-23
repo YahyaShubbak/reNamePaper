@@ -63,7 +63,7 @@ echo      - PyMuPDF             (Local PDF text ^& abstract extraction)
 echo      - requests            (Crossref DOI lookup ^& local AI connector)
 echo   3. Verify package dependencies (pip check) and run a self-test.
 echo   4. Optional: Download the official llama.cpp engine (~25 MB) + local AI model:
-echo      - Gemma 4 E2B (~3.1 GB, ~3 GB RAM, fast - Default)
+echo      - Gemma 4 E2B (~3.1 GB, needs ~3 GB free RAM, fast - Default)
 echo      - Qwen3.5-4B  (~2.7 GB, needs ~4 GB free RAM, slower, more accurate titles - Optional)
 echo      for semantic title/abstract summarization and metadata fallback (no Ollama).
 echo   5. Optional: Create a Desktop shortcut for ReNamePaper.
@@ -417,7 +417,7 @@ REM ====================================================================
 echo.
 echo For high-quality semantic summaries of long titles (including abstract)
 echo and metadata fallback, ReNamePaper can download a local AI model (no Ollama):
-echo   [1] Gemma 4 E2B (Default)  - ~3.1 GB download, ~3 GB RAM, fast (Recommended)
+echo   [1] Gemma 4 E2B (Default)  - ~3.1 GB download, needs ~3 GB free RAM, fast (Recommended)
 echo   [2] Qwen3.5-4B  (Optional) - ~2.7 GB download, needs ~4 GB free RAM, slower, more accurate titles
 echo   [3] Both                   - ~5.8 GB download, Gemma 4 E2B active, switch anytime in Settings
 echo                                (only the active model is loaded into RAM)

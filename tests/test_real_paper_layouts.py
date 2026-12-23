@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from renamepaper.extractor import _compare_online_record, _extract_citation_from_text, _PdfRawInfo
-from renamepaper.title_shortener import shorten_title
+from renamepaper.title_shortener import summarize_title_detailed
 
 ACS_FIRST_PAGE = """Sample Forces Measured with a Sample Instrument
 Anna Muster,* Bernd Beispiel, and Carla Probe
@@ -76,6 +76,6 @@ def test_rule_based_title_keeps_enough_words():
         "Über die von der molekularkinetischen Theorie der Wärme geforderte Bewegung von in ruhenden "
         "Flüssigkeiten suspendierten Teilchen"
     )
-    short, shortened = shorten_title(title, 70)
+    short, shortened, _ = summarize_title_detailed(title, max_length=70, local_llm_enabled=False)
     assert shortened and len(short) <= 70
     assert "molekularkinetischen Theorie" in short
