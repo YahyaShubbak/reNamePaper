@@ -80,15 +80,17 @@ def _fast_result() -> FastExtractionResult:
 def test_context_size_comes_from_model_catalog():
     assert context_tokens_for_model(Path("gemma-4-E2B-it-Q4_K_M.gguf")) == 8192
     assert context_tokens_for_model(Path("gemma-4-E2B-it-Q5_K_M.gguf")) == 8192
-    assert context_tokens_for_model(Path("Qwen3.5-4B-Q4_K_M.gguf")) == 1536
+    assert context_tokens_for_model(Path("Qwen3.5-4B-Q4_K_M.gguf")) == 4096
     assert context_tokens_for_model(Path("something-else.gguf")) == local_llm.CUSTOM_MODEL_CTX_PER_SLOT
 
 
-def test_server_is_started_with_catalog_context(tmp_path, monkeypatch):
+def test_server_is_started_with_catalog_context_and_without_prompt_cache(tmp_path, monkeypatch):
     started: list[list[str]] = []
+    envs: list[dict[str, str]] = []
 
     def fake_popen(cmd, **kwargs):
         started.append(cmd)
+        envs.append(kwargs["env"])
         raise OSError("kein echter Start im Test")
 
     monkeypatch.setattr(local_llm, "get_llama_server_path", lambda: tmp_path / "llama-server")
@@ -99,6 +101,8 @@ def test_server_is_started_with_catalog_context(tmp_path, monkeypatch):
     assert LocalTitleLLM._ensure_server_running(model) is None
     cmd = started[0]
     assert cmd[cmd.index("-c") + 1] == "8192"
+    assert envs[0]["LLAMA_ARG_CACHE_RAM"] == "0"
+    assert envs[0]["PATH"] == os.environ["PATH"]
 
 
 def test_normal_request_has_no_warning_and_long_timeout(fake_llm):

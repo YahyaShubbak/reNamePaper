@@ -108,7 +108,8 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
         ram_hint_en="up to ~7 GB RAM",
         min_valid_bytes=2_000_000_000,
         min_free_ram_mb=3800.0,
-        ctx_per_slot=1536,
+        # Reicht für den längsten Auszug (2800 Zeichen, gemessen bis 3412 Tokens); rund 80 MB mehr RAM als mit 1536
+        ctx_per_slot=4096,
         max_parallel_slots=1,
     ),
 }
@@ -912,16 +913,18 @@ class LocalTitleLLM:
             popen_kwargs["preexec_fn"] = _lower_posix_priority
 
         env = os.environ.copy()
+        # llama-server hebt sonst alte Prompts im RAM auf (bis 8 GB, bei Qwen ~310 MB je Dokument). Jede PDF ist
+        # anders, der Cache nützt hier nichts. Als Umgebungsvariable, weil ältere Runtimes die Option nicht kennen.
+        env["LLAMA_ARG_CACHE_RAM"] = "0"
+        popen_kwargs["env"] = env
         if sys.platform == "darwin":
             existing_dyld = env.get("DYLD_LIBRARY_PATH", "")
             env["DYLD_LIBRARY_PATH"] = (
                 f"{server_exe.parent}:{existing_dyld}" if existing_dyld else str(server_exe.parent)
             )
-            popen_kwargs["env"] = env
         elif sys.platform != "win32":
             existing_ld = env.get("LD_LIBRARY_PATH", "")
             env["LD_LIBRARY_PATH"] = f"{server_exe.parent}:{existing_ld}" if existing_ld else str(server_exe.parent)
-            popen_kwargs["env"] = env
 
         base_url = f"http://127.0.0.1:{port}"
         auth_headers = {"Authorization": f"Bearer {api_key}"}
