@@ -35,7 +35,7 @@ https://github.com/user-attachments/assets/67492f42-bf24-42e0-b4a3-f3491e86d21d
 
 - **Hybrid Metadata Extraction (Papers, arXiv, Supplemental Info & Books):**
   - Reads PDFs locally with `PyMuPDF` (including abstracts, keywords, book imprints, arXiv IDs, and automatic conversion of legacy Elsevier PIIs such as `PII: 0021-9797(81)90018-7` → DOI `10.1016/...`).
-  - When Online Lookup is enabled, queries detected identifiers via **Crossref (DOI)**, **arXiv API**, and **DNB / Open Library (ISBN)** with local caching.
+  - When Online Lookup is enabled, queries detected identifiers via **Crossref (DOI)**, **arXiv API**, and **DNB / Open Library (ISBN, Crossref as a last resort)** with local caching.
   - Three-tier book recognition (imprint/ISBN lookup → offline heuristics → optional local AI fallback) plus clean detection of scanned PDFs without a text layer.
 - **Bonus — Non-Academic Document AI Naming:**
   - When a dropped PDF is clearly neither a paper, thesis, nor book (e.g., invoices, tax returns, user manuals, contracts, tickets, or official letters), the local AI automatically generates a concise summary filename — prepending a date (`YYYY_MM` or `YYYY`) only when helpful (`2026_12-Rechnung-Röstmarket.pdf`, `2024-Steuererklärung.pdf`, `Anleitung-Kaffeemaschine.pdf`). **Deutsche Bahn (DB) Online-Tickets & seat reservations** are recognized instantly offline as `DB_YYYY-MM-DD_Departure_Arrival.pdf` (plus `_Sitzplatz` in German / `_Seat` in English for standalone seat reservations). Can be toggled in Settings and switched manually per file.
@@ -90,7 +90,7 @@ All models were run through ReNamePaper's own prompts on a desktop CPU **without
 ## Privacy & Security
 
 - **PDF files never leave your computer:** No PDF content or filenames are ever uploaded.
-- **Identifier-only online lookups:** When *Online DOI / ISBN* is enabled, only the extracted DOI (`api.crossref.org`), arXiv ID (`export.arxiv.org`), or ISBN (DNB / Open Library) is queried. Disable the checkbox for 100% offline operation.
+- **Identifier-only online lookups:** When *Online DOI / ISBN* is enabled, only the extracted DOI (`api.crossref.org`), arXiv ID (`export.arxiv.org`), or ISBN (DNB / Open Library, and `api.crossref.org` if neither knows the book) is queried. Disable the checkbox for 100% offline operation.
 - **Hardened local AI downloads & runtime:** Optional downloads of `llama.cpp` (~25 MB, GitHub) and `Gemma 4 E2B` / `Qwen3.5-4B` (Hugging Face) use pinned versions with SHA-256 checksums stored in the source code, enforce HTTPS on allowlisted domains for every redirect, and extract archives with Zip-Slip / Tar-Symlink guards. `llama-server` binds strictly to `127.0.0.1` with a random session API key, `--no-webui`, and system proxies disabled.
 - **Local error log:** Problems with the AI, online lookups, or renaming are written to `logs/renamepaper.log` in the data folder (*Settings → Open log*). It stays on your computer and contains no PDF text, but may contain file paths and DOIs.
 - **Read-only PDF access:** ReNamePaper never modifies PDF contents — it only renames files within their existing folder.

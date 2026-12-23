@@ -125,6 +125,11 @@ def test_hybrid_crossref_lookup_uses_api_and_caches(tmp_path: Path, monkeypatch)
     calls = {"count": 0}
 
     class FakeResp:
+        headers: dict[str, str] = {}
+
+        def iter_content(self, _size):
+            return iter(())
+
         status_code = 200
 
         def json(self):
@@ -140,7 +145,7 @@ def test_hybrid_crossref_lookup_uses_api_and_caches(tmp_path: Path, monkeypatch)
                 }
             }
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, **_kw):
         calls["count"] += 1
         assert "10.1016%2Fj.jmmm.2015.01.003" in url
         return FakeResp()
@@ -265,10 +270,15 @@ def test_arxiv_classic_and_new_ids_option_b_api_and_no_volume_warning(tmp_path: 
     </feed>"""
 
     class FakeResp:
+        headers: dict[str, str] = {}
+
+        def iter_content(self, _size):
+            return iter(())
+
         status_code = 200
         text = atom_xml
 
-    def fake_get(url, params=None, headers=None, timeout=None):
+    def fake_get(url, params=None, headers=None, timeout=None, **_kw):
         if "export.arxiv.org" in url:
             calls["arxiv"] += 1
             assert params["id_list"] == "cond-mat/0110442v1"
@@ -354,6 +364,11 @@ def test_long_review_paper_with_aip_cover_and_pua_icons(tmp_path: Path, monkeypa
 
     # 2) Online: Crossref-Treffer für das 60-Seiten-Review-Paper wird NICHT verworfen!
     class FakeResp:
+        headers: dict[str, str] = {}
+
+        def iter_content(self, _size):
+            return iter(())
+
         status_code = 200
 
         def json(self):
@@ -433,6 +448,11 @@ def test_supplemental_info_detection_sibling_pairing_and_unpaired_guard(tmp_path
         doc.close()
 
     class FakeResp:
+        headers: dict[str, str] = {}
+
+        def iter_content(self, _size):
+            return iter(())
+
         status_code = 200
 
         def json(self):

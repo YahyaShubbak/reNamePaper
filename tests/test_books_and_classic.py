@@ -233,6 +233,11 @@ def test_isbn_cascade_uses_dnb_and_openlibrary_with_cache_and_skips_ai(tmp_path:
     calls = {"dnb": 0, "ol": 0, "ai": 0}
 
     class FakeResp:
+        headers: dict[str, str] = {}
+
+        def iter_content(self, _size):
+            return iter(())
+
         def __init__(self, status_code=200, text="", json_data=None):
             self.status_code = status_code
             self.text = text
@@ -241,7 +246,7 @@ def test_isbn_cascade_uses_dnb_and_openlibrary_with_cache_and_skips_ai(tmp_path:
         def json(self):
             return self._json
 
-    def fake_get(url, params=None, headers=None, timeout=None):
+    def fake_get(url, params=None, headers=None, timeout=None, **_kw):
         if "services.dnb.de" in url:
             calls["dnb"] += 1
             return FakeResp(

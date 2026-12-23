@@ -57,6 +57,11 @@ def online(monkeypatch):
     asked: list[str] = []
 
     class Resp:
+        headers: dict[str, str] = {}
+
+        def iter_content(self, _size):
+            return iter(())
+
         def __init__(self, status: int, body: dict | None = None, text: str = "") -> None:
             self.status_code = status
             self._body = body

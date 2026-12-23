@@ -1060,7 +1060,7 @@ class MainWindow(QMainWindow):
         item.status = RenameStatus.ANALYZING
         item.status_message = self._t("analyzing_msg")
         self._refresh_item_row(item.id)
-        self.scheduler.enqueue(item.id, item.current_path, self.settings, self.custom_journals)
+        self.scheduler.enqueue(item.id, item.current_path, self.settings, self.custom_journals, refresh=True)
 
     def _find_item(self, item_id: str) -> tuple[int, PaperItem] | tuple[None, None]:
         for idx, it in enumerate(self.items):
@@ -1674,7 +1674,7 @@ class MainWindow(QMainWindow):
             self._populate_row(row, item)
             jobs.append((item.id, item.current_path))
         if jobs:
-            self.scheduler.enqueue_many(jobs, self.settings, self.custom_journals)
+            self.scheduler.enqueue_many(jobs, self.settings, self.custom_journals, refresh=True)
             self._update_summary_and_buttons()
 
     def _rename_rows(self, rows: list[int]) -> None:

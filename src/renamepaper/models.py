@@ -193,6 +193,7 @@ class PaperMetadata:
     ai_token_limit: str = ""  # "" | "shortened" | "failed" (Token-Limit der lokalen KI erreicht)
     ai_failed: bool = False  # Lokale KI war eingeschaltet, hat aber nicht geantwortet
     online_match_unsure: bool = False  # DOI/arXiv-ID gehört evtl. zu einer zitierten Arbeit
+    online_failed: bool = False  # DOI, arXiv-ID oder ISBN gefunden, aber der Dienst war nicht erreichbar
     is_supplemental: bool = False
     paired_main_path: str = ""
     title: str = ""
@@ -251,6 +252,8 @@ class PaperMetadata:
             msgs.append("Lokale KI ausgefallen")
         if self.online_match_unsure:
             msgs.append("DOI/arXiv-ID gehört evtl. zu einer anderen Arbeit")
+        if self.online_failed:
+            msgs.append("Online-Abfrage fehlgeschlagen")
         self.warnings = msgs
         return msgs
 

@@ -25,6 +25,7 @@ class _FastJob:
     pdf_path: Path
     settings: AppSettings
     custom_journals: dict[str, str]
+    refresh: bool = False  # Online-Angaben neu abfragen statt aus dem Zwischenspeicher lesen
 
 
 @dataclass
@@ -122,6 +123,7 @@ class AnalysisScheduler(QObject):
         custom_journals: dict[str, str],
         *,
         pump_now: bool = True,
+        refresh: bool = False,
     ) -> None:
         """Reiht eine PDF in die Fast-Lane-Queue ein."""
         if not self.is_busy:
@@ -137,6 +139,7 @@ class AnalysisScheduler(QObject):
                 pdf_path=Path(pdf_path),
                 settings=deepcopy(settings),
                 custom_journals=dict(custom_journals),
+                refresh=refresh,
             )
         )
         self._batch_total += 1
@@ -150,6 +153,8 @@ class AnalysisScheduler(QObject):
         jobs: list[tuple[str, Path]],
         settings: AppSettings,
         custom_journals: dict[str, str],
+        *,
+        refresh: bool = False,
     ) -> None:
         """Reiht einen ganzen Batch (z. B. 500 PDFs aus Unterordnern) effizient mit nur einem Pump-Lauf ein."""
         if not jobs:
@@ -169,6 +174,7 @@ class AnalysisScheduler(QObject):
                     pdf_path=Path(pdf_path),
                     settings=snap_settings,
                     custom_journals=snap_journals,
+                    refresh=refresh,
                 )
             )
             self._batch_total += 1
@@ -310,6 +316,7 @@ class AnalysisScheduler(QObject):
                     settings=job.settings,
                     custom_journals=job.custom_journals,
                     config_store=self.config_store,
+                    refresh=job.refresh,
                 )
                 wkey = f"fast:{self._generation}:{job.item_id}"
                 self._live_workers[wkey] = worker

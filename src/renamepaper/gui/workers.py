@@ -46,6 +46,8 @@ class FastAnalyzeWorker(QRunnable):
         settings: AppSettings,
         custom_journals: dict[str, str],
         config_store: ConfigStore,
+        *,
+        refresh: bool = False,
     ) -> None:
         super().__init__()
         self.generation = generation
@@ -54,6 +56,7 @@ class FastAnalyzeWorker(QRunnable):
         self.settings = settings
         self.custom_journals = dict(custom_journals)
         self.config_store = config_store
+        self.refresh = refresh
         self.signals = FastStageSignals()
 
     def run(self) -> None:
@@ -63,6 +66,7 @@ class FastAnalyzeWorker(QRunnable):
                 settings=self.settings,
                 custom_journals=self.custom_journals,
                 config_store=self.config_store,
+                refresh=self.refresh,
             )
             target_name = build_filename(fast_res.metadata, self.settings, parent_dir=self.pdf_path.parent)
             self.signals.finished.emit(self.generation, self.item_id, fast_res, target_name)

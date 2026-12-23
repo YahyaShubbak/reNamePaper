@@ -49,39 +49,64 @@ _MAX_DNB_XML_BYTES = 256 * 1024
 _MAX_ARXIV_XML_BYTES = 256 * 1024
 
 
-class _CrossrefRateLimiter:
-    """Höfliches Rate-Limiting für uncached Crossref-API-Aufrufe bei großen Ordner-Batches."""
+class _RateLimiter:
+    """Hält Mindestabstand und Pausen eines Online-Dienstes ein, auch über mehrere Analysen hinweg."""
 
-    def __init__(self, min_interval_sec: float = 0.12) -> None:
+    def __init__(self, min_interval_sec: float, *, slot_timeout: float | None = None) -> None:
         self._lock = threading.Lock()
         self._min_interval = min_interval_sec
         self._next_allowed = 0.0
+        self._paused_until = 0.0
+        self._blocked_until = 0.0
+        # Höchstens eine gleichzeitige Verbindung; nach slot_timeout geht es auch ohne freien Platz weiter
+        self.slot = threading.Semaphore(1)
+        self.slot_timeout = slot_timeout
+
+    def _reserve(self, earliest: float) -> float:
+        turn = max(earliest, self._next_allowed)
+        self._next_allowed = turn + self._min_interval
+        return turn
 
     def wait(self) -> None:
-        sleep_for = 0.0
         with self._lock:
-            now = time.monotonic()
-            if now < self._next_allowed:
-                sleep_for = self._next_allowed - now
-                self._next_allowed += self._min_interval
-            else:
-                self._next_allowed = now + self._min_interval
-        if sleep_for > 0.0:
-            time.sleep(min(sleep_for, 5.0))
+            turn = self._reserve(time.monotonic())
+        while True:
+            remaining = turn - time.monotonic()
+            if remaining > 0:
+                _ensure_online_allowed()
+                time.sleep(min(remaining, 0.5))
+                continue
+            with self._lock:
+                if time.monotonic() >= self._paused_until:
+                    return
+                # Während des Wartens kam eine Pause dazu: neu anstellen
+                turn = self._reserve(self._paused_until)
 
     def backoff(self, seconds: float) -> None:
         with self._lock:
-            target = time.monotonic() + min(max(0.5, seconds), 10.0)
-            if target > self._next_allowed:
-                self._next_allowed = target
+            self._paused_until = max(self._paused_until, time.monotonic() + max(0.5, seconds))
+
+    def block(self, seconds: float) -> None:
+        """Der Dienst lehnt weiter ab: bis dahin gar nicht mehr fragen, statt jede Datei warten zu lassen."""
+        with self._lock:
+            self._blocked_until = time.monotonic() + min(max(30.0, seconds), 600.0)
+
+    @property
+    def is_blocked(self) -> bool:
+        with self._lock:
+            return time.monotonic() < self._blocked_until
 
 
 # Crossref erlaubt 5 Anfragen pro Sekunde und eine gleichzeitig (Antwort-Header x-rate-limit-limit, x-concurrency-limit)
-_CROSSREF_LIMITER = _CrossrefRateLimiter(min_interval_sec=0.22)
-_CROSSREF_SLOT = threading.Semaphore(1)
-_CROSSREF_ATTEMPTS = 3
-_ISBN_LIMITER = _CrossrefRateLimiter(min_interval_sec=0.15)
-_ARXIV_LIMITER = _CrossrefRateLimiter(min_interval_sec=0.35)
+_CROSSREF_LIMITER = _RateLimiter(0.22, slot_timeout=2.0)
+_DNB_LIMITER = _RateLimiter(0.3, slot_timeout=2.0)
+_OPENLIBRARY_LIMITER = _RateLimiter(0.3, slot_timeout=2.0)
+# Nutzungsregeln (info.arxiv.org/help/api/tou.html): eine Anfrage alle drei Sekunden, eine Verbindung gleichzeitig
+_ARXIV_LIMITER = _RateLimiter(3.0)
+_ONLINE_ATTEMPTS = 3
+_MAX_RETRY_WAIT_SEC = 30.0
+_MAX_JSON_BYTES = 5 * 1024 * 1024  # Crossref liefert bei Übersichtsartikeln Tausende Literaturangaben mit
+_CACHE_RETRY_AFTER_SEC = 7 * 24 * 3600.0  # Unvollständige Angaben (z. B. „online first“) nach einer Woche neu abfragen
 # PyMuPDF / MuPDF ist nicht thread-sicher (paralleles fitz.open führt bei mehreren Threads zu C-Crashes)
 _PYMUPDF_LOCK = threading.Lock()
 
@@ -96,43 +121,101 @@ class _OnlineDisabledError(requests.RequestException):
     """Die Online-Abfrage wurde während der Analyse abgeschaltet."""
 
 
-def _http_get(url: str, **kwargs: Any) -> requests.Response:
-    """Wie requests.get, aber nicht mehr, sobald der Nutzer „Online“ während der laufenden Analyse abschaltet."""
+class _OnlineUnavailableError(requests.RequestException):
+    """Der Dienst nimmt gerade keine Anfragen an oder liefert unbrauchbar viel."""
+
+
+def _ensure_online_allowed() -> None:
     settings = getattr(_current_analysis, "settings", None)
     if settings is not None and not settings.online_doi_lookup:
         raise _OnlineDisabledError("online lookup disabled")
+
+
+def _http_get(url: str, *, max_bytes: int = _MAX_JSON_BYTES, **kwargs: Any) -> requests.Response:
+    """Wie requests.get, aber mit Größenlimit und nicht mehr, sobald der Nutzer „Online“ abschaltet."""
+    _ensure_online_allowed()
     host = urlparse(url).netloc
     try:
-        resp = requests.get(url, **kwargs)
+        resp = requests.get(url, stream=True, **kwargs)
+        # Erst lesen, dann prüfen hieße: eine fehlerhafte Antwort füllt den Speicher
+        body = bytearray()
+        for chunk in resp.iter_content(64 * 1024):
+            body += chunk
+            if len(body) > max_bytes:
+                resp.close()
+                raise _OnlineUnavailableError(f"response larger than {max_bytes} bytes")
+        resp._content = bytes(body)
     except requests.RequestException as exc:
         log.warning("Online-Abfrage bei %s fehlgeschlagen: %s", host, describe_error(exc))
+        _current_analysis.online_failed = True
         raise
     # 404 heißt nur: dort nicht verzeichnet
     if resp.status_code not in (200, 404):
         log.warning("Online-Abfrage bei %s: HTTP %s", host, resp.status_code)
+        if resp.status_code in (403, 408, 429) or resp.status_code >= 500:
+            _current_analysis.online_failed = True
     return resp
 
 
-def _crossref_get(url: str, **kwargs: Any) -> requests.Response:
-    """Fragt Crossref innerhalb der erlaubten Rate ab und versucht es bei HTTP 429 (zu viele Anfragen) erneut."""
-    for attempt in range(1, _CROSSREF_ATTEMPTS + 1):
-        # Antwortet Crossref langsam oder gar nicht, warten die anderen Analysen nicht endlos auf den freien Platz
-        acquired = _CROSSREF_SLOT.acquire(timeout=2.0)
+def _retry_after(resp: requests.Response, attempt: int) -> float:
+    try:
+        return max(0.0, float(resp.headers.get("Retry-After", "")))
+    except ValueError:
+        return 2.0 * attempt
+
+
+def _polite_get(limiter: _RateLimiter, url: str, **kwargs: Any) -> requests.Response:
+    """Fragt einen Dienst innerhalb seiner Regeln ab und versucht es bei HTTP 429 und 503 später erneut."""
+    if limiter.is_blocked:
+        _current_analysis.online_failed = True
+        raise _OnlineUnavailableError("service is rate limiting")
+    failed_before = getattr(_current_analysis, "online_failed", False)
+    for attempt in range(1, _ONLINE_ATTEMPTS + 1):
+        acquired = limiter.slot.acquire(timeout=limiter.slot_timeout)
         try:
-            _CROSSREF_LIMITER.wait()
+            limiter.wait()
             resp = _http_get(url, **kwargs)
         finally:
             if acquired:
-                _CROSSREF_SLOT.release()
-        if resp.status_code != 429:
-            return resp
-        try:
-            _CROSSREF_LIMITER.backoff(float(resp.headers.get("Retry-After", "2")))
-        except ValueError:
-            _CROSSREF_LIMITER.backoff(2.0)
-        if attempt == _CROSSREF_ATTEMPTS:
+                limiter.slot.release()
+        if resp.status_code not in (429, 503):
+            if attempt > 1 and resp.status_code in (200, 404):
+                _current_analysis.online_failed = failed_before
             break
+        pause = _retry_after(resp, attempt)
+        if attempt == _ONLINE_ATTEMPTS or pause > _MAX_RETRY_WAIT_SEC:
+            limiter.block(pause)
+            break
+        limiter.backoff(pause)
     return resp
+
+
+def _is_complete_record(record: dict[str, Any]) -> bool:
+    fields = ["year", "first_author", "full_title"]
+    if record.get("doc_type") != "book" and not record.get("arxiv_id"):
+        fields += ["journal_full", "volume", "pages"]
+    return all(record.get(f) for f in fields)
+
+
+def _cached_record(store: ConfigStore | None, key: str) -> tuple[dict[str, Any] | None, bool]:
+    """Gespeicherter Datensatz und ob er ohne neue Abfrage gilt."""
+    entry = store.load_doi_cache().get(key) if store is not None else None
+    if not isinstance(entry, dict) or not entry:
+        return None, False
+    record = {k: v for k, v in entry.items() if k != "_cached_at"}
+    cached_at = entry.get("_cached_at")
+    age = time.time() - cached_at if isinstance(cached_at, (int, float)) else math.inf
+    usable = _is_complete_record(record) or 0 <= age < _CACHE_RETRY_AFTER_SEC
+    return record, usable and not getattr(_current_analysis, "refresh", False)
+
+
+def _store_record(store: ConfigStore | None, key: str, record: dict[str, Any]) -> None:
+    if store is None:
+        return
+    try:
+        store.save_doi_cache_entry(key, {**record, "_cached_at": round(time.time())})
+    except OSError as exc:
+        log.warning("Zwischenspeicher nicht geschrieben: %s", describe_error(exc))
 
 
 @dataclass
@@ -960,33 +1043,28 @@ def fetch_arxiv_metadata(
         return None
 
     cache_key = f"arxiv:{norm_id.lower()}"
-    if config_store is not None:
-        cached = config_store.load_doi_cache().get(cache_key)
-        if isinstance(cached, dict) and cached:
-            return cached
+    cached, usable = _cached_record(config_store, cache_key)
+    if usable:
+        return cached
 
     try:
-        _ARXIV_LIMITER.wait()
-        resp = _http_get(
+        resp = _polite_get(
+            _ARXIV_LIMITER,
             "https://export.arxiv.org/api/query",
             params={"id_list": norm_id, "max_results": "1"},
             headers={"User-Agent": USER_AGENT, "Accept": "application/atom+xml"},
             timeout=timeout,
+            max_bytes=_MAX_ARXIV_XML_BYTES,
         )
-        if resp.status_code == 429:
-            _ARXIV_LIMITER.backoff(3.0)
-            return None
         if resp.status_code != 200:
-            return None
+            return cached
         parsed = _parse_arxiv_atom_xml(resp.text, norm_id)
     except Exception:
-        return None
+        return cached
 
-    if config_store is not None and parsed:
-        try:
-            config_store.save_doi_cache_entry(cache_key, parsed)
-        except OSError:
-            pass
+    if not parsed:
+        return cached
+    _store_record(config_store, cache_key, parsed)
     return parsed
 
 
@@ -1088,33 +1166,29 @@ def fetch_crossref_metadata(
         return None
 
     cache_key = norm_doi.lower()
-    if config_store is not None:
-        cached = config_store.load_doi_cache().get(cache_key)
-        if isinstance(cached, dict) and cached:
-            return cached
+    cached, usable = _cached_record(config_store, cache_key)
+    if usable:
+        return cached
 
     url = f"https://api.crossref.org/works/{quote(norm_doi, safe='')}"
     try:
-        resp = _crossref_get(
+        resp = _polite_get(
+            _CROSSREF_LIMITER,
             url,
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             timeout=timeout,
         )
         if resp.status_code != 200:
-            return None
+            return cached
         data = resp.json()
         msg = data.get("message")
         if not isinstance(msg, dict):
-            return None
+            return cached
     except Exception:
-        return None
+        return cached
 
     parsed = _parse_crossref_message(msg, norm_doi)
-    if config_store is not None and parsed:
-        try:
-            config_store.save_doi_cache_entry(cache_key, parsed)
-        except OSError:
-            pass
+    _store_record(config_store, cache_key, parsed)
     return parsed
 
 
@@ -1276,8 +1350,8 @@ def _parse_dnb_oai_dc(xml_str: str, isbn: str) -> dict[str, Any] | None:
 def _fetch_dnb_isbn(isbn: str, timeout: float = 6.0) -> dict[str, Any] | None:
     """Fragt die kostenlose SRU-Schnittstelle der Deutschen Nationalbibliothek für eine ISBN ab."""
     try:
-        _ISBN_LIMITER.wait()
-        resp = _http_get(
+        resp = _polite_get(
+            _DNB_LIMITER,
             "https://services.dnb.de/sru/dnb",
             params={
                 "version": "1.1",
@@ -1288,6 +1362,7 @@ def _fetch_dnb_isbn(isbn: str, timeout: float = 6.0) -> dict[str, Any] | None:
             },
             headers={"User-Agent": USER_AGENT, "Accept": "application/xml"},
             timeout=timeout,
+            max_bytes=_MAX_DNB_XML_BYTES,
         )
         if resp.status_code != 200:
             return None
@@ -1351,16 +1426,13 @@ def _fetch_openlibrary_isbn(isbn: str, timeout: float = 8.0) -> dict[str, Any] |
     """Fragt die kostenlose Open Library Books API für eine ISBN ab."""
     key = f"ISBN:{isbn}"
     try:
-        _ISBN_LIMITER.wait()
-        resp = _http_get(
+        resp = _polite_get(
+            _OPENLIBRARY_LIMITER,
             "https://openlibrary.org/api/books",
             params={"bibkeys": key, "format": "json", "jscmd": "data"},
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             timeout=timeout,
         )
-        if resp.status_code == 429:
-            _ISBN_LIMITER.backoff(2.0)
-            return None
         if resp.status_code != 200:
             return None
         data = resp.json()
@@ -1375,7 +1447,8 @@ def _fetch_openlibrary_isbn(isbn: str, timeout: float = 8.0) -> dict[str, Any] |
 def _fetch_crossref_book_by_isbn(isbn: str, timeout: float = 8.0) -> dict[str, Any] | None:
     """Letztes Online-Backup: Crossref-ISBN-Suche mit striktem Buch-Typ-Filter (keine book-chapter)."""
     try:
-        resp = _crossref_get(
+        resp = _polite_get(
+            _CROSSREF_LIMITER,
             "https://api.crossref.org/works",
             params={
                 "filter": f"isbn:{isbn},type:book,type:monograph,type:edited-book,type:reference-book",
@@ -1417,15 +1490,38 @@ def fetch_isbn_metadata(
     if not valid_isbns:
         return None
 
-    # Maximal die 2 bestpriorisierten ISBNs probieren, um Verzögerungen gering zu halten
-    cache = config_store.load_doi_cache() if config_store is not None else {}
-    best_partial: dict[str, Any] | None = None
+    # Fällt ein Dienst aus, dürfen die dadurch lückenhaften Angaben nicht im Zwischenspeicher landen
+    failed_before = getattr(_current_analysis, "online_failed", False)
+    _current_analysis.online_failed = False
+    try:
+        result, outdated, from_cache = _lookup_isbns(valid_isbns[:2], timeout, config_store)
+        outage = _current_analysis.online_failed
+    finally:
+        _current_analysis.online_failed = _current_analysis.online_failed or failed_before
+    if from_cache:
+        return result
+    if result is None or (outage and outdated and not _is_complete_record(result)):
+        return outdated or result
+    if _is_complete_record(result) or not outage:
+        _store_record(config_store, f"isbn:{result['isbn']}", result)
+    return result
 
-    for isbn in valid_isbns[:2]:
-        cache_key = f"isbn:{isbn}"
-        cached = cache.get(cache_key) if isinstance(cache, dict) else None
-        if isinstance(cached, dict) and cached:
-            return cached
+
+def _lookup_isbns(
+    isbns: list[str], timeout: float, config_store: ConfigStore | None
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
+    """Fragt die Dienste der Reihe nach.
+
+    Rückgabe: (bester Datensatz, veralteter Datensatz aus dem Zwischenspeicher, stammt der beste von dort).
+    """
+    best_partial: dict[str, Any] | None = None
+    outdated: dict[str, Any] | None = None
+    # Höchstens die 2 bestpriorisierten ISBNs, um Verzögerungen gering zu halten
+    for isbn in isbns:
+        cached, usable = _cached_record(config_store, f"isbn:{isbn}")
+        if usable:
+            return cached, None, True
+        outdated = outdated or cached
 
         dnb_result: dict[str, Any] | None = None
         if isbn.startswith(("9783", "9793", "3")):
@@ -1437,13 +1533,7 @@ def fetch_isbn_metadata(
                 and dnb_result.get("full_title")
                 and not dnb_result.get("title_weak")
             ):
-                result = {k: v for k, v in dnb_result.items() if k != "title_weak"}
-                if config_store is not None:
-                    try:
-                        config_store.save_doi_cache_entry(cache_key, result)
-                    except OSError:
-                        pass
-                return result
+                return {k: v for k, v in dnb_result.items() if k != "title_weak"}, outdated, False
 
         ol_result = _fetch_openlibrary_isbn(isbn, timeout=timeout)
         combined: dict[str, Any] | None = None
@@ -1470,25 +1560,12 @@ def fetch_isbn_metadata(
             combined = _fetch_crossref_book_by_isbn(isbn, timeout=timeout)
 
         if combined:
-            is_complete = bool(
-                combined.get("year") and combined.get("first_author") and combined.get("full_title")
-            )
-            if is_complete:
-                if config_store is not None:
-                    try:
-                        config_store.save_doi_cache_entry(cache_key, combined)
-                    except OSError:
-                        pass
-                return combined
+            if _is_complete_record(combined):
+                return combined, outdated, False
             if best_partial is None:
                 best_partial = combined
 
-    if best_partial and config_store is not None:
-        try:
-            config_store.save_doi_cache_entry(f"isbn:{best_partial['isbn']}", best_partial)
-        except OSError:
-            pass
-    return best_partial
+    return best_partial, outdated, False
 
 
 def _clean_journal_candidate(raw_j: str) -> str:
@@ -2873,19 +2950,25 @@ def extract_fast_stage(
     custom_journals: dict[str, str] | None = None,
     config_store: ConfigStore | None = None,
     *,
+    refresh: bool = False,
     _allow_si_pairing: bool = True,
 ) -> FastExtractionResult:
     """Stufe 1 (Fast Lane): Lokales PyMuPDF-Parsing, DOI (Crossref) / ISBN (DNB & Open Library) und Regel-Titel.
 
     Blockiert nie auf der lokalen KI – Dateien ohne KI-Bedarf sind sofort fertig, und Dateien mit
     KI-Bedarf liefern sofort eine nutzbare Vorschau + kompakten Front-Matter-Text (~2,5 KB) für Stufe 2.
+    Mit `refresh` werden Online-Angaben neu abgefragt statt aus dem Zwischenspeicher gelesen.
     """
-    previous = getattr(_current_analysis, "settings", None)
+    # Bei Supplements läuft hierin die Analyse des Hauptpapers; danach gilt wieder der vorherige Zustand
+    previous = dict(vars(_current_analysis))
     _current_analysis.settings = settings
+    _current_analysis.refresh = refresh or previous.get("refresh", False)
+    _current_analysis.online_failed = False
     try:
         return _extract_fast_stage(pdf_path, settings, custom_journals, config_store, _allow_si_pairing)
     finally:
-        _current_analysis.settings = previous
+        vars(_current_analysis).clear()
+        vars(_current_analysis).update(previous)
 
 
 def _extract_fast_stage(
@@ -3228,6 +3311,7 @@ def _extract_fast_stage(
         page_count=raw.page_count,
         no_text_layer=no_text_layer,
         online_match_unsure=online_match_unsure,
+        online_failed=_current_analysis.online_failed and not from_verified_online,
         is_supplemental=is_supplemental,
         paired_main_path=str(paired_main) if paired_main else "",
         title=rule_title,

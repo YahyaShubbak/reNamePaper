@@ -102,6 +102,7 @@ class ConfigStore:
 
     def __init__(self, config_dir: Path | None = None) -> None:
         self._io_lock = threading.Lock()
+        self._doi_cache: dict[str, dict[str, Any]] | None = None
         self.config_dir = config_dir or get_config_dir()
         self.config_dir.mkdir(parents=True, exist_ok=True)
         self.settings_path = self.config_dir / "settings.json"
@@ -214,21 +215,25 @@ class ConfigStore:
         with self._io_lock:
             _save_json(self.pending_path, entries)
 
+    def _doi_cache_unlocked(self) -> dict[str, dict[str, Any]]:
+        # Nur einmal lesen: Jede analysierte PDF fragt hier nach
+        if self._doi_cache is None:
+            raw = _load_json(self.doi_cache_path, {})
+            self._doi_cache = raw if isinstance(raw, dict) else {}
+        return self._doi_cache
+
     def load_doi_cache(self) -> dict[str, dict[str, Any]]:
         with self._io_lock:
-            raw = _load_json(self.doi_cache_path, {})
-        if not isinstance(raw, dict):
-            return {}
-        return raw
+            return dict(self._doi_cache_unlocked())
 
     def save_doi_cache_entry(self, doi: str, payload: dict[str, Any]) -> None:
+        key = doi.lower().strip()
         with self._io_lock:
-            cache = _load_json(self.doi_cache_path, {})
-            if not isinstance(cache, dict):
-                cache = {}
+            cache = self._doi_cache_unlocked()
+            # Neu einfügen, damit häufig aktualisierte Einträge nicht als älteste herausfallen
+            cache.pop(key, None)
             # Cache moderat halten (max. 1000 Einträge)
-            if len(cache) >= 1000:
-                oldest_key = next(iter(cache))
-                cache.pop(oldest_key, None)
-            cache[doi.lower().strip()] = payload
+            while len(cache) >= 1000:
+                cache.pop(next(iter(cache)))
+            cache[key] = payload
             _save_json(self.doi_cache_path, cache)

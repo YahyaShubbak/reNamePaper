@@ -12,7 +12,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "window_title": "ReNamePaper – PDF Umbenennen",
         "online_doi": "Online DOI / ISBN",
         "online_doi_tip": (
-            "Fragt erkannte DOIs (Crossref), arXiv-IDs (arXiv API) und Buch-ISBNs (DNB / Open Library) online ab. "
+            "Fragt erkannte DOIs (Crossref), arXiv-IDs (arXiv API) und Buch-ISBNs (DNB, Open Library, zuletzt Crossref) online ab. "
             "Deaktivieren für reinen Offline-Betrieb."
         ),
         "lang_btn_tip": "Sprache: Deutsch (klicken für Englisch)",
@@ -85,6 +85,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_text_layer_msg": "Gescannte PDF ohne Textlayer (OCR erforderlich) – bitte manuell bearbeiten",
         "no_text_layer_warn": "Kein Textlayer (OCR nötig)",
         "online_match_unsure": "DOI/arXiv-ID gehört evtl. zu einer anderen Arbeit, Angaben bitte prüfen",
+        "online_failed_hint": "Online-Abfrage fehlgeschlagen, Angaben nur aus der PDF („Erneut analysieren“ versucht es noch einmal)",
         "ai_failed_hint": "KI ausgefallen, Name nur nach festen Regeln erstellt (Ursache im Protokoll)",
         "ai_token_limit_shortened": "KI-Token-Limit erreicht: nur ein Teil des PDF-Texts ausgewertet",
         "ai_token_limit_failed": "KI-Token-Limit erreicht: KI-Ergebnis fehlt oder ist unvollständig, Name bitte prüfen",
@@ -411,7 +412,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "window_title": "ReNamePaper – Rename PDF Papers",
         "online_doi": "Online DOI / ISBN",
         "online_doi_tip": (
-            "Looks up detected DOIs (Crossref), arXiv IDs (arXiv API), and book ISBNs (DNB / Open Library) online. "
+            "Looks up detected DOIs (Crossref), arXiv IDs (arXiv API), and book ISBNs (DNB, Open Library, Crossref as a last resort) online. "
             "Disable for strictly offline extraction."
         ),
         "lang_btn_tip": "Language: English (click for German)",
@@ -484,6 +485,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "no_text_layer_msg": "Scanned PDF without text layer (OCR required) – please edit manually",
         "no_text_layer_warn": "No text layer (OCR required)",
         "online_match_unsure": "DOI/arXiv ID may belong to a different work, please check the values",
+        "online_failed_hint": "Online lookup failed, data taken from the PDF only (“Re-analyze” tries once more)",
         "ai_failed_hint": "AI failed, name created by fixed rules only (see the log for the cause)",
         "ai_token_limit_shortened": "AI token limit reached: only part of the PDF text was analyzed",
         "ai_token_limit_failed": "AI token limit reached: AI result missing or incomplete, please check the name",
@@ -914,6 +916,7 @@ def format_review_hints(lang: str, meta: PaperMetadata) -> str:
         tr(lang, "online_match_unsure") if meta.online_match_unsure else "",
         format_token_limit_warning(lang, meta.ai_token_limit),
         tr(lang, "ai_failed_hint") if meta.ai_failed else "",
+        tr(lang, "online_failed_hint") if meta.online_failed else "",
     )
     return " · ".join(p for p in parts if p)
 

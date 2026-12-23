@@ -83,7 +83,7 @@ def test_switching_online_off_stops_requests_of_running_batch(win, tmp_path, mon
 
 
 def _slow_paper(monkeypatch, gate: threading.Event, seen_lengths: list[int]) -> None:
-    def fake_stage(pdf_path, settings, custom_journals=None, config_store=None):
+    def fake_stage(pdf_path, settings, custom_journals=None, config_store=None, **_kw):
         seen_lengths.append(settings.max_title_length)
         gate.wait(5)
         meta = PaperMetadata(

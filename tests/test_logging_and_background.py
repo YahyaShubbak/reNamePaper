@@ -163,12 +163,15 @@ def test_crossref_timeout_is_logged_once(logfile, monkeypatch):
 
 
 def test_crossref_rate_limit_is_respected_and_retried(monkeypatch):
-    monkeypatch.setattr(extractor, "_CROSSREF_LIMITER", extractor._CrossrefRateLimiter(0.01))
+    monkeypatch.setattr(extractor, "_CROSSREF_LIMITER", extractor._RateLimiter(0.01))
     active, peak, calls = [], [], []
     lock = threading.Lock()
 
     class Resp:
         headers = {"Retry-After": "0"}
+
+        def iter_content(self, _size):
+            return iter(())
 
         def __init__(self, status: int) -> None:
             self.status_code = status
