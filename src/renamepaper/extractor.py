@@ -19,14 +19,11 @@ import unicodedata
 from urllib.parse import parse_qs, quote, unquote, urlparse
 import xml.etree.ElementTree as ET
 
-import pymupdf
 import requests
 
 from . import __version__
 from .applog import describe_error, log
 from .config import ConfigStore
-from .errors import PdfReadError
-from .file_lock import win_io_path
 from .formatter import detect_document_language
 from .journals import abbreviate_journal
 from .local_llm import (
@@ -41,6 +38,7 @@ from .local_llm import (
     take_token_limit_state,
 )
 from .models import AppSettings, DocumentType, PaperMetadata, normalize_document_date, normalize_edition
+from .pdf_reader import read_pdf
 from .title_shortener import clean_raw_title, summarize_title_detailed
 
 USER_AGENT = f"ReNamePaper/{__version__} (https://github.com/YahyaShubbak/reNamePaper)"
@@ -107,11 +105,6 @@ _ONLINE_ATTEMPTS = 3
 _MAX_RETRY_WAIT_SEC = 30.0
 _MAX_JSON_BYTES = 5 * 1024 * 1024  # Crossref liefert bei Übersichtsartikeln Tausende Literaturangaben mit
 _CACHE_RETRY_AFTER_SEC = 7 * 24 * 3600.0  # Unvollständige Angaben (z. B. „online first“) nach einer Woche neu abfragen
-# PyMuPDF / MuPDF ist nicht thread-sicher (paralleles fitz.open führt bei mehreren Threads zu C-Crashes)
-_PYMUPDF_LOCK = threading.Lock()
-
-# Ohne eingebettete Bilder: Sie werden nicht gebraucht, kosten bei Scans aber Sekunden und blockieren die Oberfläche
-_TEXT_DICT_FLAGS = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
 
 # Einstellungen der Analyse, die im aktuellen Thread läuft
 _current_analysis = threading.local()
@@ -700,75 +693,18 @@ def _parse_xmp_xml(xml_str: str) -> dict[str, str]:
     return result
 
 
-def _open_pdf_doc(pdf_path: Path):
-    """Öffnet eine PDF-Datei sicher über PyMuPDF (auch bei langen Windows-Pfaden >= 255 Zeichen)."""
-    io_path = win_io_path(pdf_path)
-    try:
-        with open(io_path, "rb") as handle:
-            if not handle.read(1):
-                raise PdfReadError(de="Die Datei ist leer (0 Byte).", en="The file is empty (0 bytes).")
-    except FileNotFoundError as exc:
-        raise PdfReadError(de="Die Datei wurde nicht gefunden.", en="The file was not found.") from exc
-    except PermissionError as exc:
-        raise PdfReadError(de="Kein Zugriff auf die Datei.", en="Access to the file was denied.") from exc
-    try:
-        try:
-            doc = pymupdf.open(io_path)
-        except Exception:
-            if io_path == pdf_path:
-                raise
-            doc = pymupdf.open(stream=io_path.read_bytes(), filetype="pdf")
-    except Exception as exc:
-        raise PdfReadError(
-            de="Die Datei ist beschädigt oder keine PDF.", en="The file is damaged or not a PDF."
-        ) from exc
-    if doc.needs_pass:
-        doc.close()
-        raise PdfReadError(de="Die PDF ist passwortgeschützt.", en="The PDF is password-protected.")
-    return doc
-
-
 def _read_pdf_raw(pdf_path: Path) -> _PdfRawInfo:
     """Liest Metadaten, XMP, Front-Seiten (bei Büchern/Scans bis zu 10 Seiten) und letzte Seite lokal aus."""
-    raw = _PdfRawInfo()
-    with _PYMUPDF_LOCK:
-        with _open_pdf_doc(pdf_path) as doc:
-            raw.page_count = len(doc)
-            meta = doc.metadata or {}
-            raw.pdf_info = {str(k).lower(): str(v).strip() for k, v in meta.items() if v}
-            try:
-                xml_meta = doc.get_xml_metadata()
-                if xml_meta:
-                    raw.xmp = _parse_xmp_xml(xml_meta)
-            except Exception:
-                pass
-
-            # Bei Büchern (>= 40 Seiten) oder gescannten leeren Titelseiten bis zu 10 Front-Seiten lesen
-            initial_pages = min(raw.page_count, 3)
-            for idx in range(initial_pages):
-                page = doc[idx]
-                raw.page_texts.append(page.get_text("text") or "")
-                raw.page_dicts.append(page.get_text("dict", flags=_TEXT_DICT_FLAGS) or {})
-                try:
-                    raw.page_links.append(page.get_links() or [])
-                except Exception:
-                    raw.page_links.append([])
-
-            low_front_text = sum(len(t.strip()) for t in raw.page_texts[:2]) < 250
-            if raw.page_count >= 40 or low_front_text:
-                extra_limit = min(raw.page_count, 10)
-                for idx in range(initial_pages, extra_limit):
-                    page = doc[idx]
-                    raw.page_texts.append(page.get_text("text") or "")
-                    raw.page_dicts.append(page.get_text("dict", flags=_TEXT_DICT_FLAGS) or {})
-                    try:
-                        raw.page_links.append(page.get_links() or [])
-                    except Exception:
-                        raw.page_links.append([])
-
-            if raw.page_count >= 2:
-                raw.last_page_text = doc[raw.page_count - 1].get_text("text") or ""
-
+    data = read_pdf(pdf_path, "front")
+    raw = _PdfRawInfo(
+        pdf_info={str(k).lower(): str(v).strip() for k, v in data["meta"].items() if v},
+        xmp=_parse_xmp_xml(data["xmp"]),
+        page_texts=data["texts"],
+        page_dicts=data["dicts"],
+        page_links=data["links"],
+        last_page_text=data["last_text"],
+        page_count=data["page_count"],
+    )
     raw.total_front_chars = sum(len(t.strip()) for t in raw.page_texts)
 
     if raw.page_texts:
@@ -1122,8 +1058,7 @@ def _iter_doi_candidates(raw: _PdfRawInfo) -> Iterator[tuple[str, bool]]:
             if not doi:
                 continue
             if raw.is_cover_page and p_idx == 0:
-                rect = link.get("from")
-                if rect is not None and getattr(rect, "y0", 0) > page_height * 0.45:
+                if link.get("y0", 0.0) > page_height * 0.45:
                     continue
             if doi not in page_dois:
                 page_dois.append(doi)
@@ -2619,36 +2554,16 @@ def _extract_distinctive_terms(text: str, limit: int = 45) -> set[str]:
 
 def _read_pdf_first_page_probe(pdf_path: Path) -> tuple[str, str, int]:
     """Liest sehr schnell nur Seite 1 (Text + ggf. DOI aus Links/Metadaten) für das SI-Ordner-Pairing."""
-    with _PYMUPDF_LOCK:
-        with _open_pdf_doc(pdf_path) as doc:
-            page_count = len(doc)
-            if page_count <= 0:
-                return "", "", 0
-            page = doc[0]
-            text = page.get_text("text") or ""
-            doi = ""
-            meta = doc.metadata or {}
-            for k in ("subject", "keywords", "title"):
-                v = str(meta.get(k, "") or "")
-                m = _DOI_RE.search(v)
-                if m:
-                    doi = clean_doi(m.group(1))
-                    break
-            if not doi:
-                try:
-                    for link in page.get_links() or []:
-                        uri = unquote(str(link.get("uri", "")))
-                        m = _DOI_RE.search(uri)
-                        if m:
-                            doi = clean_doi(m.group(1))
-                            break
-                except Exception:
-                    pass
-            if not doi:
-                m = _DOI_RE.search(_slice_before_cutoff(text))
-                if m:
-                    doi = clean_doi(m.group(1))
-            return text, doi, page_count
+    data = read_pdf(pdf_path, "first_page")
+    text = data["texts"][0]
+    candidates = [str(data["meta"].get(key) or "") for key in ("subject", "keywords", "title")]
+    candidates += [unquote(link["uri"]) for link in data["links"][0]]
+    candidates.append(_slice_before_cutoff(text))
+    for candidate in candidates:
+        m = _DOI_RE.search(candidate)
+        if m and clean_doi(m.group(1)):
+            return text, clean_doi(m.group(1)), data["page_count"]
+    return text, "", data["page_count"]
 
 
 def _probe_looks_like_si(p1_text: str, pdf_path: Path) -> bool:

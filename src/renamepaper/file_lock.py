@@ -24,6 +24,9 @@ CCH_RM_MAX_APP_NAME = 255
 CCH_RM_MAX_SVC_NAME = 63
 CCH_RM_SESSION_KEY = 32
 
+# Eigene Hilfsprozesse (PDF-Leser): Sie zählen nicht als fremdes Programm, das eine Datei geöffnet hat
+OWN_HELPER_PIDS: set[int] = set()
+
 # Windows-Fehlercodes für gesperrte / geöffnete Dateien
 _SHARING_WINERRORS: set[int] = {32, 33}  # SHARING_VIOLATION, LOCK_VIOLATION: sicher noch geöffnet
 _LOCK_WINERRORS: set[int] = {5, *_SHARING_WINERRORS}  # zusätzlich ACCESS_DENIED: geöffnet oder fehlende Rechte
@@ -202,7 +205,7 @@ def _scan_linux_open_files(paths: list[Path], proc_root: Path = Path("/proc")) -
         except OSError:
             continue
     names = {os.path.basename(target) for target in targets}
-    my_pid = str(os.getpid())
+    own_pids = {str(pid) for pid in (os.getpid(), *OWN_HELPER_PIDS)}
 
     try:
         entries = list(os.scandir(proc_root))
@@ -211,7 +214,7 @@ def _scan_linux_open_files(paths: list[Path], proc_root: Path = Path("/proc")) -
 
     for entry in entries:
         pid = entry.name
-        if not pid.isdigit() or pid == my_pid:
+        if not pid.isdigit() or pid in own_pids:
             continue
         try:
             fds = list(os.scandir(Path(entry.path) / "fd"))
@@ -258,7 +261,7 @@ def _parse_macos_lsof_output(output: str, *, own_pid: int | None = None) -> list
     """Parst die maschinenlesbare Ausgabe von `lsof -F pc -- <path>` und filtert macOS-Indexer."""
     if not output:
         return []
-    me = os.getpid() if own_pid is None else own_pid
+    own_pids = {os.getpid() if own_pid is None else own_pid, *OWN_HELPER_PIDS}
     found: list[str] = []
     cur_pid: int | None = None
     for raw_line in output.splitlines():
@@ -268,7 +271,7 @@ def _parse_macos_lsof_output(output: str, *, own_pid: int | None = None) -> list
         if tag == "p":
             cur_pid = int(val) if val.isdigit() else None
         elif tag == "c":
-            if cur_pid == me:
+            if cur_pid in own_pids:
                 continue
             # lsof maskiert Leerzeichen in Prozessnamen als \x20
             name = re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), val).strip()

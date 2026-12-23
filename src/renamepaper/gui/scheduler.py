@@ -10,6 +10,7 @@ import time
 
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal
 
+from .. import pdf_reader
 from ..config import ConfigStore
 from ..extractor import FastExtractionResult
 from ..formatter import build_filename
@@ -254,6 +255,8 @@ class AnalysisScheduler(QObject):
         if self._ai_active:
             # Laufende KI-Anfrage wirklich beenden, statt ihr Ergebnis nur zu verwerfen
             LocalTitleLLM.unload()
+        if self._fast_active:
+            pdf_reader.abort()
         unstarted_ids: list[str] = [j.item_id for j in self._fast_queue] + list(self._fast_active)
         stage1_settled: list[tuple[str, PaperMetadata, str]] = [
             (j.item_id, j.fast_result.metadata, j.fast_target) for j in self._ai_queue
@@ -283,11 +286,13 @@ class AnalysisScheduler(QObject):
         self._idle_timer.stop()
         self.cancel_all()
         LocalTitleLLM.begin_shutdown()
+        pdf_reader.begin_shutdown()
         try:
             self._fast_pool.waitForDone()
             self._ai_pool.waitForDone()
         finally:
             LocalTitleLLM.end_shutdown()
+            pdf_reader.end_shutdown()
 
     def _refresh_budget(self, *, force: bool = False) -> SchedulingBudget:
         now = time.monotonic()
