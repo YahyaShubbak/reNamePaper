@@ -9,8 +9,10 @@ import sys
 from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication
 
+from .config import get_config_dir
 from .gui.main_window import MainWindow
 from .gui.styles import load_app_icon
+from .single_instance import SingleInstance
 
 
 class _ReNamePaperApp(QApplication):
@@ -55,7 +57,16 @@ def main(argv: list[str] | None = None) -> int:
 
     # macOS LaunchServices übergibt gelegentlich "-psn_..." als Argument -> herausfiltern
     initial_files = [a for a in args[1:] if a and not a.startswith("-psn_")] if len(args) > 1 else []
+    instance = SingleInstance(get_config_dir())
+    if not instance.acquire():
+        if instance.send_files(initial_files):
+            return 0
+        # Das andere Fenster antwortet nicht (z. B. abgestürzt oder beim Beenden): normal starten
+        instance.acquire()
+
     window = MainWindow(initial_files=initial_files)
+    instance.files_received.connect(window.open_from_other_instance)
+    window.closing.connect(instance.release)
     app.attach_window(window)
     window.show()
     return app.exec()

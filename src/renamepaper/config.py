@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import json
+import math
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import threading
 from typing import Any
@@ -43,8 +45,42 @@ def _load_json(path: Path, default: Any) -> Any:
         return default
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):  # ValueError: ungültiges JSON oder kein UTF-8
         return default
+
+
+def _backup_file(path: Path) -> Path | None:
+    """Kopiert eine unlesbare Datei nach `<name>.bak` (bzw. `.bak2`, …), ohne ältere Sicherungen zu ersetzen."""
+    content = path.read_bytes()
+    for n in range(1, 100):
+        backup = path.with_name(f"{path.name}.bak{n if n > 1 else ''}")
+        if not backup.exists():
+            shutil.copy2(path, backup)
+            return backup
+        if backup.read_bytes() == content:
+            return backup
+    return None
+
+
+# Erlaubte Bereiche für Zahlenwerte in settings.json
+_NUMBER_RANGES: dict[str, tuple[float, float]] = {
+    "max_title_length": (30, 160),
+    "crossref_timeout": (1.0, 120.0),
+    "retry_interval_ms": (250, 60_000),
+}
+
+
+def _is_valid_setting(key: str, value: Any, default: Any) -> bool:
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return False
+        if isinstance(default, int) and not isinstance(value, int):
+            return False
+        low, high = _NUMBER_RANGES.get(key, (-math.inf, math.inf))
+        return low <= value <= high
+    return isinstance(value, type(default))
 
 
 def _save_json(path: Path, data: Any) -> None:
@@ -72,17 +108,29 @@ class ConfigStore:
         self.journals_path = self.config_dir / "custom_journals.json"
         self.pending_path = self.config_dir / "pending_renames.json"
         self.doi_cache_path = self.config_dir / "doi_cache.json"
+        # Beim Laden gefundene unlesbare Dateien: Originalname -> Name der Sicherung ("" = Sicherung gescheitert)
+        self.damaged_files: dict[str, str] = {}
+
+    def _load_user_file(self, path: Path, default: Any) -> Any:
+        """Lädt eine vom Nutzer gepflegte Datei. Ist sie unlesbar, wird sie gesichert, bevor sie ersetzt werden kann."""
+        missing = object()
+        raw = _load_json(path, missing)
+        if raw is not missing and isinstance(raw, type(default)):
+            return raw
+        if path.is_file() and path.name not in self.damaged_files:
+            try:
+                backup = _backup_file(path)
+            except OSError:
+                backup = None
+            self.damaged_files[path.name] = backup.name if backup else ""
+        return default
 
     def load_settings(self) -> AppSettings:
-        raw = _load_json(self.settings_path, {})
-        if not isinstance(raw, dict):
-            return AppSettings()
+        raw = self._load_user_file(self.settings_path, {})
         defaults = asdict(AppSettings())
-        filtered = {k: raw[k] for k in defaults if k in raw}
-        try:
-            return self._migrate_legacy_model(AppSettings(**filtered))
-        except TypeError:
-            return AppSettings()
+        # Ungültige Werte fallen einzeln auf den Standard zurück
+        valid = {k: raw[k] for k, d in defaults.items() if k in raw and _is_valid_setting(k, raw[k], d)}
+        return self._migrate_legacy_model(AppSettings(**valid))
 
     def _migrate_legacy_model(self, settings: AppSettings) -> AppSettings:
         """Stellt Qwen3.5-2B auf Gemma 4 E2B um, ohne die KI bis zum neuen Download abzuschalten."""
@@ -104,9 +152,7 @@ class ConfigStore:
 
     def load_custom_journals(self) -> dict[str, str]:
         with self._io_lock:
-            raw = _load_json(self.journals_path, {})
-        if not isinstance(raw, dict):
-            return {}
+            raw = self._load_user_file(self.journals_path, {})
         return {str(k): str(v) for k, v in raw.items() if str(k).strip() and str(v).strip()}
 
     def save_custom_journals(self, mapping: dict[str, str]) -> None:
@@ -152,9 +198,7 @@ class ConfigStore:
         return mapping, True
 
     def load_pending_renames(self) -> list[dict[str, str]]:
-        raw = _load_json(self.pending_path, [])
-        if not isinstance(raw, list):
-            return []
+        raw = self._load_user_file(self.pending_path, [])
         result: list[dict[str, str]] = []
         for entry in raw:
             if isinstance(entry, dict) and entry.get("source") and entry.get("target"):

@@ -499,6 +499,9 @@ class DropZoneWidget(QFrame):
 class MainWindow(QMainWindow):
     """Hauptfenster von RenamePaper."""
 
+    # Das Fenster schließt endgültig; danach nimmt es keine Dateien mehr an
+    closing = Signal()
+
     def __init__(
         self,
         config_store: ConfigStore | None = None,
@@ -544,6 +547,9 @@ class MainWindow(QMainWindow):
 
         self._restore_pending_renames()
 
+        if self.config_store.damaged_files:
+            QTimer.singleShot(0, self, self._report_damaged_config)
+
         if initial_files:
             paths_copy = list(initial_files)
             QTimer.singleShot(0, lambda: self.handle_dropped_paths(paths_copy))
@@ -551,6 +557,14 @@ class MainWindow(QMainWindow):
     @property
     def lang(self) -> str:
         return norm_lang(self.settings.language)
+
+    def _report_damaged_config(self) -> None:
+        names = "\n".join(f"• {name} → {backup or '–'}" for name, backup in self.config_store.damaged_files.items())
+        QMessageBox.warning(
+            self,
+            self._t("config_damaged_title"),
+            self._t("config_damaged_body", names=names, folder=self.config_store.config_dir),
+        )
 
     def _t(self, key: str, **kwargs) -> str:
         return tr(self.lang, key, **kwargs)
@@ -859,6 +873,16 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
             return
         event.ignore()
+
+    def open_from_other_instance(self, paths: list[str]) -> None:
+        """Übernimmt Dateien eines zweiten Programmstarts und holt das Fenster nach vorn."""
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if paths:
+            # Nicht direkt: die Rückfrage zu Unterordnern würde den Empfang blockieren
+            QTimer.singleShot(0, self, lambda: self.handle_dropped_paths(paths))
 
     def handle_dropped_paths(self, raw_paths: list[str]) -> None:
         """Verarbeitet abgelegte Dateien/Ordner und fragt bei Unterordnern gezielt nach."""
@@ -2194,9 +2218,13 @@ class MainWindow(QMainWindow):
             normalize_model_key(self.settings.local_llm_model),
             self.settings.local_llm_model_path,
         )
+        journals_before = dict(self.custom_journals)
         dlg = SettingsDialog(self.settings, self.custom_journals, parent=self)
         if dlg.exec() == SettingsDialog.DialogCode.Accepted:
-            self.settings, self.custom_journals = dlg.get_results()
+            # Journale, die laufende Analysen bei offenem Dialog gelernt haben, kennt der Dialog nicht
+            learned = {k: v for k, v in self.custom_journals.items() if k not in journals_before}
+            self.settings, edited_journals = dlg.get_results()
+            self.custom_journals = {**learned, **edited_journals}
             self.settings.theme = normalize_theme(self.settings.theme)
             self.config_store.save_settings(self.settings)
             self.config_store.save_custom_journals(self.custom_journals)
@@ -2467,6 +2495,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self.lock_timer.stop()
+        self.closing.emit()
         # Sofort ausblenden: shutdown() wartet auf laufende Analysen (z. B. eine offene DOI-Abfrage)
         self.hide()
         shutdown_downloads()

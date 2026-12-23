@@ -40,6 +40,7 @@ from ..local_llm import (
     LocalTitleLLM,
     download_llama_runtime,
     download_model,
+    get_default_model_path,
     get_model_size_mb,
     get_model_spec,
     infer_model_short_name,
@@ -583,6 +584,14 @@ class _ModelDownloadThread(QThread):
 # noch in einem Netzwerkaufruf hängen, und Qt bricht den Prozess ab, wenn ein laufender QThread zerstört wird.
 # Nur aus dem GUI-Thread verwenden.
 _active_downloads: list[_ModelDownloadThread] = []
+
+
+def _is_app_model_file(path: Path) -> bool:
+    """True für Modelle im App-Ordner, False für eigene Dateien des Nutzers."""
+    try:
+        return path.resolve().parent == get_default_model_path().parent.resolve()
+    except OSError:
+        return False
 
 
 def _is_download_active() -> bool:
@@ -1233,7 +1242,10 @@ class SettingsDialog(QDialog):
             self.download_btn.setText(self._t("set_engine_dl_btn"))
             self.delete_model_btn.setEnabled(True)
         else:
-            self.model_status_lbl.setText(self._t("set_model_missing", path=model_path))
+            is_custom = bool(self.settings.local_llm_model_path.strip())
+            self.model_status_lbl.setText(
+                self._t("set_custom_model_invalid" if is_custom else "set_model_missing", path=model_path)
+            )
             self.model_status_lbl.setStyleSheet(f"color: {p['text_sub']}; font-size: 12px;")
             self.download_btn.setEnabled(True)
             self.download_btn.setText(self._t("set_model_dl_btn", size=size_hint))
@@ -1265,7 +1277,8 @@ class SettingsDialog(QDialog):
             return
         self.download_status_lbl.setText(self._t("set_connecting"))
         model_key = self._selected_model_key()
-        target = resolve_model_path(self.settings.local_llm_model_path, model_key)
+        # Katalogmodelle nur in den App-Ordner laden, nie an den Pfad einer eigenen GGUF-Datei
+        target = get_default_model_path(model_key)
         self._download_thread = _ModelDownloadThread(target, model_key=model_key, lang=self.lang)
         self._download_thread.percent.connect(self._on_download_progress)
         self._download_thread.completed.connect(self._on_download_completed)
@@ -1307,7 +1320,9 @@ class SettingsDialog(QDialog):
     def _on_download_completed(self, dest_path: str) -> None:
         if self._download_thread is None:  # Dialog wurde inzwischen geschlossen
             return
+        self.settings.local_llm_model_path = ""
         self._reset_download_ui()
+        self._update_llm_labels()
         spec = get_model_spec(self._selected_model_key())
         QMessageBox.information(
             self,
@@ -1340,6 +1355,20 @@ class SettingsDialog(QDialog):
         path = resolve_model_path(self.settings.local_llm_model_path, model_key)
         if not path.is_file():
             self._refresh_model_status()
+            return
+        if not _is_app_model_file(path):
+            # Eigene Dateien des Nutzers werden nie gelöscht, nur nicht mehr verwendet
+            ans = QMessageBox.question(
+                self,
+                self._t("set_unlink_model_title"),
+                self._t("set_unlink_model_body", path=path),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                self.settings.local_llm_model_path = ""
+                self._update_llm_labels()
+                self._refresh_model_status()
             return
         ans = QMessageBox.question(
             self,

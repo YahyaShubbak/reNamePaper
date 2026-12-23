@@ -101,6 +101,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ready_msg": "Bereit",
         "renamed_msg": "Umbenannt",
         "renamed_auto_msg": "Nachträglich umbenannt",
+        "config_damaged_title": "Einstellungsdatei beschädigt",
+        "config_damaged_body": (
+            "Diese Dateien waren nicht lesbar. ReNamePaper hat sie gesichert und startet mit Standardwerten:\n\n"
+            "{names}\n\nOrdner: {folder}"
+        ),
         "pending_unreachable_msg": "Ordner nicht erreichbar – wird umbenannt, sobald das Laufwerk wieder verbunden ist",
         "restored_pending_msg": "Aus voriger Sitzung vorgemerkt – warte auf Schließen…",
         "missing_prefix": "Fehlt: {fields}",
@@ -359,6 +364,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_dl_done_body": "{model} wurde erfolgreich heruntergeladen:\n{path}",
         "set_dl_fail_title": "Modell-Download",
         "set_pick_gguf_title": "Lokale GGUF-Modelldatei auswählen",
+        "set_custom_model_invalid": "Status: Eigene Modelldatei fehlt oder ist ungültig.\nPfad: {path}",
+        "set_unlink_model_title": "Eigene Modelldatei nicht mehr verwenden",
+        "set_unlink_model_body": (
+            "Diese Datei liegt außerhalb des App-Ordners und wird nicht gelöscht.\n"
+            "Soll ReNamePaper sie nicht mehr verwenden?\n\n{path}"
+        ),
         "set_del_model_title": "Lokales Modell löschen",
         "set_del_model_body": "Möchtest du die lokale Modelldatei wirklich löschen?\n\n{path}",
         "set_del_err_title": "Fehler beim Löschen",
@@ -466,6 +477,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ready_msg": "Ready",
         "renamed_msg": "Renamed",
         "renamed_auto_msg": "Renamed after closing",
+        "config_damaged_title": "Settings File Damaged",
+        "config_damaged_body": (
+            "These files could not be read. ReNamePaper backed them up and starts with default values:\n\n"
+            "{names}\n\nFolder: {folder}"
+        ),
         "pending_unreachable_msg": "Folder not reachable – will be renamed once the drive is connected again",
         "restored_pending_msg": "Restored from previous session – waiting for close…",
         "missing_prefix": "Missing: {fields}",
@@ -723,6 +739,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "set_dl_done_body": "{model} was downloaded successfully:\n{path}",
         "set_dl_fail_title": "Model Download",
         "set_pick_gguf_title": "Select Local GGUF Model File",
+        "set_custom_model_invalid": "Status: Custom model file is missing or invalid.\nPath: {path}",
+        "set_unlink_model_title": "Stop Using Custom Model File",
+        "set_unlink_model_body": (
+            "This file is outside the app folder and will not be deleted.\n"
+            "Should ReNamePaper stop using it?\n\n{path}"
+        ),
         "set_del_model_title": "Delete Local Model",
         "set_del_model_body": "Do you really want to delete the local model file?\n\n{path}",
         "set_del_err_title": "Delete Failed",
