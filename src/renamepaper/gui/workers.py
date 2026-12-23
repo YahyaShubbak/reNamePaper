@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, Signal
 
+from ..applog import describe_error, log
 from ..config import ConfigStore
 from ..extractor import (
     FastExtractionResult,
@@ -64,6 +65,7 @@ class FastAnalyzeWorker(QRunnable):
             target_name = build_filename(fast_res.metadata, self.settings, parent_dir=self.pdf_path.parent)
             self.signals.finished.emit(self.generation, self.item_id, fast_res, target_name)
         except Exception as exc:
+            log.error("Analyse fehlgeschlagen: %s", describe_error(exc))
             self.signals.failed.emit(self.generation, self.item_id, f"Analyse fehlgeschlagen: {exc}")
 
 
@@ -102,6 +104,7 @@ class AiEnrichWorker(QRunnable):
             target_name = build_filename(meta, self.settings, parent_dir=self.pdf_path.parent)
             self.signals.finished.emit(self.generation, self.item_id, meta, target_name)
         except Exception as exc:
+            log.error("Analyse fehlgeschlagen: %s", describe_error(exc))
             self.signals.failed.emit(self.generation, self.item_id, f"KI-Analyse fehlgeschlagen: {exc}")
 
 
@@ -135,4 +138,5 @@ class AnalyzePdfWorker(QRunnable):
             target_name = build_filename(meta, self.settings, parent_dir=self.pdf_path.parent)
             self.signals.finished.emit(self.item_id, meta, target_name)
         except Exception as exc:
+            log.error("Analyse fehlgeschlagen: %s", describe_error(exc))
             self.signals.failed.emit(self.item_id, f"Analyse fehlgeschlagen: {exc}")

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_URL = "https://github.com/YahyaShubbak/reNamePaper"
 # Exit code when the user cancels a download (Ctrl+C); stops a multi-model download
 EXIT_CANCELLED = 130
 REQUIREMENTS_FILE = REPO_ROOT / "requirements.txt"
@@ -251,7 +253,7 @@ def cmd_download_model(model_arg: str = "gemma-4-e2b", *, activate: bool = True)
         download_llama_runtime,
         download_model,
         get_model_spec,
-        is_runtime_ready,
+        is_runtime_current,
         resolve_model_path,
     )
 
@@ -277,7 +279,7 @@ def cmd_download_model(model_arg: str = "gemma-4-e2b", *, activate: bool = True)
         return _progress
 
     try:
-        if not is_runtime_ready():
+        if not is_runtime_current():
             print("1/2 Downloading official llama.cpp AI engine (~25 MB)...")
             exe = download_llama_runtime(progress_callback=_make_progress("Engine"))
             print(f"\n[OK] AI engine ready: {exe}")
@@ -306,6 +308,67 @@ def cmd_download_model(model_arg: str = "gemma-4-e2b", *, activate: bool = True)
     except Exception as exc:
         print(f"\n[ERROR] Download failed: {exc}")
         return 1
+
+
+def cmd_update_engine() -> int:
+    """Replace an outdated or broken AI engine by the version this release was tested with."""
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+    from renamepaper.local_llm import MODEL_CATALOG, download_llama_runtime, is_model_ready, is_runtime_current
+
+    if is_runtime_current() or not any(is_model_ready("", key) for key in MODEL_CATALOG):
+        return 0
+    print("Updating the AI engine (llama.cpp, ~25 MB)...")
+    try:
+        download_llama_runtime()
+    except Exception as exc:
+        print(f"[WARNING] AI engine not updated: {exc}")
+        return 1
+    if not is_runtime_current():
+        print("[WARNING] AI engine not updated (possibly offline). The existing one stays in use.")
+        return 1
+    print("[OK] AI engine updated.")
+    return 0
+
+
+def _git(*args: str) -> str | None:
+    """Output of a git command in the repository, None on failure."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return res.stdout.strip() if res.returncode == 0 else None
+
+
+def cmd_check_app_version() -> int:
+    """Tell whether the source folder is behind its git branch. Exit code 10 = new version available."""
+    print("Checking for a new ReNamePaper version...")
+    top = _git("rev-parse", "--show-toplevel")
+    if top is None or Path(top).resolve() != REPO_ROOT:
+        print("[INFO] This folder is not a git checkout, so new versions cannot be detected.")
+        print(f"       Get the latest version from {REPO_URL} and run the installer there.")
+        return 0
+    if _git("rev-parse", "@{upstream}") is None:
+        print("[INFO] The current git branch has no remote counterpart, so new versions cannot be detected.")
+        return 0
+    if _git("fetch", "--quiet") is None:
+        print("[WARNING] Could not check for a new version (possibly offline).")
+        return 2
+    behind = _git("rev-list", "--count", "HEAD..@{upstream}") or "0"
+    if behind == "0":
+        print("[OK] ReNamePaper itself is up to date.")
+        return 0
+    print(f"[INFO] A newer ReNamePaper version is available ({behind} change(s)).")
+    print('       To get it, run "git pull" in this folder and then start this installer again.')
+    return 10
 
 
 def cmd_probe_python() -> int:
@@ -368,14 +431,15 @@ def cmd_is_newer(target_ver: str) -> int:
         target = tuple(int(x) for x in target_ver.strip().split(".")[:3])
     except ValueError:
         return 1
-    current = (sys.version_info.major, sys.version_info.minor, sys.version_info.micro)
-    return 0 if target > current else 1
+    # A new patch release (3.13.1 -> 3.13.2) is no reason to rebuild the environment
+    return 0 if target[:2] > sys.version_info[:2] else 1
 
 
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(
-            "Usage: installer_helper.py [probe-python|is-newer|check-updates|apply-updates|"
+            "Usage: installer_helper.py [probe-python|is-newer|check-app-version|check-updates|apply-updates|"
+            "update-engine|"
             "model-status|download-model [gemma-4-e2b|qwen3.5-4b|both]|render-macos-icon <iconset_dir>]"
         )
         return 1
@@ -384,6 +448,10 @@ def main(argv: list[str]) -> int:
         return cmd_probe_python()
     if cmd == "is-newer" and len(argv) >= 3:
         return cmd_is_newer(argv[2])
+    if cmd == "check-app-version":
+        return cmd_check_app_version()
+    if cmd == "update-engine":
+        return cmd_update_engine()
     if cmd == "check-updates":
         return cmd_check_updates()
     if cmd == "apply-updates":

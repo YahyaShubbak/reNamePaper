@@ -102,18 +102,11 @@ def test_macos_vm_stat_parser_apple_silicon_and_intel():
     assert round(avail2) == 2048
 
 
-def test_macos_llama_runtime_asset_patterns(monkeypatch):
+def test_macos_llama_runtime_asset(monkeypatch):
     monkeypatch.setattr(local_llm.sys, "platform", "darwin")
-
-    monkeypatch.setattr(local_llm.platform, "machine", lambda: "arm64")
-    pats_arm, fb_arm = local_llm._platform_runtime_asset_patterns()
-    assert "bin-macos-arm64.tar.gz" in pats_arm
-    assert "macos-arm64" in fb_arm
-
-    monkeypatch.setattr(local_llm.platform, "machine", lambda: "x86_64")
-    pats_x64, fb_x64 = local_llm._platform_runtime_asset_patterns()
-    assert "bin-macos-x64.tar.gz" in pats_x64
-    assert "macos-x64" in fb_x64
+    for machine, suffix in (("arm64", "macos-arm64.tar.gz"), ("x86_64", "macos-x64.tar.gz")):
+        monkeypatch.setattr(local_llm.platform, "machine", lambda m=machine: m)
+        assert local_llm.get_runtime_asset().filename.endswith(suffix)
 
 
 def test_macos_folder_scan_skips_appledouble_and_macosx_and_finder_labels(tmp_path: Path):

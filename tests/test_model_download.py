@@ -59,6 +59,7 @@ def fake(monkeypatch, tmp_path):
     download = _FakeDownload()
     monkeypatch.setattr(sd, "download_model", download)
     monkeypatch.setattr(sd, "is_runtime_ready", lambda: True)
+    monkeypatch.setattr(sd, "is_runtime_current", lambda: True)
     monkeypatch.setattr(sd, "is_model_ready", lambda *a, **k: False)
     monkeypatch.setattr(sd, "resolve_model_path", lambda *a, **k: tmp_path / "model.gguf")
     for name in ("information", "warning"):

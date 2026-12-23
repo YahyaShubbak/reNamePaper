@@ -190,6 +190,7 @@ def own_model(app, tmp_path, monkeypatch):
     monkeypatch.setattr(sd, "get_default_model_path", lambda key="gemma-4-e2b": models / f"{key}.gguf")
     monkeypatch.setattr(local_llm, "get_default_model_path", lambda key="gemma-4-e2b": models / f"{key}.gguf")
     monkeypatch.setattr(sd, "is_runtime_ready", lambda: True)
+    monkeypatch.setattr(sd, "is_runtime_current", lambda: True)
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)

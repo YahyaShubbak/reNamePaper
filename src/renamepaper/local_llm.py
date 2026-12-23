@@ -25,10 +25,11 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 import zipfile
 
 import requests
@@ -73,6 +74,8 @@ class ModelSpec:
     ram_hint_de: str
     ram_hint_en: str
     min_valid_bytes: int
+    download_size: int  # Größe und SHA-256 der Datei in der festen Revision aus download_url
+    sha256: str
     min_free_ram_mb: float
     ctx_per_slot: int
     max_parallel_slots: int
@@ -86,13 +89,15 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
         short_name="Gemma 4 E2B",
         display_name="Gemma 4 E2B (Q4_K_M)",
         filename="gemma-4-E2B-it-Q4_K_M.gguf",
-        download_url="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf",
+        download_url="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/0314792d7f1f7e229411f620751375812bb9faf2/gemma-4-E2B-it-Q4_K_M.gguf",
         repo_url="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF",
         size_hint_de="~3,1 GB",
         size_hint_en="~3.1 GB",
         ram_hint_de="~3 GB RAM",
         ram_hint_en="~3 GB RAM",
         min_valid_bytes=2_500_000_000,
+        download_size=3_106_738_272,
+        sha256="740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
         min_free_ram_mb=2400.0,
         # Gemessen: 8192 statt 1536 Tokens kosten nur rund 40 MB RAM zusätzlich
         ctx_per_slot=8192,
@@ -103,13 +108,15 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
         short_name="Qwen3.5-4B",
         display_name="Qwen3.5-4B (Q4_K_M)",
         filename="Qwen3.5-4B-Q4_K_M.gguf",
-        download_url="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
+        download_url="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
         repo_url="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF",
         size_hint_de="~2,6 GB",
         size_hint_en="~2.6 GB",
         ram_hint_de="bis ~7 GB RAM",
         ram_hint_en="up to ~7 GB RAM",
         min_valid_bytes=2_000_000_000,
+        download_size=2_740_937_888,
+        sha256="00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
         min_free_ram_mb=3800.0,
         # Reicht für den längsten Auszug (2800 Zeichen, gemessen bis 3412 Tokens); rund 80 MB mehr RAM als mit 1536
         ctx_per_slot=4096,
@@ -139,9 +146,56 @@ _MAX_EXCERPT_ATTEMPTS = 5
 TOKEN_LIMIT_SHORTENED = "shortened"  # KI-Ergebnis vorhanden, aber nur aus gekürztem PDF-Text
 TOKEN_LIMIT_FAILED = "failed"  # KI-Ergebnis fehlt (ganz oder teilweise) wegen Token-Limit
 
-# Gepinnter Fallback-Release von ggml-org/llama.cpp (falls GitHub-API-Rate-Limit greift)
-_FALLBACK_LLAMA_TAG = "b13099"
-_LLAMA_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
+
+@dataclass(frozen=True)
+class RuntimeAsset:
+    """Festgelegtes llama.cpp-Release für eine Plattform."""
+
+    tag: str
+    filename: str
+    sha256: str
+
+    @property
+    def url(self) -> str:
+        return f"https://github.com/ggml-org/llama.cpp/releases/download/{self.tag}/{self.filename}"
+
+
+# Getestete Version. Beim Wechsel Tag und Prüfsummen (Feld "digest" der GitHub-Release-API) gemeinsam ändern;
+# bestehende Installationen werden dann beim nächsten Update oder Modell-Download ersetzt.
+_RUNTIME_ASSETS: dict[tuple[str, str], RuntimeAsset] = {
+    ("win32", "x64"): RuntimeAsset(
+        "b13662",
+        "llama-b13662-bin-win-cpu-x64.zip",
+        "04cafc9d3b4950b7f1e35643e9db30cdc6d2abea959a29a7a0c5348f91fc17b1",
+    ),
+    ("win32", "arm64"): RuntimeAsset(
+        "b13662",
+        "llama-b13662-bin-win-cpu-arm64.zip",
+        "fba99457b1a99807d520ee96bb1a621948ca4b8ffa1c95cade8c88fc7e739cfb",
+    ),
+    ("linux", "x64"): RuntimeAsset(
+        "b13662",
+        "llama-b13662-bin-ubuntu-x64.tar.gz",
+        "45dd694302f026b8ef0002860d18443017ad41565ec56b6532d13ce314eec745",
+    ),
+    ("linux", "arm64"): RuntimeAsset(
+        "b13662",
+        "llama-b13662-bin-ubuntu-arm64.tar.gz",
+        "41200fc98b8580b0de797cada4ae8329dde73c3ecc38cb1e7374052965fcae9a",
+    ),
+    ("darwin", "arm64"): RuntimeAsset(
+        "b13662",
+        "llama-b13662-bin-macos-arm64.tar.gz",
+        "05243ecfffeabc37a9f8c575a5e32cf8f41ed97b32063781501981fb2eac3c52",
+    ),
+    # Neuere Releases enthalten keine Version für Intel-Macs mehr
+    ("darwin", "x64"): RuntimeAsset(
+        "b13099",
+        "llama-b13099-bin-macos-x64.tar.gz",
+        "d0ebccc03d34ceca92661036e6428cf2bbf377b26fe9dc6478a0990a19a0d900",
+    ),
+}
+_MAX_REDIRECTS = 5
 
 
 def normalize_model_key(model_key: str | None) -> str:
@@ -201,32 +255,98 @@ def resolve_model_path(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY
     return get_default_model_path(model_key)
 
 
+def _server_exe_name() -> str:
+    return "llama-server.exe" if sys.platform == "win32" else "llama-server"
+
+
+def get_runtime_asset() -> RuntimeAsset | None:
+    """Das für dieses System festgelegte llama.cpp-Release (None: Plattform nicht unterstützt)."""
+    arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}.get(platform.machine().lower())
+    system = "linux" if sys.platform.startswith("linux") else sys.platform
+    return _RUNTIME_ASSETS.get((system, arch)) if arch else None
+
+
+def _pinned_server_path() -> Path | None:
+    asset = get_runtime_asset()
+    return get_runtime_dir() / f"llama-{asset.tag}" / _server_exe_name() if asset else None
+
+
 def get_llama_server_path() -> Path | None:
-    """Sucht die lokale llama-server-Binary (im App-Runtime-Ordner oder im PATH)."""
-    exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    """Sucht llama-server: festgelegte Version, dann eine ältere im App-Ordner, zuletzt im PATH."""
+    pinned = _pinned_server_path()
+    if pinned is not None and pinned.is_file():
+        return pinned
     rt_dir = get_runtime_dir()
-
-    direct = rt_dir / exe_name
-    if direct.is_file():
-        return direct
-
-    # Auch Unterordner prüfen (falls tar.gz/zip einen Top-Level-Ordner mitbringt)
     try:
-        for found in rt_dir.rglob(exe_name):
-            if found.is_file():
+        for found in sorted(rt_dir.rglob(_server_exe_name())):
+            # Ordner mit Punkt sind unfertig entpackte Downloads
+            if found.is_file() and not found.relative_to(rt_dir).parts[0].startswith("."):
                 return found
     except OSError:
         pass
 
-    in_path = shutil.which(exe_name)
-    if in_path:
-        return Path(in_path)
-    return None
+    in_path = shutil.which(_server_exe_name())
+    return Path(in_path) if in_path else None
+
+
+def _server_env(server_exe: Path) -> dict[str, str]:
+    """Umgebung, in der llama-server seine mitgelieferten Bibliotheken findet."""
+    env = os.environ.copy()
+    if sys.platform != "win32":
+        key = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+        env[key] = ":".join(p for p in (str(server_exe.parent), env.get(key, "")) if p)
+    return env
+
+
+# Ergebnis der Startprüfung je Datei (Pfad, Änderungszeit, Größe)
+_runnable_cache: dict[tuple[str, int, int], bool] = {}
+
+
+def _is_runnable(server_exe: Path) -> bool:
+    """Prüft einmal je Datei, ob `llama-server --version` läuft (unvollständige oder fremde Dateien fallen auf)."""
+    try:
+        info = server_exe.stat()
+    except OSError:
+        return False
+    key = (str(server_exe), info.st_mtime_ns, info.st_size)
+    if key not in _runnable_cache:
+        kwargs: dict[str, Any] = {}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        try:
+            res = subprocess.run(
+                [str(server_exe), "--version"],
+                cwd=str(server_exe.parent),
+                env=_server_env(server_exe),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=10,
+                **kwargs,
+            )
+        except subprocess.TimeoutExpired:
+            log.warning("KI-Runtime antwortet nicht: %s", server_exe)
+            return False  # Kann an hoher Last liegen, daher nicht merken
+        except OSError as exc:
+            log.warning("KI-Runtime nicht ausführbar: %s", describe_error(exc))
+            _runnable_cache[key] = False
+        else:
+            if res.returncode != 0:
+                tail = (res.stderr or b"").decode("utf-8", errors="replace").strip()[-300:]
+                log.warning("KI-Runtime startet nicht (Exit %s): %s", res.returncode, tail)
+            _runnable_cache[key] = res.returncode == 0
+    return _runnable_cache[key]
 
 
 def is_runtime_ready() -> bool:
-    """Prüft, ob die offizielle llama-server-Binary einsatzbereit ist."""
-    return get_llama_server_path() is not None
+    """Prüft, ob eine lauffähige llama-server-Binary vorhanden ist."""
+    exe = get_llama_server_path()
+    return exe is not None and _is_runnable(exe)
+
+
+def is_runtime_current() -> bool:
+    """Prüft, ob genau die festgelegte Version installiert und lauffähig ist."""
+    pinned = _pinned_server_path()
+    return pinned is not None and pinned.is_file() and _is_runnable(pinned)
 
 
 # Abwärtskompatibler Alias für bestehende Aufrufer
@@ -262,33 +382,6 @@ def get_model_size_mb(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY)
     return 0.0
 
 
-def _platform_runtime_asset_patterns() -> tuple[list[str], str]:
-    """Gibt passende Asset-Namensmuster und Fallback-Dateinamen für das aktuelle System zurück."""
-    machine = platform.machine().lower()
-    is_arm = machine in ("arm64", "aarch64")
-
-    if sys.platform == "win32":
-        if is_arm:
-            return ["bin-win-cpu-arm64.zip"], f"llama-{_FALLBACK_LLAMA_TAG}-bin-win-cpu-arm64.zip"
-        return ["bin-win-cpu-x64.zip"], f"llama-{_FALLBACK_LLAMA_TAG}-bin-win-cpu-x64.zip"
-
-    if sys.platform == "darwin":
-        if is_arm:
-            return ["bin-macos-arm64.tar.gz", "bin-macos-arm64.zip"], f"llama-{_FALLBACK_LLAMA_TAG}-bin-macos-arm64.tar.gz"
-        return ["bin-macos-x64.tar.gz", "bin-macos-x64.zip"], f"llama-{_FALLBACK_LLAMA_TAG}-bin-macos-x64.tar.gz"
-
-    # Linux
-    if is_arm:
-        return (
-            ["bin-ubuntu-arm64.tar.gz", "bin-ubuntu-vulkan-arm64.tar.gz"],
-            f"llama-{_FALLBACK_LLAMA_TAG}-bin-ubuntu-vulkan-arm64.tar.gz",
-        )
-    return (
-        ["bin-ubuntu-x64.tar.gz", "bin-ubuntu-x64.zip"],
-        f"llama-{_FALLBACK_LLAMA_TAG}-bin-ubuntu-x64.tar.gz",
-    )
-
-
 def _validate_download_url(url: str) -> None:
     """Erzwingt HTTPS und prüft, ob die Ziel-URL auf einer vertrauenswürdigen Quelle liegt."""
     parsed = urlparse(url)
@@ -308,7 +401,7 @@ def _verify_file_sha256(path: Path, expected_hex: str) -> None:
             h.update(chunk)
     actual = h.hexdigest().lower()
     if actual != expected_hex.lower():
-        raise RuntimeError(
+        raise _StalePartError(
             f"SHA-256-Prüfsumme stimmt nicht überein (erwartet {expected_hex[:12]}…, erhalten {actual[:12]}…)."
         )
 
@@ -361,40 +454,31 @@ def _safe_extract_tar(tf: tarfile.TarFile, dest_dir: Path) -> None:
         tf.extractall(root, members=members)
 
 
-def _resolve_runtime_download_url() -> tuple[str, str, str]:
-    """Ermittelt Download-URL, Dateiname und ggf. SHA-256-Digest für das offizielle llama.cpp-Release."""
-    patterns, fallback_name = _platform_runtime_asset_patterns()
-    try:
-        resp = requests.get(
-            _LLAMA_RELEASES_API,
-            headers={"User-Agent": _USER_AGENT, "Accept": "application/vnd.github+json"},
-            timeout=10,
-        )
-        if resp.status_code == 200:
-            for release in resp.json():
-                tag = str(release.get("tag_name") or "")
-                if not tag.startswith("b"):
-                    continue
-                assets = release.get("assets") or []
-                for pat in patterns:
-                    for asset in assets:
-                        name = str(asset.get("name") or "")
-                        if name.lower().endswith(pat):
-                            url = str(asset.get("browser_download_url") or "")
-                            digest = str(asset.get("digest") or "")
-                            sha256 = ""
-                            if digest.lower().startswith("sha256:"):
-                                cand = digest.split(":", 1)[1].strip()
-                                if re.fullmatch(r"[0-9a-fA-F]{64}", cand):
-                                    sha256 = cand.lower()
-                            if url:
-                                _validate_download_url(url)
-                                return url, name, sha256
-    except Exception as exc:
-        log.warning("Suche nach der KI-Runtime fehlgeschlagen: %s", describe_error(exc))
+def _open_download(url: str, headers: dict[str, str]) -> requests.Response:
+    """Öffnet einen Download und prüft jede Station der Weiterleitungskette, bevor sie abgerufen wird."""
+    for _ in range(_MAX_REDIRECTS + 1):
+        _validate_download_url(url)
+        resp = requests.get(url, headers=headers, stream=True, allow_redirects=False, timeout=30)
+        location = resp.headers.get("Location")
+        if resp.status_code not in (301, 302, 303, 307, 308) or not location:
+            return resp
+        resp.close()
+        url = urljoin(url, location)
+    raise RuntimeError("Zu viele Weiterleitungen beim Download.")
 
-    fallback_url = f"https://github.com/ggml-org/llama.cpp/releases/download/{_FALLBACK_LLAMA_TAG}/{fallback_name}"
-    return fallback_url, fallback_name, ""
+
+def _resume_offset(resp: requests.Response, wanted: int, expected_size: int) -> int:
+    """Position, an der die Antwort die Teildatei fortsetzt (0: von vorn beginnen)."""
+    if resp.status_code != 206 or wanted <= 0:
+        return 0
+    m = re.fullmatch(r"bytes (\d+)-\d+/(\d+|\*)", resp.headers.get("Content-Range", "").strip())
+    if m and int(m.group(1)) == wanted and (not expected_size or m.group(2) in ("*", str(expected_size))):
+        return wanted
+    raise _StalePartError("Die Datei auf dem Server passt nicht zur Teildatei.")
+
+
+class _StalePartError(RuntimeError):
+    """Teildatei passt nicht zur Datei auf dem Server; der Download muss von vorn beginnen."""
 
 
 def _stream_download(
@@ -404,37 +488,68 @@ def _stream_download(
     progress_callback: Callable[[int, int], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     resume: bool = True,
+    expected_size: int = 0,
+    expected_sha256: str = "",
 ) -> Path:
-    """Lädt eine Datei per HTTPS-Streaming (optional mit Resume) sicher über eine .part-Datei."""
-    _validate_download_url(url)
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    """Lädt eine Datei über eine .part-Datei und übernimmt sie erst nach Prüfung von Größe und Prüfsumme.
+
+    Passt eine fortgesetzte Teildatei nicht (z. B. aus einer älteren Version), beginnt der Download einmal neu.
+    """
     part_path = dest.with_suffix(dest.suffix + ".part")
-    existing_bytes = part_path.stat().st_size if (resume and part_path.is_file()) else 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not resume:
+        part_path.unlink(missing_ok=True)
+    resumed = part_path.is_file() and part_path.stat().st_size > 0
+    try:
+        _fetch_part(url, part_path, progress_callback, cancel_check, expected_size)
+        _check_part(part_path, expected_size, expected_sha256)
+    except _StalePartError as exc:
+        part_path.unlink(missing_ok=True)
+        if not resumed:
+            raise
+        log.warning("Download beginnt neu: %s", exc)
+        _fetch_part(url, part_path, progress_callback, cancel_check, expected_size)
+        try:
+            _check_part(part_path, expected_size, expected_sha256)
+        except _StalePartError:
+            part_path.unlink(missing_ok=True)
+            raise
+    part_path.replace(dest)
+    return dest
 
+
+def _check_part(part_path: Path, expected_size: int, expected_sha256: str) -> None:
+    size = part_path.stat().st_size
+    if expected_size and size != expected_size:
+        raise _StalePartError(f"Download hat die falsche Größe ({size} statt {expected_size} Bytes).")
+    if expected_sha256:
+        _verify_file_sha256(part_path, expected_sha256)
+
+
+def _fetch_part(
+    url: str,
+    part_path: Path,
+    progress_callback: Callable[[int, int], None] | None,
+    cancel_check: Callable[[], bool] | None,
+    expected_size: int,
+) -> None:
+    """Lädt die Datei vollständig in die Teildatei bzw. setzt sie fort."""
+    existing = part_path.stat().st_size if part_path.is_file() else 0
+    if expected_size and existing >= expected_size:
+        return  # Schon vollständig (oder zu groß): entscheidet die Prüfung danach
     headers = {"User-Agent": _USER_AGENT}
-    if existing_bytes > 0:
-        headers["Range"] = f"bytes={existing_bytes}-"
+    if existing > 0:
+        headers["Range"] = f"bytes={existing}-"
 
-    with requests.get(url, headers=headers, stream=True, allow_redirects=True, timeout=30) as resp:
-        if urlparse(resp.url).scheme != "https":
-            raise ValueError(f"Unsichere Weiterleitung auf Nicht-HTTPS abgelehnt: {resp.url}")
-        if resp.status_code == 416 and existing_bytes > 0:
-            part_path.replace(dest)
-            if progress_callback:
-                progress_callback(existing_bytes, existing_bytes)
-            return dest
-
+    with _open_download(url, headers) as resp:
+        if resp.status_code == 416 and existing > 0:
+            # Ohne bekannte Größe ist nicht erkennbar, ob die Teildatei vollständig ist
+            raise _StalePartError("Die Teildatei ist nicht kleiner als die Datei auf dem Server.")
         resp.raise_for_status()
-        resuming = resp.status_code == 206 and existing_bytes > 0
-        if not resuming:
-            existing_bytes = 0
-
+        downloaded = _resume_offset(resp, existing, expected_size)
         content_len = int(resp.headers.get("Content-Length") or 0)
-        total_bytes = (existing_bytes + content_len) if content_len > 0 else 0
-        downloaded = existing_bytes
-
-        mode = "ab" if resuming else "wb"
-        with open(part_path, mode) as fh:
+        total_bytes = expected_size or (downloaded + content_len if content_len > 0 else 0)
+        with open(part_path, "ab" if downloaded else "wb") as fh:
             if progress_callback and total_bytes > 0:
                 progress_callback(downloaded, total_bytes)
             # Kleine Blöcke, damit ein Abbruch auch bei langsamer Verbindung schnell greift
@@ -447,70 +562,107 @@ def _stream_download(
                 downloaded += len(chunk)
                 if progress_callback:
                     progress_callback(downloaded, total_bytes)
-
-    part_path.replace(dest)
-    return dest
+    if total_bytes and downloaded < total_bytes:
+        # Teildatei bleibt liegen und wird beim nächsten Versuch fortgesetzt
+        raise RuntimeError(f"Verbindung abgebrochen ({downloaded} von {total_bytes} Bytes geladen).")
 
 
 def download_llama_runtime(
     progress_callback: Callable[[int, int], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> Path:
-    """Lädt die offizielle llama.cpp-Runtime (~25 MB) herunter, prüft Integrität und entpackt sie sicher."""
-    existing = get_llama_server_path()
-    if existing is not None:
+    """Installiert die festgelegte llama.cpp-Runtime (~25 MB) oder ersetzt eine ältere oder defekte.
+
+    Scheitert nur die Aktualisierung (z. B. ohne Internet), bleibt eine lauffähige ältere Version in Gebrauch.
+    """
+    pinned = _pinned_server_path()
+    if pinned is not None and is_runtime_current():
+        return pinned
+    try:
+        asset = get_runtime_asset()
+        if asset is None or pinned is None:
+            raise RuntimeError(f"Für dieses System gibt es keine KI-Runtime ({sys.platform}, {platform.machine()}).")
+        return _install_runtime(asset, pinned, progress_callback, cancel_check)
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        existing = get_llama_server_path()
+        if existing is None or not _is_runnable(existing):
+            raise
+        log.warning("KI-Runtime nicht aktualisiert, vorhandene bleibt in Gebrauch: %s", describe_error(exc))
         return existing
 
+
+def _install_runtime(
+    asset: RuntimeAsset,
+    pinned: Path,
+    progress_callback: Callable[[int, int], None] | None,
+    cancel_check: Callable[[], bool] | None,
+) -> Path:
     rt_dir = get_runtime_dir()
-    url, archive_name, expected_sha256 = _resolve_runtime_download_url()
-    archive_path = rt_dir / Path(archive_name).name
-
-    _stream_download(
-        url,
-        archive_path,
-        progress_callback=progress_callback,
-        cancel_check=cancel_check,
-        resume=False,
-    )
-
+    staging = Path(tempfile.mkdtemp(prefix=".neu-", dir=rt_dir))
     try:
-        if expected_sha256:
-            _verify_file_sha256(archive_path, expected_sha256)
-        if archive_name.endswith(".zip"):
-            with zipfile.ZipFile(archive_path, "r") as zf:
-                _safe_extract_zip(zf, rt_dir)
-        elif archive_name.endswith(".tar.gz") or archive_name.endswith(".tgz"):
-            with tarfile.open(archive_path, "r:gz") as tf:
-                _safe_extract_tar(tf, rt_dir)
+        archive = staging / asset.filename
+        _stream_download(
+            asset.url,
+            archive,
+            progress_callback=progress_callback,
+            cancel_check=cancel_check,
+            resume=False,
+            expected_sha256=asset.sha256,
+        )
+        unpacked = staging / "inhalt"
+        unpacked.mkdir()
+        if archive.name.endswith(".zip"):
+            with zipfile.ZipFile(archive, "r") as zf:
+                _safe_extract_zip(zf, unpacked)
         else:
-            raise RuntimeError(f"Unbekanntes Archivformat: {archive_name}")
+            with tarfile.open(archive, "r:gz") as tf:
+                _safe_extract_tar(tf, unpacked)
+        new_exe = next((p for p in unpacked.rglob(pinned.name) if p.is_file()), None)
+        if new_exe is None:
+            raise RuntimeError("llama-server wurde im heruntergeladenen Archiv nicht gefunden.")
+        _make_executable(new_exe)
+        if not _is_runnable(new_exe):
+            raise RuntimeError("Die heruntergeladene KI-Runtime startet auf diesem System nicht (Details im Protokoll).")
+
+        # Erst jetzt die alte Version anfassen; unter Windows darf sie dafür nicht laufen
+        LocalTitleLLM.unload()
+        if pinned.parent.exists():
+            shutil.rmtree(pinned.parent)
+        new_exe.parent.replace(pinned.parent)
+        for old in rt_dir.iterdir():
+            if old not in (staging, pinned.parent):
+                if old.is_dir() and not old.is_symlink():
+                    shutil.rmtree(old, ignore_errors=True)
+                else:
+                    old.unlink(missing_ok=True)
+        return pinned
     finally:
-        archive_path.unlink(missing_ok=True)
+        shutil.rmtree(staging, ignore_errors=True)
 
-    server_exe = get_llama_server_path()
-    if server_exe is None:
-        raise RuntimeError("llama-server wurde im heruntergeladenen Archiv nicht gefunden.")
 
-    # Auf Linux/macOS Ausführungsrechte sicherstellen (und unter macOS ggf. Quarantäne-Attribut entfernen)
-    if sys.platform != "win32":
-        mode = server_exe.stat().st_mode
-        server_exe.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        if sys.platform == "darwin":
-            try:
-                for lib in server_exe.parent.glob("*.dylib"):
-                    if lib.is_file() and not lib.is_symlink():
-                        lib.chmod(lib.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-                if shutil.which("xattr"):
-                    subprocess.run(
-                        ["xattr", "-dr", "com.apple.quarantine", str(rt_dir)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=5,
-                    )
-            except Exception:
-                pass
-
-    return server_exe
+def _make_executable(server_exe: Path) -> None:
+    """Setzt unter Linux/macOS Ausführungsrechte und entfernt unter macOS das Quarantäne-Attribut."""
+    if sys.platform == "win32":
+        return
+    exec_bits = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+    server_exe.chmod(server_exe.stat().st_mode | exec_bits)
+    if sys.platform != "darwin":
+        return
+    try:
+        for lib in server_exe.parent.glob("*.dylib"):
+            if lib.is_file() and not lib.is_symlink():
+                lib.chmod(lib.stat().st_mode | exec_bits)
+        if shutil.which("xattr"):
+            subprocess.run(
+                ["xattr", "-dr", "com.apple.quarantine", str(server_exe.parent)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("Quarantäne-Attribut nicht entfernt: %s", describe_error(exc))
 
 
 def download_model(
@@ -539,6 +691,8 @@ def download_model(
         progress_callback=progress_callback,
         cancel_check=cancel_check,
         resume=True,
+        expected_size=spec.download_size if url is None else 0,
+        expected_sha256=spec.sha256 if url is None else "",
     )
 
     final_size = dest.stat().st_size
@@ -1009,19 +1163,11 @@ class LocalTitleLLM:
         else:
             popen_kwargs["preexec_fn"] = _lower_posix_priority
 
-        env = os.environ.copy()
+        env = _server_env(server_exe)
         # llama-server hebt sonst alte Prompts im RAM auf (bis 8 GB, bei Qwen ~310 MB je Dokument). Jede PDF ist
         # anders, der Cache nützt hier nichts. Als Umgebungsvariable, weil ältere Runtimes die Option nicht kennen.
         env["LLAMA_ARG_CACHE_RAM"] = "0"
         popen_kwargs["env"] = env
-        if sys.platform == "darwin":
-            existing_dyld = env.get("DYLD_LIBRARY_PATH", "")
-            env["DYLD_LIBRARY_PATH"] = (
-                f"{server_exe.parent}:{existing_dyld}" if existing_dyld else str(server_exe.parent)
-            )
-        elif sys.platform != "win32":
-            existing_ld = env.get("LD_LIBRARY_PATH", "")
-            env["LD_LIBRARY_PATH"] = f"{server_exe.parent}:{existing_ld}" if existing_ld else str(server_exe.parent)
 
         base_url = f"http://127.0.0.1:{port}"
         auth_headers = {"Authorization": f"Bearer {api_key}"}

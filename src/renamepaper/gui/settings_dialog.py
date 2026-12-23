@@ -47,6 +47,7 @@ from ..local_llm import (
     get_model_spec,
     infer_model_short_name,
     is_model_ready,
+    is_runtime_current,
     is_runtime_ready,
     normalize_model_key,
     resolve_model_path,
@@ -553,7 +554,7 @@ class _ModelDownloadThread(QThread):
                 self.percent.emit(0, tr(self.lang, "set_dl_model_mb", dl=dl_mb))
 
         try:
-            if not is_runtime_ready():
+            if not is_runtime_current():
                 def _on_rt_progress(downloaded: int, total: int) -> None:
                     dl_mb = downloaded / (1024 * 1024)
                     if total > 0:

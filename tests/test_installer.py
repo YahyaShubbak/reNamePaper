@@ -131,7 +131,7 @@ def test_download_without_activation_keeps_active_model(tmp_path, monkeypatch):
     helper = _load_helper()
     real_store = config.ConfigStore
     monkeypatch.setattr(config, "ConfigStore", lambda: real_store(config_dir=tmp_path))
-    monkeypatch.setattr(local_llm, "is_runtime_ready", lambda: True)
+    monkeypatch.setattr(local_llm, "is_runtime_current", lambda: True)
     monkeypatch.setattr(local_llm, "download_model", lambda **_kw: None)
 
     assert helper.cmd_download_all_models() == 0

@@ -8,6 +8,10 @@ set "CLI_MODE=%~1"
 set "VENV_DIR=%~dp0.venv"
 set "VENV_PYTHON=%VENV_DIR%\Scripts\python.exe"
 set "VENV_PYTHONW=%VENV_DIR%\Scripts\pythonw.exe"
+REM While .venv is being recreated, the working one is kept in .venv.old until the new one passed its self-test
+set "VENV_OLD=%~dp0.venv.old"
+set "VENV_READY_FILE=%VENV_DIR%\.renamepaper-ready"
+set "RECREATING=0"
 set "HELPER=%~dp0scripts\installer_helper.py"
 set "APPDATA_RP=%APPDATA%\RenamePaper"
 
@@ -15,6 +19,9 @@ echo ====================================================================
 echo   ReNamePaper - Local Installer / Updater / Uninstaller (Windows)
 echo ====================================================================
 echo.
+
+REM --- A recreation that was interrupted halfway leaves .venv.old behind ---
+if exist "%VENV_OLD%" call :recover_interrupted_recreation
 
 REM --- Detect newest compatible Python version (supported: 3.11 to 3.14) ---
 call :find_newest_python
@@ -71,13 +78,13 @@ if !ANSWER!==0 (
     exit /b 0
 )
 
+:build_venv
 echo.
 echo [1/4] Creating virtual environment (.venv) with Python !BEST_PY_VER! ...
 "!BEST_PY_EXE!" -m venv "%VENV_DIR%"
 if !errorlevel! neq 0 (
     echo [ERROR] Failed to create virtual environment ".venv".
-    if /i not "%CLI_MODE%"=="--no-prompt" pause
-    exit /b 1
+    goto :build_failed
 )
 echo [OK] Virtual environment created.
 
@@ -93,15 +100,13 @@ echo [3/4] Installing packages from requirements.txt ...
 "%VENV_PYTHON%" -m pip install -r requirements.txt
 if !errorlevel! neq 0 (
     echo [ERROR] Package installation failed.
-    if /i not "%CLI_MODE%"=="--no-prompt" pause
-    exit /b 1
+    goto :build_failed
 )
 
 "%VENV_PYTHON%" -m pip install --no-deps -e .
 if !errorlevel! neq 0 (
     echo [ERROR] Failed to install ReNamePaper package.
-    if /i not "%CLI_MODE%"=="--no-prompt" pause
-    exit /b 1
+    goto :build_failed
 )
 
 echo.
@@ -114,10 +119,15 @@ if !errorlevel! neq 0 (
 "%VENV_PYTHON%" -c "import PySide6, pymupdf, requests, renamepaper"
 if !errorlevel! neq 0 (
     echo [ERROR] Self-test failed.
-    if /i not "%CLI_MODE%"=="--no-prompt" pause
-    exit /b 1
+    goto :build_failed
 )
 echo [OK] All modules loaded and ready.
+type nul > "%VENV_READY_FILE%"
+if !RECREATING!==1 (
+    set "RECREATING=0"
+    rmdir /s /q "%VENV_OLD%"
+    goto :after_recreate
+)
 
 REM --- Optional: Download local AI model (Gemma 4 E2B or optional Qwen3.5-4B) ---
 echo.
@@ -174,7 +184,7 @@ if /i "%CLI_MODE%"=="--no-prompt" goto :do_update
 
 echo What would you like to do?
 echo   [U] Update  - Checks which packages can be updated safely without breaking
-echo                 dependencies, and updates ReNamePaper.
+echo                 dependencies, and looks for a new ReNamePaper version.
 echo   [R] Remove  - Cleanly removes ".venv" (and optionally shortcut, AI model,
 echo                 and settings) from your system.
 echo   [N] Cancel
@@ -208,8 +218,12 @@ echo What this update will do:
 echo   1. Uses pip's dependency resolver (dry-run) to check which packages can be
 echo      upgraded safely without violating dependency constraints.
 echo   2. After your confirmation, upgrades only those conflict-free packages,
-echo      refreshes ReNamePaper itself, and verifies consistency (pip check).
+echo      and verifies consistency (pip check).
+echo      It does not download a new ReNamePaper version, but tells you if there is one.
 echo   3. Checks whether a local AI model (Gemma 4 E2B or Qwen3.5-4B) is installed.
+echo.
+
+"%VENV_PYTHON%" "%HELPER%" check-app-version
 echo.
 
 REM Notify if a newer compatible Python version is available on the system
@@ -221,20 +235,14 @@ if defined BEST_PY_VER (
         if /i not "%CLI_MODE%"=="--no-prompt" (
             call :ask_yes_no "Recreate .venv cleanly using Python !BEST_PY_VER!?"
             if !ANSWER!==1 (
-                echo Removing old .venv ...
-                rmdir /s /q "%VENV_DIR%"
-                if exist "%VENV_DIR%" (
-                    echo [ERROR] Could not delete old .venv. Please close ReNamePaper first.
-                    pause
-                    exit /b 1
-                )
-                goto :fresh_install
+                goto :recreate_venv
             )
         )
         echo.
     )
 )
 
+:check_package_updates
 "%VENV_PYTHON%" "%HELPER%" check-updates
 set "UPD_CODE=!errorlevel!"
 echo.
@@ -256,6 +264,7 @@ if !UPD_CODE!==10 (
     echo [WARNING] Could not check for updates ^(possibly offline^).
 )
 
+:after_recreate
 echo.
 echo Refreshing ReNamePaper package installation ...
 "%VENV_PYTHON%" -m pip install --no-deps -e . --quiet
@@ -265,7 +274,8 @@ if !errorlevel! neq 0 (
     if /i not "%CLI_MODE%"=="--no-prompt" pause
     exit /b 1
 )
-echo [OK] ReNamePaper is up to date and ready.
+"%VENV_PYTHON%" "%HELPER%" update-engine
+echo [OK] Update finished. ReNamePaper is ready.
 
 if /i not "%CLI_MODE%"=="--no-prompt" (
     echo.
@@ -282,6 +292,51 @@ if /i not "%CLI_MODE%"=="--no-prompt" (
         start "" "%VENV_PYTHONW%" -m renamepaper
     )
 )
+exit /b 0
+
+
+REM ====================================================================
+REM  RECREATE .venv (keeps the previous one until the new one works)
+REM ====================================================================
+:recreate_venv
+"!BEST_PY_EXE!" -c "import venv, ensurepip" >nul 2>&1
+if !errorlevel! neq 0 (
+    echo [INFO] Python !BEST_PY_VER! is missing the venv/ensurepip module. Keeping the current .venv.
+    echo.
+    goto :check_package_updates
+)
+if exist "%VENV_OLD%" rmdir /s /q "%VENV_OLD%"
+REM If .venv.old still exists, "move" would put .venv inside it
+if not exist "%VENV_OLD%" move "%VENV_DIR%" "%VENV_OLD%" >nul 2>&1
+if exist "%VENV_DIR%" (
+    echo [ERROR] Could not replace .venv. Please close ReNamePaper first. Nothing was changed.
+    pause
+    exit /b 1
+)
+set "RECREATING=1"
+goto :build_venv
+
+:build_failed
+if !RECREATING!==1 (
+    set "RECREATING=0"
+    if exist "%VENV_DIR%" rmdir /s /q "%VENV_DIR%"
+    move "%VENV_OLD%" "%VENV_DIR%" >nul
+    echo.
+    echo [ERROR] The new environment could not be set up.
+    echo         The previous installation was restored and works as before.
+)
+if /i not "%CLI_MODE%"=="--no-prompt" pause
+exit /b 1
+
+:recover_interrupted_recreation
+if exist "%VENV_READY_FILE%" if exist "%VENV_PYTHON%" (
+    rmdir /s /q "%VENV_OLD%"
+    exit /b 0
+)
+if exist "%VENV_DIR%" rmdir /s /q "%VENV_DIR%"
+move "%VENV_OLD%" "%VENV_DIR%" >nul
+echo [INFO] Restored the previous installation after an interrupted update.
+echo.
 exit /b 0
 
 

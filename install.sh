@@ -20,6 +20,9 @@ fi
 CLI_MODE="${1:-}"
 VENV_DIR="$SCRIPT_DIR/.venv"
 VENV_PYTHON="$VENV_DIR/bin/python"
+# While .venv is being recreated, the working one is kept in .venv.old until the new one passed its self-test
+VENV_OLD="$SCRIPT_DIR/.venv.old"
+VENV_READY_FILE="$VENV_DIR/.renamepaper-ready"
 HELPER="$SCRIPT_DIR/scripts/installer_helper.py"
 DESKTOP_APP_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/applications/renamepaper.desktop"
 
@@ -421,7 +424,11 @@ do_fresh_install() {
     fi
 
     check_venv_support "$BEST_PY_EXE" "$BEST_PY_VER"
+    build_venv
+    finish_fresh_install
+}
 
+build_venv() {
     echo ""
     echo "[1/4] Creating virtual environment (.venv) with Python $BEST_PY_VER ..."
     "$BEST_PY_EXE" -m venv "$VENV_DIR"
@@ -440,8 +447,48 @@ do_fresh_install() {
     echo "[4/4] Checking dependencies & running self-test ..."
     "$VENV_PYTHON" -m pip check || echo "[WARNING] pip check reported notices (see above)."
     "$VENV_PYTHON" -c "import PySide6, pymupdf, requests, renamepaper"
+    touch "$VENV_READY_FILE"
     echo "[OK] All modules loaded and ready."
+}
 
+restore_old_venv() {
+    local code=$?
+    trap - EXIT INT TERM
+    if [[ -d "$VENV_OLD" ]]; then
+        rm -rf "$VENV_DIR"
+        mv "$VENV_OLD" "$VENV_DIR"
+        echo ""
+        echo "[ERROR] The new environment could not be set up."
+        echo "        The previous installation was restored and works as before."
+    fi
+    exit "$code"
+}
+
+# Recreate .venv with $BEST_PY_EXE; on any failure or Ctrl+C the previous environment is restored
+recreate_venv() {
+    rm -rf "$VENV_OLD"
+    trap restore_old_venv EXIT
+    trap 'exit 130' INT TERM
+    mv "$VENV_DIR" "$VENV_OLD"
+    build_venv
+    trap - EXIT INT TERM
+    rm -rf "$VENV_OLD"
+}
+
+# A recreation that was killed halfway leaves .venv.old behind
+recover_interrupted_recreation() {
+    [[ -d "$VENV_OLD" ]] || return 0
+    if [[ -f "$VENV_READY_FILE" && -x "$VENV_PYTHON" ]]; then
+        rm -rf "$VENV_OLD"
+    else
+        rm -rf "$VENV_DIR"
+        mv "$VENV_OLD" "$VENV_DIR"
+        echo "[INFO] Restored the previous installation after an interrupted update."
+        echo ""
+    fi
+}
+
+finish_fresh_install() {
     chmod +x "$SCRIPT_DIR/start.sh" "$SCRIPT_DIR/install.sh" 2>/dev/null || true
     check_qt_linux_hint
 
@@ -478,6 +525,11 @@ do_fresh_install() {
     fi
 }
 
+check_app_version() {
+    "$VENV_PYTHON" "$HELPER" check-app-version || true
+    echo ""
+}
+
 do_update() {
     local cur_venv_py="$1"
     echo ""
@@ -486,26 +538,34 @@ do_update() {
     echo "  1. Uses pip's dependency resolver (dry-run) to check which packages can be"
     echo "     upgraded safely without violating dependency constraints."
     echo "  2. After your confirmation, upgrades only those conflict-free packages,"
-    echo "     refreshes ReNamePaper itself, and verifies consistency (pip check)."
+    echo "     and verifies consistency (pip check)."
+    echo "     It does not download a new ReNamePaper version, but tells you if there is one."
     echo "  3. Checks whether a local AI model (Gemma 4 E2B or Qwen3.5-4B) is installed."
     echo ""
 
+    check_app_version
+
+    local recreated=0
     if [[ -n "$BEST_PY_VER" ]]; then
         if "$VENV_PYTHON" "$HELPER" is-newer "$BEST_PY_VER" >/dev/null 2>&1; then
             echo "[INFO] A newer compatible Python version is available on your system:"
             echo "       Current in .venv: $cur_venv_py   |   Available: Python $BEST_PY_VER"
             if [[ "$CLI_MODE" != "--no-prompt" ]] && ask_yes_no "Recreate .venv cleanly using Python $BEST_PY_VER?"; then
-                echo "Removing old .venv ..."
-                rm -rf "$VENV_DIR"
-                do_fresh_install
-                return
+                if check_venv_support "$BEST_PY_EXE" "$BEST_PY_VER"; then
+                    recreate_venv
+                    recreated=1
+                else
+                    echo "[INFO] Keeping the current .venv ($cur_venv_py)."
+                fi
             fi
             echo ""
         fi
     fi
 
     local upd_code=0
-    "$VENV_PYTHON" "$HELPER" check-updates || upd_code=$?
+    if (( ! recreated )); then
+        "$VENV_PYTHON" "$HELPER" check-updates || upd_code=$?
+    fi
     echo ""
 
     if [[ "$upd_code" -eq 10 ]]; then
@@ -528,7 +588,8 @@ do_update() {
     if (( IS_MACOS )) && [[ -d "$MACOS_APP_DIR" ]]; then
         create_macos_app
     fi
-    echo "[OK] ReNamePaper is up to date and ready."
+    "$VENV_PYTHON" "$HELPER" update-engine || true
+    echo "[OK] Update finished. ReNamePaper $("$VENV_PYTHON" -c 'import renamepaper; print(renamepaper.__version__)') is ready."
 
     if [[ "$CLI_MODE" != "--no-prompt" ]]; then
         echo ""
@@ -611,6 +672,7 @@ do_remove() {
 }
 
 # --- Main flow ---
+recover_interrupted_recreation
 find_newest_python
 
 if [[ -x "$VENV_PYTHON" ]]; then
@@ -634,7 +696,7 @@ if [[ -x "$VENV_PYTHON" ]]; then
 
     echo "What would you like to do?"
     echo "  [U] Update  - Checks which packages can be updated safely without breaking"
-    echo "                dependencies, and updates ReNamePaper."
+    echo "                dependencies, and looks for a new ReNamePaper version."
     echo "  [R] Remove  - Cleanly removes \".venv\" (and optionally launcher, AI model,"
     echo "                and settings) from your system."
     echo "  [N] Cancel"
