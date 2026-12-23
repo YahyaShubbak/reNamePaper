@@ -8,8 +8,8 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QMenu, QMessageBox
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint
+from PySide6.QtWidgets import QCheckBox, QMenu, QMessageBox
 
 from renamepaper.config import ConfigStore
 from renamepaper.extractor import FastExtractionResult
@@ -96,6 +96,25 @@ def test_name_collision_dialog(window, tmp_path, monkeypatch, roles, tick, expec
     assert items[0].status == RenameStatus.RENAMED
     window._undo_last_batch()
     assert _names(tmp_path) == ["alt0.pdf", "alt1.pdf", "alt2.pdf"]
+
+
+def test_collision_checkbox_lives_as_long_as_its_dialog(window, monkeypatch):
+    """Blieb das Fenster ohne sein Häkchen übrig, stürzte Qt beim nächsten Stilwechsel ab (Windows, macOS)."""
+    boxes: list[QMessageBox] = []
+
+    def fake_exec(box: QMessageBox) -> int:
+        boxes.append(box)
+        return QMessageBox.StandardButton.Yes.value
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    window._ask_collision_resolution("a.pdf", "a (2).pdf", show_apply_all=True)
+    assert boxes[0].findChildren(QCheckBox)
+    window.settings.theme = "dark"
+    window._apply_global_style()
+    boxes.clear()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not window.findChildren(QMessageBox)
+    window._apply_global_style()
 
 
 def test_cancelling_delete_keeps_the_files(window, tmp_path, monkeypatch):

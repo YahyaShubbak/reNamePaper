@@ -1000,6 +1000,7 @@ class MainWindow(QMainWindow):
             btn_cancel = box.addButton(self._t("btn_cancel"), QMessageBox.ButtonRole.RejectRole)
             box.setDefaultButton(btn_all)
             box.exec()
+            box.deleteLater()
             clicked = box.clickedButton()
             if clicked == btn_all:
                 self.add_pdf_files(top_pdfs + sub_pdfs)
@@ -1015,6 +1016,7 @@ class MainWindow(QMainWindow):
             box.addButton(self._t("btn_cancel"), QMessageBox.ButtonRole.RejectRole)
             box.setDefaultButton(btn_sub)
             box.exec()
+            box.deleteLater()
             if box.clickedButton() == btn_sub:
                 self.add_pdf_files(sub_pdfs)
 
@@ -1455,7 +1457,7 @@ class MainWindow(QMainWindow):
                 if self.items[r].status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.ERROR)
             ]
             if renamable_rows:
-                ren_sel = QAction(self._t("ctx_rename_selected", n=len(renamable_rows)), self)
+                ren_sel = QAction(self._t("ctx_rename_selected", n=len(renamable_rows)), menu)
                 f = ren_sel.font()
                 f.setBold(True)
                 ren_sel.setFont(f)
@@ -1468,11 +1470,11 @@ class MainWindow(QMainWindow):
             ]
             if checkable_rows:
                 if any(not self.items[r].selected for r in checkable_rows):
-                    chk_act = QAction(self._t("ctx_check_selected", n=len(checkable_rows)), self)
+                    chk_act = QAction(self._t("ctx_check_selected", n=len(checkable_rows)), menu)
                     chk_act.triggered.connect(lambda _c=False, rs=list(checkable_rows): self._set_rows_checked(rs, True))
                     menu.addAction(chk_act)
                 if any(self.items[r].selected for r in checkable_rows):
-                    unchk_act = QAction(self._t("ctx_uncheck_selected", n=len(checkable_rows)), self)
+                    unchk_act = QAction(self._t("ctx_uncheck_selected", n=len(checkable_rows)), menu)
                     unchk_act.triggered.connect(lambda _c=False, rs=list(checkable_rows): self._set_rows_checked(rs, False))
                     menu.addAction(unchk_act)
 
@@ -1481,32 +1483,32 @@ class MainWindow(QMainWindow):
                 if self.items[r].metadata.has_unresolved_warnings and self.items[r].status == RenameStatus.WARNING
             ]
             if warn_rows:
-                ign_act = QAction(self._t("ctx_ignore_warn_n", n=len(warn_rows)), self)
+                ign_act = QAction(self._t("ctx_ignore_warn_n", n=len(warn_rows)), menu)
                 ign_act.triggered.connect(lambda _c=False, rs=list(warn_rows): self._ignore_warnings_rows(rs))
                 menu.addAction(ign_act)
 
             editable_rows = [r for r in selected_rows if self.items[r].status != RenameStatus.RENAMED]
             if editable_rows:
                 if any(self.items[r].metadata.doc_type != DocumentType.PAPER for r in editable_rows):
-                    as_paper = QAction(self._t("ctx_as_paper_n", n=len(editable_rows)), self)
+                    as_paper = QAction(self._t("ctx_as_paper_n", n=len(editable_rows)), menu)
                     as_paper.triggered.connect(
                         lambda _c=False, rs=list(editable_rows): self._set_doc_type_rows(rs, DocumentType.PAPER)
                     )
                     menu.addAction(as_paper)
                 if any(self.items[r].metadata.doc_type != DocumentType.BOOK for r in editable_rows):
-                    as_book = QAction(self._t("ctx_as_book_n", n=len(editable_rows)), self)
+                    as_book = QAction(self._t("ctx_as_book_n", n=len(editable_rows)), menu)
                     as_book.triggered.connect(
                         lambda _c=False, rs=list(editable_rows): self._set_doc_type_rows(rs, DocumentType.BOOK)
                     )
                     menu.addAction(as_book)
                 if any(self.items[r].metadata.doc_type != DocumentType.DOCUMENT for r in editable_rows):
-                    as_doc = QAction(self._t("ctx_as_document_n", n=len(editable_rows)), self)
+                    as_doc = QAction(self._t("ctx_as_document_n", n=len(editable_rows)), menu)
                     as_doc.triggered.connect(
                         lambda _c=False, rs=list(editable_rows): self._set_doc_type_rows(rs, DocumentType.DOCUMENT)
                     )
                     menu.addAction(as_doc)
 
-                reanalyze_n = QAction(self._t("ctx_reanalyze_n", n=len(editable_rows)), self)
+                reanalyze_n = QAction(self._t("ctx_reanalyze_n", n=len(editable_rows)), menu)
                 reanalyze_n.triggered.connect(
                     lambda _c=False, ids=[self.items[r].id for r in editable_rows]: self._reanalyze_item_ids(ids)
                 )
@@ -1514,20 +1516,21 @@ class MainWindow(QMainWindow):
 
             menu.addSeparator()
 
-            remove_action = QAction(self._t("ctx_remove_n", n=len(selected_rows)), self)
+            remove_action = QAction(self._t("ctx_remove_n", n=len(selected_rows)), menu)
             remove_action.triggered.connect(lambda _c=False, rs=list(selected_rows): self._remove_rows(rs))
             menu.addAction(remove_action)
 
-            delete_action = QAction(self._t("ctx_delete_disk_n", n=len(selected_rows)), self)
+            delete_action = QAction(self._t("ctx_delete_disk_n", n=len(selected_rows)), menu)
             delete_action.triggered.connect(lambda _c=False, rs=list(selected_rows): self._delete_rows_from_disk(rs))
             menu.addAction(delete_action)
 
             menu.exec(self.table.viewport().mapToGlobal(pos))
+            menu.deleteLater()
             return
 
         item = self.items[row]
 
-        edit_action = QAction(self._t("ctx_edit"), self)
+        edit_action = QAction(self._t("ctx_edit"), menu)
         f = edit_action.font()
         f.setBold(True)
         edit_action.setFont(f)
@@ -1536,40 +1539,40 @@ class MainWindow(QMainWindow):
         menu.addAction(edit_action)
 
         if item.status in (RenameStatus.READY, RenameStatus.WARNING, RenameStatus.ERROR):
-            rename_one = QAction(self._t("ctx_rename_one"), self)
+            rename_one = QAction(self._t("ctx_rename_one"), menu)
             rename_one.triggered.connect(lambda: self._rename_single_row(row))
             menu.addAction(rename_one)
 
         if item.metadata.has_unresolved_warnings and item.status == RenameStatus.WARNING:
-            ignore_action = QAction(self._t("ctx_ignore_warn"), self)
+            ignore_action = QAction(self._t("ctx_ignore_warn"), menu)
             ignore_action.triggered.connect(lambda: self._ignore_warning(row))
             menu.addAction(ignore_action)
 
         if item.status == RenameStatus.LOCKED_PENDING:
-            retry_action = QAction(self._t("ctx_retry_lock"), self)
+            retry_action = QAction(self._t("ctx_retry_lock"), menu)
             retry_action.triggered.connect(lambda: self._retry_single_locked(row))
             menu.addAction(retry_action)
 
-            cancel_wait = QAction(self._t("ctx_cancel_wait"), self)
+            cancel_wait = QAction(self._t("ctx_cancel_wait"), menu)
             cancel_wait.triggered.connect(lambda: self._cancel_locked_wait(row))
             menu.addAction(cancel_wait)
 
         if item.status != RenameStatus.RENAMED:
             if item.metadata.doc_type != DocumentType.PAPER:
-                as_paper_one = QAction(self._t("ctx_as_paper"), self)
+                as_paper_one = QAction(self._t("ctx_as_paper"), menu)
                 as_paper_one.triggered.connect(lambda: self._set_doc_type_rows([row], DocumentType.PAPER))
                 menu.addAction(as_paper_one)
             if item.metadata.doc_type != DocumentType.BOOK:
-                as_book_one = QAction(self._t("ctx_as_book"), self)
+                as_book_one = QAction(self._t("ctx_as_book"), menu)
                 as_book_one.triggered.connect(lambda: self._set_doc_type_rows([row], DocumentType.BOOK))
                 menu.addAction(as_book_one)
             if item.metadata.doc_type != DocumentType.DOCUMENT:
-                as_doc_one = QAction(self._t("ctx_as_document"), self)
+                as_doc_one = QAction(self._t("ctx_as_document"), menu)
                 as_doc_one.triggered.connect(lambda: self._set_doc_type_rows([row], DocumentType.DOCUMENT))
                 menu.addAction(as_doc_one)
 
             si_lbl = self._t("ctx_unmark_si") if item.metadata.is_supplemental else self._t("ctx_mark_si")
-            si_toggle_action = QAction(si_lbl, self)
+            si_toggle_action = QAction(si_lbl, menu)
             si_toggle_action.triggered.connect(lambda: self._toggle_supplemental(row))
             menu.addAction(si_toggle_action)
 
@@ -1596,17 +1599,17 @@ class MainWindow(QMainWindow):
                 pick_act.triggered.connect(lambda: self._link_si_to_file_dialog(row))
                 link_menu.addAction(pick_act)
             else:
-                link_action = QAction(self._t("ctx_link_main"), self)
+                link_action = QAction(self._t("ctx_link_main"), menu)
                 link_action.triggered.connect(lambda: self._link_si_to_file_dialog(row))
                 menu.addAction(link_action)
 
-            reanalyze_action = QAction(self._t("ctx_reanalyze"), self)
+            reanalyze_action = QAction(self._t("ctx_reanalyze"), menu)
             reanalyze_action.triggered.connect(lambda: self._start_analysis(item))
             menu.addAction(reanalyze_action)
 
         menu.addSeparator()
 
-        open_pdf_action = QAction(self._t("ctx_open_pdf"), self)
+        open_pdf_action = QAction(self._t("ctx_open_pdf"), menu)
         open_pdf_action.triggered.connect(lambda: self._open_pdf(item.current_path))
         menu.addAction(open_pdf_action)
 
@@ -1616,21 +1619,22 @@ class MainWindow(QMainWindow):
             reveal_label = self._t("ctx_reveal_mac")
         else:
             reveal_label = self._t("ctx_reveal_unix")
-        reveal_action = QAction(reveal_label, self)
+        reveal_action = QAction(reveal_label, menu)
         reveal_action.triggered.connect(lambda: self._reveal_in_explorer(item.current_path))
         menu.addAction(reveal_action)
 
         menu.addSeparator()
 
-        remove_action = QAction(self._t("ctx_remove"), self)
+        remove_action = QAction(self._t("ctx_remove"), menu)
         remove_action.triggered.connect(lambda: self._remove_row(row))
         menu.addAction(remove_action)
 
-        delete_action = QAction(self._t("ctx_delete_disk"), self)
+        delete_action = QAction(self._t("ctx_delete_disk"), menu)
         delete_action.triggered.connect(lambda: self._delete_rows_from_disk([row]))
         menu.addAction(delete_action)
 
         menu.exec(self.table.viewport().mapToGlobal(pos))
+        menu.deleteLater()
 
     def _set_rows_checked(self, rows: list[int], checked: bool) -> None:
         for r in rows:
@@ -1922,6 +1926,7 @@ class MainWindow(QMainWindow):
             cancel_btn = box.addButton(self._t("warn_dialog_cancel_btn"), QMessageBox.ButtonRole.RejectRole)
             box.setDefaultButton(cancel_btn)
             box.exec()
+            box.deleteLater()
             if box.clickedButton() != ignore_btn:
                 return
             for it in warn_items:
@@ -1945,11 +1950,12 @@ class MainWindow(QMainWindow):
         box.setDefaultButton(QMessageBox.StandardButton.Yes)
         apply_cb: QCheckBox | None = None
         if show_apply_all:
-            apply_cb = QCheckBox(self._t("collision_apply_all"))
+            apply_cb = QCheckBox(self._t("collision_apply_all"), box)
             box.setCheckBox(apply_cb)
         ans = box.exec()
         accept = ans == QMessageBox.StandardButton.Yes
         apply_all = bool(apply_cb.isChecked()) if apply_cb is not None else False
+        box.deleteLater()
         return accept, apply_all
 
     def _execute_rename_batch(self, candidates: list[PaperItem]) -> None:
@@ -2257,6 +2263,7 @@ class MainWindow(QMainWindow):
         box.setDefaultButton(cancel_btn)
         box.setEscapeButton(cancel_btn)
         box.exec()
+        box.deleteLater()
         return box.clickedButton() == delete_btn
 
     def _delete_rows_from_disk(self, rows: list[int]) -> None:

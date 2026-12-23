@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtWidgets import QApplication
 import pymupdf
 import pytest
 import requests
@@ -275,10 +276,18 @@ def test_refresh_reaches_the_worker(tmp_path, monkeypatch):
 
     monkeypatch.setattr(workers, "extract_fast_stage", fake)
     sched = AnalysisScheduler(ConfigStore(config_dir=tmp_path))
+    app = QApplication.instance() or QApplication([])
+
+    def wait() -> None:
+        end = time.monotonic() + 10
+        while sched.is_busy and time.monotonic() < end:
+            app.processEvents()  # auf ausgelasteten Rechnern startet „b“ erst nach der Rückmeldung von „a“
+            time.sleep(0.01)
+
     sched.enqueue("a", tmp_path / "a.pdf", AppSettings(), {}, refresh=True)
-    sched._fast_pool.waitForDone()
+    wait()
     sched.enqueue_many([("b", tmp_path / "b.pdf")], AppSettings(), {})
-    sched._fast_pool.waitForDone()
+    wait()
     sched.shutdown()
     assert seen == [True, False]
 
