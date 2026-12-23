@@ -79,6 +79,21 @@ _ARXIV_LIMITER = _CrossrefRateLimiter(min_interval_sec=0.35)
 # PyMuPDF / MuPDF ist nicht thread-sicher (paralleles fitz.open führt bei mehreren Threads zu C-Crashes)
 _PYMUPDF_LOCK = threading.Lock()
 
+# Einstellungen der Analyse, die im aktuellen Thread läuft
+_current_analysis = threading.local()
+
+
+class _OnlineDisabledError(requests.RequestException):
+    """Die Online-Abfrage wurde während der Analyse abgeschaltet."""
+
+
+def _http_get(url: str, **kwargs: Any) -> requests.Response:
+    """Wie requests.get, aber nicht mehr, sobald der Nutzer „Online“ während der laufenden Analyse abschaltet."""
+    settings = getattr(_current_analysis, "settings", None)
+    if settings is not None and not settings.online_doi_lookup:
+        raise _OnlineDisabledError("online lookup disabled")
+    return requests.get(url, **kwargs)
+
 
 @dataclass
 class FastExtractionResult:
@@ -890,7 +905,7 @@ def fetch_arxiv_metadata(
 
     try:
         _ARXIV_LIMITER.wait()
-        resp = requests.get(
+        resp = _http_get(
             "https://export.arxiv.org/api/query",
             params={"id_list": norm_id, "max_results": "1"},
             headers={"User-Agent": USER_AGENT, "Accept": "application/atom+xml"},
@@ -1019,7 +1034,7 @@ def fetch_crossref_metadata(
     url = f"https://api.crossref.org/works/{quote(norm_doi, safe='')}"
     try:
         _CROSSREF_LIMITER.wait()
-        resp = requests.get(
+        resp = _http_get(
             url,
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             timeout=timeout,
@@ -1208,7 +1223,7 @@ def _fetch_dnb_isbn(isbn: str, timeout: float = 6.0) -> dict[str, Any] | None:
     """Fragt die kostenlose SRU-Schnittstelle der Deutschen Nationalbibliothek für eine ISBN ab."""
     try:
         _ISBN_LIMITER.wait()
-        resp = requests.get(
+        resp = _http_get(
             "https://services.dnb.de/sru/dnb",
             params={
                 "version": "1.1",
@@ -1283,7 +1298,7 @@ def _fetch_openlibrary_isbn(isbn: str, timeout: float = 8.0) -> dict[str, Any] |
     key = f"ISBN:{isbn}"
     try:
         _ISBN_LIMITER.wait()
-        resp = requests.get(
+        resp = _http_get(
             "https://openlibrary.org/api/books",
             params={"bibkeys": key, "format": "json", "jscmd": "data"},
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
@@ -1307,7 +1322,7 @@ def _fetch_crossref_book_by_isbn(isbn: str, timeout: float = 8.0) -> dict[str, A
     """Letztes Online-Backup: Crossref-ISBN-Suche mit striktem Buch-Typ-Filter (keine book-chapter)."""
     try:
         _CROSSREF_LIMITER.wait()
-        resp = requests.get(
+        resp = _http_get(
             "https://api.crossref.org/works",
             params={
                 "filter": f"isbn:{isbn},type:book,type:monograph,type:edited-book,type:reference-book",
@@ -2777,6 +2792,21 @@ def extract_fast_stage(
     Blockiert nie auf der lokalen KI – Dateien ohne KI-Bedarf sind sofort fertig, und Dateien mit
     KI-Bedarf liefern sofort eine nutzbare Vorschau + kompakten Front-Matter-Text (~2,5 KB) für Stufe 2.
     """
+    previous = getattr(_current_analysis, "settings", None)
+    _current_analysis.settings = settings
+    try:
+        return _extract_fast_stage(pdf_path, settings, custom_journals, config_store, _allow_si_pairing)
+    finally:
+        _current_analysis.settings = previous
+
+
+def _extract_fast_stage(
+    pdf_path: Path,
+    settings: AppSettings,
+    custom_journals: dict[str, str] | None,
+    config_store: ConfigStore | None,
+    _allow_si_pairing: bool,
+) -> FastExtractionResult:
     raw = _read_pdf_raw(pdf_path)
     is_supplemental = detect_is_supplemental(raw, pdf_path)
     doi, crossref_data, doi_verdict = _lookup_own_doi(raw, settings, config_store)

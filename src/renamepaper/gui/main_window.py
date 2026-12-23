@@ -967,10 +967,21 @@ class MainWindow(QMainWindow):
         if item is None or row is None:
             return
         item.metadata = metadata
-        item.target_filename = target_filename or item.current_path.name
+        self._apply_current_format(item)
         item.status = RenameStatus.ANALYZING
         item.status_message = self._t("ai_queued_msg")
         self._populate_row(row, item)
+
+    def _apply_current_format(self, item: PaperItem) -> None:
+        """Bildet den Zielnamen mit den aktuellen Einstellungen (sie können sich seit dem Start geändert haben)."""
+        meta = item.metadata
+        if meta.doc_type == DocumentType.PAPER and meta.journal_full:
+            meta.journal = abbreviate_journal(
+                meta.journal_full, short_hint=meta.journal, custom_overrides=self.custom_journals
+            )
+        item.target_filename = (
+            build_filename(meta, self.settings, parent_dir=item.current_path.parent) or item.current_path.name
+        )
 
     def _on_analysis_finished(
         self,
@@ -992,7 +1003,7 @@ class MainWindow(QMainWindow):
                 if added:
                     self.custom_journals = updated_map
         item.metadata = metadata
-        item.target_filename = target_filename or item.current_path.name
+        self._apply_current_format(item)
         # Falls SI mit einem bereits geladenen & fertigen Hauptpaper verknüpft ist, exakt dessen Titel/Metadaten übernehmen
         if item.metadata.is_supplemental and item.metadata.paired_main_path and not item.metadata.custom_filename:
             for other in self.items:
@@ -1914,6 +1925,14 @@ class MainWindow(QMainWindow):
 
         completed_pairs: list[tuple[Path, Path]] = []
         for item in locked_items:
+            if not _path_exists_safe(item.current_path.parent):
+                # Laufwerk oder Netzfreigabe gerade nicht verbunden: vormerken, bis der Ordner wieder da ist
+                message = self._t("pending_unreachable_msg")
+                if item.status_message != message:
+                    item.status_message = message
+                    item.blocking_processes = []
+                    self._refresh_item_row(item.id)
+                continue
             res = try_rename_pdf(item.current_path, item.target_path, lang=self.lang)
             if res.outcome == "renamed":
                 old_p = item.current_path
@@ -1967,7 +1986,7 @@ class MainWindow(QMainWindow):
         for entry in saved:
             src = Path(entry["source"])
             tgt = Path(entry["target"])
-            if not src.is_file() or src.suffix.lower() != ".pdf":
+            if src.suffix.lower() != ".pdf" or (src.exists() and not src.is_file()):
                 continue
             try:
                 if src.parent.resolve() != tgt.parent.resolve():
@@ -1998,6 +2017,7 @@ class MainWindow(QMainWindow):
             return
         batch = self.undo_stack.pop()
         failed: list[str] = []
+        retryable: list[tuple[Path, Path]] = []
         restored_count = 0
 
         for new_path, old_path in reversed(batch):
@@ -2014,7 +2034,11 @@ class MainWindow(QMainWindow):
                         break
             else:
                 failed.append(f"{new_path.name}: {res.message}")
+                if res.outcome != "missing":  # Datei existiert nicht mehr: ein neuer Versuch wäre zwecklos
+                    retryable.append((new_path, old_path))
 
+        if retryable:
+            self.undo_stack.append(retryable[::-1])
         self._update_summary_and_buttons()
         if failed:
             QMessageBox.warning(
@@ -2151,6 +2175,7 @@ class MainWindow(QMainWindow):
 
     def _on_online_toggled(self, checked: bool) -> None:
         self.settings.online_doi_lookup = checked
+        self.scheduler.update_settings(self.settings, self.custom_journals)
         self.config_store.save_settings(self.settings)
 
     def _on_always_on_top_toggled(self, checked: bool) -> None:
@@ -2192,10 +2217,25 @@ class MainWindow(QMainWindow):
                 self.settings.local_llm_model_path,
             )
             title_cfg_changed = old_title_cfg != new_title_cfg
+            self.scheduler.update_settings(self.settings, self.custom_journals)
+            if title_cfg_changed:
+                # Laufende Aufträge haben Titel und KI-Modell noch nach den alten Einstellungen gewählt
+                self._restart_running_analyses()
             if title_cfg_changed and self.settings.local_llm_enabled:
                 self._reanalyze_pending_items_async()
             else:
                 self._reformat_pending_items(resummarize_titles=title_cfg_changed)
+
+    def _restart_running_analyses(self) -> None:
+        pending = self.scheduler.pending_item_ids()
+        jobs = [(it.id, it.current_path) for it in self.items if it.id in pending]
+        if not jobs:
+            return
+        was_paused = self.scheduler.is_paused
+        self.scheduler.cancel_all()
+        if was_paused:
+            self.scheduler.pause()
+        self.scheduler.enqueue_many(jobs, self.settings, self.custom_journals)
 
     def _reanalyze_pending_items_async(self) -> None:
         """Startet für noch nicht umbenannte Einträge eine nicht-blockierende Neu-Analyse über den Scheduler."""

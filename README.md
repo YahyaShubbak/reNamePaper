@@ -60,9 +60,9 @@ https://github.com/user-attachments/assets/67492f42-bf24-42e0-b4a3-f3491e86d21d
   - Drag & drop single files, dozens of PDFs (including Windows paths `> 260` characters), or nested folder trees (with subfolder confirmation).
   - **Two-stage queue (Fast Lane + AI Lane):** Fast metadata jobs finish immediately without waiting behind AI inference. Built-in CPU/RAM monitoring adapts concurrency dynamically, supports **Pause** (including renaming already-`Ready` files while paused) and **Cancel**.
   - Multi-selection (`Shift+Click`, `Ctrl+Click`, `Ctrl+A`) with batch context-menu actions, **Apply to all** for filename collisions, and confirmed **Delete from disk** (moves to OS Recycle Bin / Trash first).
-  - **Open-PDF Lock Queue:** Detects files open in PDF readers (Windows Restart Manager API / Linux `/proc/<pid>/fd` / macOS `lsof`), warns with the app name, and automatically renames them once closed (persisted across restarts).
+  - **Open-PDF Lock Queue:** Detects files open in PDF readers (Windows Restart Manager API / Linux `/proc/<pid>/fd` / macOS `lsof`), warns with the app name, and automatically renames them once closed (persisted across restarts, also while a USB or network drive is disconnected).
 - **Safety & Data Integrity:**
-  - Atomic non-overwriting renames (`os.link` + `unlink` on Linux/macOS, non-overwriting `os.rename` on Windows), same-directory & `.pdf`-only guards, macOS AppleDouble (`._*.pdf`) & `__MACOSX` filtering, Unicode Bidi-spoofing (`U+202E`) and Windows reserved device-name (`CON`, `NUL`, …) protection, UTF-8 255-byte filename limits, and **Undo**.
+  - Atomic non-overwriting renames (`os.link` + `unlink` on Linux/macOS, non-overwriting `os.rename` on Windows), same-directory & `.pdf`-only guards, macOS AppleDouble (`._*.pdf`) & `__MACOSX` filtering, Unicode Bidi-spoofing (`U+202E`) and Windows reserved device-name (`CON`, `NUL`, …) protection, UTF-8 255-byte filename limits, and **Undo** (for the current session; failed files can be retried).
 
 ---
 

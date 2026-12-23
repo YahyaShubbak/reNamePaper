@@ -176,6 +176,26 @@ class AnalysisScheduler(QObject):
             self._pump_timer.start()
         self._pump(force_sample=True)
 
+    def update_settings(self, settings: AppSettings, custom_journals: dict[str, str]) -> None:
+        """Übernimmt geänderte Einstellungen in wartende Aufträge; „Online aus“ gilt sofort auch für laufende."""
+        snap_settings = deepcopy(settings)
+        snap_journals = dict(custom_journals)
+        for _path, running_settings, _journals in self._fast_job_meta.values():
+            running_settings.online_doi_lookup = snap_settings.online_doi_lookup
+        for job in (*self._fast_queue, *self._ai_queue):
+            job.settings = snap_settings
+            job.custom_journals = snap_journals
+        self._active_model_key = snap_settings.local_llm_model
+
+    def pending_item_ids(self) -> set[str]:
+        """IDs aller wartenden und laufenden Einträge."""
+        return (
+            {j.item_id for j in self._fast_queue}
+            | {j.item_id for j in self._ai_queue}
+            | self._fast_active
+            | set(self._ai_active)
+        )
+
     def pause(self) -> None:
         if not self._paused:
             self._paused = True
@@ -359,7 +379,9 @@ class AnalysisScheduler(QObject):
         target_filename: str,
     ) -> None:
         self._live_workers.pop(f"fast:{generation}:{item_id}", None)
-        if generation != self._generation or item_id in self._cancelled_ids:
+        if generation != self._generation:
+            return  # Derselbe Eintrag kann inzwischen neu eingereiht sein
+        if item_id in self._cancelled_ids:
             self._fast_active.discard(item_id)
             self._fast_job_meta.pop(item_id, None)
             return
@@ -393,8 +415,10 @@ class AnalysisScheduler(QObject):
 
     def _on_fast_failed(self, generation: int, item_id: str, error_msg: str) -> None:
         self._live_workers.pop(f"fast:{generation}:{item_id}", None)
+        if generation != self._generation:
+            return
         self._fast_job_meta.pop(item_id, None)
-        if generation != self._generation or item_id in self._cancelled_ids:
+        if item_id in self._cancelled_ids:
             self._fast_active.discard(item_id)
             return
         self._fast_active.discard(item_id)
@@ -410,7 +434,9 @@ class AnalysisScheduler(QObject):
         target_filename: str,
     ) -> None:
         self._live_workers.pop(f"ai:{generation}:{item_id}", None)
-        if generation != self._generation or item_id in self._cancelled_ids:
+        if generation != self._generation:
+            return
+        if item_id in self._cancelled_ids:
             self._ai_active.pop(item_id, None)
             return
         self._ai_active.pop(item_id, None)
@@ -420,8 +446,10 @@ class AnalysisScheduler(QObject):
 
     def _on_ai_failed(self, generation: int, item_id: str, error_msg: str) -> None:
         self._live_workers.pop(f"ai:{generation}:{item_id}", None)
+        if generation != self._generation:
+            return
         ajob = self._ai_active.pop(item_id, None)
-        if generation != self._generation or item_id in self._cancelled_ids:
+        if item_id in self._cancelled_ids:
             return
         self._batch_done = min(self._batch_total, self._batch_done + 1)
         if ajob is not None:
