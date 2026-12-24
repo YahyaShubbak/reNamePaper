@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 
 from PySide6.QtCore import QObject, QRunnable, Signal
 
 from ..applog import describe_error, log
+from ..cancellation import cancellable
 from ..config import ConfigStore
 from ..errors import user_message
 from ..extractor import (
@@ -48,6 +50,7 @@ class FastAnalyzeWorker(QRunnable):
         config_store: ConfigStore,
         *,
         refresh: bool = False,
+        cancel_signal: threading.Event | None = None,
     ) -> None:
         super().__init__()
         self.generation = generation
@@ -57,17 +60,19 @@ class FastAnalyzeWorker(QRunnable):
         self.custom_journals = dict(custom_journals)
         self.config_store = config_store
         self.refresh = refresh
+        self.cancel_signal = cancel_signal or threading.Event()
         self.signals = FastStageSignals()
 
     def run(self) -> None:
         try:
-            fast_res: FastExtractionResult = extract_fast_stage(
-                self.pdf_path,
-                settings=self.settings,
-                custom_journals=self.custom_journals,
-                config_store=self.config_store,
-                refresh=self.refresh,
-            )
+            with cancellable(self.cancel_signal):
+                fast_res: FastExtractionResult = extract_fast_stage(
+                    self.pdf_path,
+                    settings=self.settings,
+                    custom_journals=self.custom_journals,
+                    config_store=self.config_store,
+                    refresh=self.refresh,
+                )
             target_name = build_filename(fast_res.metadata, self.settings, parent_dir=self.pdf_path.parent)
             self.signals.finished.emit(self.generation, self.item_id, fast_res, target_name)
         except Exception as exc:

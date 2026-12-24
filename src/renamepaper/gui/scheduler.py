@@ -6,6 +6,7 @@ from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
+import threading
 import time
 
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal
@@ -91,6 +92,7 @@ class AnalysisScheduler(QObject):
         self._cancelled_ids: set[str] = set()
 
         self._generation: int = 0
+        self._cancel_signal = threading.Event()  # gilt für alle Aufträge der aktuellen Generation
         self._paused: bool = False
         self._batch_total: int = 0
         self._batch_done: int = 0
@@ -252,11 +254,12 @@ class AnalysisScheduler(QObject):
         - stage1_settled: Items aus der KI-Queue, die bereits ein gültiges Stufe-1-Ergebnis haben.
         """
         self._generation += 1
+        self._cancel_signal.set()
+        pdf_reader.abort(self._cancel_signal)
+        self._cancel_signal = threading.Event()
         if self._ai_active:
             # Laufende KI-Anfrage wirklich beenden, statt ihr Ergebnis nur zu verwerfen
             LocalTitleLLM.unload()
-        if self._fast_active:
-            pdf_reader.abort()
         unstarted_ids: list[str] = [j.item_id for j in self._fast_queue] + list(self._fast_active)
         stage1_settled: list[tuple[str, PaperMetadata, str]] = [
             (j.item_id, j.fast_result.metadata, j.fast_target) for j in self._ai_queue
@@ -277,19 +280,22 @@ class AnalysisScheduler(QObject):
         self._emit_progress()
         return unstarted_ids, stage1_settled
 
-    def shutdown(self) -> None:
+    def shutdown(self, timeout_sec: float = 30.0) -> bool:
         """Sauberes Herunterfahren beim Schließen des Hauptfensters.
 
         Wartet auf laufende Worker: Würden Fenster und Scheduler abgebaut, während ein Worker noch seine
-        Signale nutzt, stürzt der Prozess in Qt/shiboken ab (Segfault).
+        Signale nutzt, stürzt der Prozess in Qt/shiboken ab (Segfault). False, wenn einer nicht fertig wird.
         """
+        deadline = time.monotonic() + timeout_sec
         self._idle_timer.stop()
         self.cancel_all()
         LocalTitleLLM.begin_shutdown()
         pdf_reader.begin_shutdown()
         try:
-            self._fast_pool.waitForDone()
-            self._ai_pool.waitForDone()
+            return all(
+                pool.waitForDone(max(0, int((deadline - time.monotonic()) * 1000)))
+                for pool in (self._fast_pool, self._ai_pool)
+            )
         finally:
             LocalTitleLLM.end_shutdown()
             pdf_reader.end_shutdown()
@@ -341,6 +347,7 @@ class AnalysisScheduler(QObject):
                     custom_journals=job.custom_journals,
                     config_store=self.config_store,
                     refresh=job.refresh,
+                    cancel_signal=self._cancel_signal,
                 )
                 wkey = f"fast:{self._generation}:{job.item_id}"
                 self._live_workers[wkey] = worker

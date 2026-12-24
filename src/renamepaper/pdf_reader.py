@@ -12,14 +12,18 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from typing import Any
 
 from . import child_guard
 from .applog import log
+from .cancellation import current_signal, is_cancelled
 from .errors import PdfReadError
 from .file_lock import OWN_HELPER_PIDS, win_io_path
 
 READ_TIMEOUT_SEC = 60.0
+_STOP_TIMEOUT_SEC = 2.0
+_HANG_MEMORY_SEC = 600.0
 
 _CHILD_SCRIPT = Path(__file__).with_name("pdf_reader_child.py")
 _ERRORS = {
@@ -84,8 +88,31 @@ class _ReaderProcess:
         line = self._replies.get(timeout=timeout)
         return json.loads(line) if line.endswith(b"\n") else None
 
+    def _kill(self) -> None:
+        try:
+            self.proc.kill()
+        except OSError:
+            pass  # Windows: wird bereits beendet
+
+    def abort(self) -> None:
+        """Beendet den Prozess und weckt `ask`, auch wenn er wegen eines toten Laufwerks nicht enden kann."""
+        self.aborted = True
+        self._kill()
+        self._replies.put(b"")
+
     def stop(self) -> None:
-        self.proc.kill()
+        self._kill()
+        try:
+            self.proc.wait(_STOP_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            # Wartet der Prozess auf ein totes Laufwerk, kann ihn nicht einmal das System beenden. Er bleibt zurück,
+            # bis das Laufwerk antwortet oder getrennt wird; bis dahin hält er die Datei womöglich geöffnet.
+            log.error("PDF-Leser reagiert nicht auf das Beenden und wird aufgegeben")
+            threading.Thread(target=self._clean_up, daemon=True).start()
+        else:
+            self._clean_up()
+
+    def _clean_up(self) -> None:
         self.proc.wait()
         if self.proc.stdin is not None:
             try:
@@ -98,48 +125,74 @@ class _ReaderProcess:
 
 _lock = threading.Lock()
 _reader: _ReaderProcess | None = None
+_reading_for: threading.Event | None = None  # Abbruchsignal der Analyse, für die gerade gelesen wird
 _closing = threading.Event()
+_timed_out: dict[str, float] = {}
+
+
+def _check_still_wanted() -> None:
+    if _closing.is_set() or is_cancelled():
+        raise _error("aborted")
 
 
 def read_pdf(pdf_path: Path, what: str) -> dict[str, Any]:
     """Liest eine PDF; `what` ist „front“ oder „first_page“. Wirft PdfReadError mit verständlicher Ursache."""
-    global _reader
+    global _reading_for
     request = {"what": what, "path": str(win_io_path(pdf_path))}
     with _lock:
-        if _closing.is_set():
-            raise _error("aborted")
-        if _reader is not None and (_reader.aborted or _reader.proc.poll() is not None):
-            _reader.stop()  # zwischen zwei Dateien beendet
-            _reader = None
-        if _reader is None:
-            try:
-                _reader = _ReaderProcess()
-            except OSError as exc:
-                log.error("PDF-Leser nicht gestartet: %s", type(exc).__name__)
-                raise _error("no_reader") from exc
-        reader = _reader
+        _reading_for = current_signal()
         try:
-            reply = reader.ask(request, READ_TIMEOUT_SEC)
-        except queue.Empty:
-            reply = {"error": "timeout"}
-        if reply is None or reply.get("error") == "timeout":
-            reader.stop()
-            _reader = None
-            reason = "aborted" if reader.aborted else ("crashed" if reply is None else "timeout")
-            if reason != "aborted":
-                log.error("PDF-Leser beendet (%s, Exit %s)", reason, reader.proc.returncode)
-            raise _error(reason)
+            return _read_locked(request, what)
+        finally:
+            _reading_for = None
+
+
+def _read_locked(request: dict[str, str], what: str) -> dict[str, Any]:
+    global _reader
+    path = request["path"]
+    _check_still_wanted()
+    # Beim Vergleich mit Nachbardateien nicht für jedes Supplement erneut auf dieselbe hängende Datei warten
+    if what == "first_page" and time.monotonic() - _timed_out.get(path, -_HANG_MEMORY_SEC) < _HANG_MEMORY_SEC:
+        raise _error("timeout")
+    if _reader is not None and (_reader.aborted or _reader.proc.poll() is not None):
+        _reader.stop()  # zwischen zwei Dateien beendet
+        _reader = None
+    if _reader is None:
+        try:
+            _reader = _ReaderProcess()
+        except OSError as exc:
+            log.error("PDF-Leser nicht gestartet: %s", type(exc).__name__)
+            raise _error("no_reader") from exc
+    # Ein Abbruch während des Starts fand noch keinen Prozess vor, den er beenden konnte
+    _check_still_wanted()
+    reader = _reader
+    try:
+        reply = reader.ask(request, READ_TIMEOUT_SEC)
+    except queue.Empty:
+        reply = {"error": "timeout"}
+    if reply is None or reply.get("error") == "timeout":
+        reader.stop()
+        _reader = None
+        reason = "aborted" if reader.aborted else ("crashed" if reply is None else "timeout")
+        if reason == "timeout":
+            _timed_out[path] = time.monotonic()
+        if reason != "aborted":
+            log.error("PDF-Leser beendet (%s, Exit %s)", reason, reader.proc.returncode)
+        raise _error(reason)
+    _timed_out.pop(path, None)
     if "error" in reply:
         raise _error(reply["error"])
     return reply
 
 
-def abort() -> None:
-    """Bricht einen laufenden Lesevorgang sofort ab; danach geht es mit einem neuen Prozess weiter."""
+def abort(signal: threading.Event | None = None) -> None:
+    """Bricht einen laufenden Lesevorgang sofort ab; danach geht es mit einem neuen Prozess weiter.
+
+    Mit `signal` nur, wenn für diese (bereits als abgebrochen markierte) Analyse gelesen wird.
+    """
     reader = _reader
-    if reader is not None:
-        reader.aborted = True
-        reader.proc.kill()
+    if reader is not None and (signal is None or _reading_for is signal):
+        reader.abort()
 
 
 def begin_shutdown() -> None:

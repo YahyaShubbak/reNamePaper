@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 
 from PySide6.QtCore import QFile, QMimeData, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -47,8 +48,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __version__
+from .. import __version__, pdf_reader
 from ..applog import describe_error, log
+from ..cancellation import cancellable
 from ..config import ConfigStore
 from ..errors import user_message
 from ..extractor import copy_main_metadata_to_si, extract_paper_metadata
@@ -96,6 +98,8 @@ from .styles import (
 )
 
 
+_CLOSE_TIMEOUT_SEC = 30.0  # länger als jede einzelne Online-Abfrage
+
 COL_CHECK = 0
 COL_STATUS = 1
 COL_ORIGINAL = 2
@@ -114,6 +118,10 @@ _SKIP_SCAN_DIRS: set[str] = {
     ".pytest_cache",
     "__MACOSX",
 }
+
+
+def _force_exit() -> None:
+    os._exit(0)
 
 
 _SHELL_IDLIST_MIME = 'application/x-qt-windows-mime;value="Shell IDList Array"'
@@ -1778,7 +1786,7 @@ class MainWindow(QMainWindow):
         self._update_summary_and_buttons()
 
         def work() -> PaperMetadata:
-            with LocalTitleLLM.job():
+            with LocalTitleLLM.job(), cancellable(self._closing_event):
                 return extract_paper_metadata(
                     main_path, settings=settings, custom_journals=journals, config_store=self.config_store
                 )
@@ -2697,6 +2705,12 @@ class MainWindow(QMainWindow):
         for running in self._background_settings:
             running.online_doi_lookup = False
         LocalTitleLLM.begin_shutdown()
-        wait_for_background()
-        self.scheduler.shutdown()
+        pdf_reader.begin_shutdown()
+        deadline = time.monotonic() + _CLOSE_TIMEOUT_SEC
+        finished = wait_for_background(_CLOSE_TIMEOUT_SEC)
+        if not self.scheduler.shutdown(max(0.0, deadline - time.monotonic())) or not finished:
+            # Ein Thread hängt in einem Aufruf, der nie zurückkehrt (z. B. totes Netzlaufwerk). Alles ist gespeichert;
+            # ohne harten Abbruch bliebe die App unsichtbar im Speicher.
+            log.error("Beenden erzwungen: Eine Aktion antwortet nicht mehr")
+            _force_exit()
         super().closeEvent(event)

@@ -23,6 +23,7 @@ import requests
 
 from . import __version__
 from .applog import describe_error, log
+from .cancellation import is_cancelled
 from .config import ConfigStore
 from .formatter import detect_document_language
 from .journals import abbreviate_journal
@@ -53,6 +54,8 @@ class _RateLimiter:
         self._next_allowed = 0.0
         self._paused_until = 0.0
         self._blocked_until = 0.0
+        self._rejected_at = 0.0
+        self._rejections = 0
         # Höchstens eine gleichzeitige Verbindung; nach slot_timeout geht es auch ohne freien Platz weiter
         self.slot = threading.Semaphore(1)
         self.slot_timeout = slot_timeout
@@ -62,18 +65,22 @@ class _RateLimiter:
         self._next_allowed = turn + self._min_interval
         return turn
 
-    def wait(self) -> None:
+    def wait(self) -> float:
+        """Wartet, bis die nächste Anfrage erlaubt ist, und liefert deren Zeitpunkt."""
         with self._lock:
             turn = self._reserve(time.monotonic())
         while True:
+            _ensure_online_allowed()
+            if self.is_blocked:
+                raise _OnlineUnavailableError("service is rate limiting")
             remaining = turn - time.monotonic()
             if remaining > 0:
-                _ensure_online_allowed()
-                time.sleep(min(remaining, 0.5))
+                time.sleep(min(remaining, 0.2))
                 continue
             with self._lock:
-                if time.monotonic() >= self._paused_until:
-                    return
+                now = time.monotonic()
+                if now >= self._paused_until:
+                    return now
                 # Während des Wartens kam eine Pause dazu: neu anstellen
                 turn = self._reserve(self._paused_until)
 
@@ -85,6 +92,25 @@ class _RateLimiter:
         """Der Dienst lehnt weiter ab: bis dahin gar nicht mehr fragen, statt jede Datei warten zu lassen."""
         with self._lock:
             self._blocked_until = time.monotonic() + min(max(30.0, seconds), 600.0)
+
+    def accepted(self) -> None:
+        with self._lock:
+            self._rejections = 0
+
+    def rejected(self, pause: float, sent_at: float) -> bool:
+        """Der Dienst hat abgelehnt. True, wenn er bis auf Weiteres nicht mehr gefragt wird.
+
+        Zählt über alle laufenden Analysen: Sonst wartet jede für sich ihre Versuche ab, eine nach der anderen.
+        """
+        with self._lock:
+            if sent_at >= self._rejected_at:  # gleichzeitig gesendete Anfragen zählen nur einmal
+                self._rejections += 1
+            self._rejected_at = time.monotonic()
+            give_up = self._rejections >= _ONLINE_ATTEMPTS or pause > _MAX_RETRY_WAIT_SEC
+            if give_up:
+                self._rejections = 0
+        (self.block if give_up else self.backoff)(pause)
+        return give_up
 
     @property
     def is_blocked(self) -> bool:
@@ -108,7 +134,7 @@ _current_analysis = threading.local()
 
 
 class _OnlineDisabledError(requests.RequestException):
-    """Die Online-Abfrage wurde während der Analyse abgeschaltet."""
+    """Die Online-Abfrage wurde während der Analyse abgeschaltet oder die Analyse abgebrochen."""
 
 
 class _OnlineUnavailableError(requests.RequestException):
@@ -117,7 +143,7 @@ class _OnlineUnavailableError(requests.RequestException):
 
 def _ensure_online_allowed() -> None:
     settings = getattr(_current_analysis, "settings", None)
-    if settings is not None and not settings.online_doi_lookup:
+    if is_cancelled() or (settings is not None and not settings.online_doi_lookup):
         raise _OnlineDisabledError("online lookup disabled")
 
 
@@ -131,10 +157,14 @@ def _http_get(url: str, *, max_bytes: int = _MAX_JSON_BYTES, **kwargs: Any) -> r
         body = bytearray()
         for chunk in resp.iter_content(64 * 1024):
             body += chunk
+            _ensure_online_allowed()
             if len(body) > max_bytes:
                 resp.close()
                 raise _OnlineUnavailableError(f"response larger than {max_bytes} bytes")
         resp._content = bytes(body)
+    except _OnlineDisabledError:
+        resp.close()
+        raise
     except requests.RequestException as exc:
         log.warning("Online-Abfrage bei %s fehlgeschlagen: %s", host, describe_error(exc))
         _current_analysis.online_failed = True
@@ -156,27 +186,25 @@ def _retry_after(resp: requests.Response, attempt: int) -> float:
 
 def _polite_get(limiter: _RateLimiter, url: str, **kwargs: Any) -> requests.Response:
     """Fragt einen Dienst innerhalb seiner Regeln ab und versucht es bei HTTP 429 und 503 später erneut."""
-    if limiter.is_blocked:
-        _current_analysis.online_failed = True
-        raise _OnlineUnavailableError("service is rate limiting")
     failed_before = getattr(_current_analysis, "online_failed", False)
     for attempt in range(1, _ONLINE_ATTEMPTS + 1):
         acquired = limiter.slot.acquire(timeout=limiter.slot_timeout)
         try:
-            limiter.wait()
+            sent_at = limiter.wait()
             resp = _http_get(url, **kwargs)
+        except _OnlineUnavailableError:
+            _current_analysis.online_failed = True
+            raise
         finally:
             if acquired:
                 limiter.slot.release()
         if resp.status_code not in (429, 503):
             if attempt > 1 and resp.status_code in (200, 404):
                 _current_analysis.online_failed = failed_before
+            limiter.accepted()
             break
-        pause = _retry_after(resp, attempt)
-        if attempt == _ONLINE_ATTEMPTS or pause > _MAX_RETRY_WAIT_SEC:
-            limiter.block(pause)
+        if limiter.rejected(_retry_after(resp, attempt), sent_at):
             break
-        limiter.backoff(pause)
     return resp
 
 

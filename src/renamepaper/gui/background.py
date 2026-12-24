@@ -90,6 +90,7 @@ def _run(task_id: int, dispatcher: _Dispatcher) -> None:
     dispatcher.ready.emit()
 
 
-def wait_for_background() -> None:
-    """Wartet beim Beenden auf laufende Aktionen; noch nicht begonnene entfallen."""
-    wait([t.future for t in _tasks.values() if t.future is not None and not t.future.cancel()])
+def wait_for_background(timeout_sec: float = 30.0) -> bool:
+    """Wartet beim Beenden auf laufende Aktionen; noch nicht begonnene entfallen. False, wenn eine nicht endet."""
+    running = [t.future for t in _tasks.values() if t.future is not None and not t.future.cancel()]
+    return not wait(running, timeout=timeout_sec).not_done
