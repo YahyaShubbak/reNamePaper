@@ -17,6 +17,7 @@ import pytest
 import requests
 
 from renamepaper import extractor
+from renamepaper.cancellation import cancellable
 from renamepaper.config import ConfigStore
 from renamepaper.gui.scheduler import AnalysisScheduler
 from renamepaper.i18n import format_review_hints
@@ -227,6 +228,35 @@ def test_book_gaps_from_an_outage_are_not_kept(net, tmp_path):
     asked = len(net.calls)
     assert extractor.fetch_isbn_metadata(isbn, config_store=store)["year"] == "2012"
     assert len(net.calls) == asked
+
+
+@pytest.mark.parametrize("how", ["cancel", "online_off"])
+def test_book_gaps_from_a_cancelled_lookup_are_not_kept(net, tmp_path, monkeypatch, how):
+    store = ConfigStore(config_dir=tmp_path)
+    isbn = "9783527341733"
+    signal, settings = threading.Event(), AppSettings()
+    monkeypatch.setattr(extractor._current_analysis, "settings", settings, raising=False)
+
+    def partial_then_stop(*_a, **_k):
+        if how == "cancel":
+            signal.set()
+        else:
+            settings.online_doi_lookup = False
+        return {"isbn": isbn, "doc_type": "book", "full_title": "Handbuch der Oberflächenphysik"}
+
+    monkeypatch.setattr(extractor, "_fetch_dnb_isbn", partial_then_stop)
+    with cancellable(signal):
+        extractor.fetch_isbn_metadata(isbn, config_store=store)
+    assert net.calls == [] and store.load_doi_cache() == {}
+
+
+def test_old_rejections_do_not_count(net):
+    limiter = extractor._RateLimiter(0.0)
+    for _ in range(2):
+        assert not limiter.rejected(1.0, net.clock.now)
+        net.clock.now += 2
+    net.clock.now += 3600
+    assert not limiter.rejected(1.0, net.clock.now)
 
 
 def test_cached_book_gap_is_not_renewed_by_reading(net, tmp_path):

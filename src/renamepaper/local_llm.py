@@ -229,8 +229,11 @@ def required_free_ram_mb(custom_path: str = "", model_key: str = DEFAULT_MODEL_K
 
 
 def ram_shortage(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY) -> tuple[float, float] | None:
-    """(freier, nötiger) RAM in MB, wenn das Modell jetzt nicht starten sollte; None, wenn der RAM reicht."""
-    if LocalTitleLLM.is_loaded():
+    """(freier, nötiger) RAM in MB, wenn das Modell jetzt nicht starten sollte.
+
+    None, wenn der RAM reicht oder das Modell gar nicht installiert ist.
+    """
+    if LocalTitleLLM.is_loaded() or get_llama_server_path() is None or not is_model_ready(custom_path, model_key):
         return None
     free = read_memory_mb()[0]
     needed = required_free_ram_mb(custom_path, model_key)

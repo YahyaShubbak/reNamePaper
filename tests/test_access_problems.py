@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import errno
 import os
 from pathlib import Path
+import pickle
 import sys
 import time
 
@@ -144,7 +146,12 @@ def test_app_starts_with_an_unreachable_queued_file(make_window, tmp_path, monke
     with monkeypatch.context() as patch:
         _forbid(patch, folder, OSError(code, "nicht erreichbar"))
         win = make_window()
-        assert [i.current_path for i in win.items] == [pdf]
+        assert [(i.current_path, i.status) for i in win.items] == [(pdf, RenameStatus.LOCKED_PENDING)]
+        win._process_pending_locks()
+        assert win.config_store.load_pending_renames() == [entry]
+    # Sobald der Ordner wieder erreichbar ist, wird umbenannt
+    win._process_pending_locks()
+    assert win.items[0].status == RenameStatus.RENAMED and (folder / "neu.pdf").exists()
 
 
 @posix_only
@@ -291,6 +298,35 @@ def test_cancel_keeps_earlier_results(make_window, tmp_path, monkeypatch):
     assert [(i.current_path, i.status, i.status_message, i.target_filename) for i in win.items] == before
 
 
+def test_manual_correction_replaces_the_failed_analysis(make_window, tmp_path, monkeypatch):
+    win = make_window(language="de")
+    bad = tmp_path / "kaputt.pdf"
+    bad.write_bytes(b"keine PDF")
+    win.add_pdf_files([bad])
+    _wait(win)
+    monkeypatch.setattr(win.scheduler, "_pump", lambda **_k: None)
+
+    def reanalyse_and_cancel() -> PaperItem:
+        win._reanalyze_item_ids([win.items[0].id])
+        win._on_cancel_analysis_clicked()
+        return win.items[0]
+
+    win._on_toggle_language()
+    assert "The file is damaged" in reanalyse_and_cancel().status_message
+    meta = PaperMetadata(title="Titel", year="2020", first_author="Muster", journal="J", volume="1", pages="1-2")
+    monkeypatch.setattr(ed.EditPaperDialog, "exec", lambda _s: ed.EditPaperDialog.DialogCode.Accepted)
+    monkeypatch.setattr(ed.EditPaperDialog, "get_result", lambda _s: (meta, "Von Hand.pdf", None))
+    win._edit_row(0)
+    item = reanalyse_and_cancel()
+    assert item.status != RenameStatus.ERROR and item.target_filename == "Von Hand.pdf" and item.selected
+
+
+def test_localized_text_can_be_copied():
+    text = LocalizedText("en", de="Hallo", en="Hello")
+    for clone in (copy.copy(text), copy.deepcopy(text), pickle.loads(pickle.dumps(text))):
+        assert clone == "Hello" and clone.in_lang("de") == "Hallo"
+
+
 def test_file_is_selected_again_after_a_successful_retry(make_window, tmp_path):
     win = make_window()
     pdf = tmp_path / "a.pdf"
@@ -344,10 +380,16 @@ def test_low_ram_text_mentions_the_ai_only_if_it_waits(make_window):
 
 
 def test_ram_shortage_compares_free_and_needed_memory(monkeypatch):
+    installed = [True]
     monkeypatch.setattr(local_llm.LocalTitleLLM, "is_loaded", classmethod(lambda _cls: False))
+    monkeypatch.setattr(local_llm, "get_llama_server_path", lambda: Path("llama-server"))
+    monkeypatch.setattr(local_llm, "is_model_ready", lambda *_a: installed[0])
     needed = local_llm.required_free_ram_mb()
     monkeypatch.setattr(local_llm, "read_memory_mb", lambda: (needed - 1, 16000.0))
     assert local_llm.ram_shortage() == (needed - 1, needed)
+    installed[0] = False  # Ohne Modell liegt es nicht am RAM
+    assert local_llm.ram_shortage() is None
+    installed[0] = True
     monkeypatch.setattr(local_llm, "read_memory_mb", lambda: (needed, 16000.0))
     assert local_llm.ram_shortage() is None
 

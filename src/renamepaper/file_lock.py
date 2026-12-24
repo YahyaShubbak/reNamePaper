@@ -326,7 +326,8 @@ def get_locking_processes_many(paths: list[Path]) -> dict[Path, list[str]]:
 
 @dataclass
 class RenameResult:
-    outcome: str  # "renamed" | "unchanged" | "locked" | "collision" | "missing" | "error"
+    # "renamed" | "unchanged" | "locked" | "collision" | "missing" | "unreachable" | "error"
+    outcome: str
     source: Path
     target: Path
     message: str = ""
@@ -474,7 +475,7 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
         # Ordner ohne Zugriffsrecht oder getrenntes Netzlaufwerk: Das darf die übrigen Dateien nicht aufhalten
         log.warning("Umbenennen nicht möglich: %s", describe_error(exc))
         return RenameResult(
-            outcome="error",
+            outcome="unreachable",
             source=source,
             target=target,
             message=LocalizedText(lang_key, de=user_message(exc, "de"), en=user_message(exc, "en")),

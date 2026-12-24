@@ -179,8 +179,7 @@ def test_other_files_are_still_analysed(env, disturb):
     win = env.window()
     good = [_pdf(env.folder / f"gut{i}.pdf") for i in range(3)]
     files = [good[0], _pdf(env.folder / "haengt.pdf"), *good[1:]]
-    # Das Limit gilt auch für den Start des Lesers, deshalb nicht kürzer
-    env.monkeypatch.setattr(pdf_reader, "READ_TIMEOUT_SEC", 5.0)
+    env.monkeypatch.setattr(pdf_reader, "READ_TIMEOUT_SEC", 3.0)
     win.add_pdf_files(files)
     assert env.wait(lambda: not win.scheduler.is_busy, 30)
     status = {i.current_path.name: i.status for i in win.items}
@@ -207,7 +206,7 @@ def test_rejecting_service_is_given_up_for_all_running_files_together(env):
 
 def test_supplements_wait_only_once_for_a_hanging_neighbour(env):
     _hanging_pdf(env)
-    env.monkeypatch.setattr(pdf_reader, "READ_TIMEOUT_SEC", 4.0)
+    env.monkeypatch.setattr(pdf_reader, "READ_TIMEOUT_SEC", 1.0)
     hanging = _pdf(env.folder / "haengt.pdf")
     for _ in range(3):
         with pytest.raises(PdfReadError):
@@ -235,6 +234,19 @@ def test_cancel_while_the_reader_is_starting(env):
     with cancellable(signal), pytest.raises(PdfReadError, match="cancelled"):
         pdf_reader.read_pdf(_pdf(env.folder / "haengt.pdf"), "front")
     assert time.monotonic() - begin < MAX_SEC and env.reads() == 0
+
+
+def test_slow_or_failing_reader_start_is_not_blamed_on_the_file(env):
+    script = env.folder / "leser.py"
+    script.write_text("import time; time.sleep(1.5)\n" + HANG, encoding="utf-8")
+    env.monkeypatch.setattr(pdf_reader, "_CHILD_SCRIPT", script)
+    env.monkeypatch.setattr(pdf_reader, "READ_TIMEOUT_SEC", 1.0)
+    good = _pdf(env.folder / "gut.pdf")
+    assert pdf_reader.read_pdf(good, "front")["page_count"] == 1
+    pdf_reader.abort()
+    script.write_text("raise SystemExit(3)\n", encoding="utf-8")
+    with pytest.raises(PdfReadError, match="could not be started"):
+        pdf_reader.read_pdf(good, "front")
 
 
 def test_cancelling_a_batch_leaves_other_readers_alone(env):

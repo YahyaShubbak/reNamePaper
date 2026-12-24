@@ -100,7 +100,7 @@ from .styles import (
 )
 
 
-_CLOSE_TIMEOUT_SEC = 30.0  # länger als jede einzelne Online-Abfrage
+_CLOSE_TIMEOUT_SEC = 30.0  # reicht für laufende Online-Abfragen (8 s je Adresse eines Dienstes)
 
 COL_CHECK = 0
 COL_STATUS = 1
@@ -904,6 +904,8 @@ class MainWindow(QMainWindow):
 
         # Bestehende Tabellenzeilen in der neuen Sprache aktualisieren
         for row, item in enumerate(self.items):
+            if isinstance(item.last_error, LocalizedText):
+                item.last_error = item.last_error.in_lang(lang)
             if item.status == RenameStatus.ANALYZING:
                 item.status_message = self._t("ai_queued_msg") if item.target_filename else self._t("analyzing_msg")
             elif item.status == RenameStatus.RENAMED:
@@ -1465,6 +1467,11 @@ class MainWindow(QMainWindow):
             item.target_filename = new_filename or item.current_path.name
             if item.status == RenameStatus.ERROR:
                 item.status = RenameStatus.READY
+            # Die Angaben des Nutzers gelten als Ergebnis, auch wenn die Analyse gescheitert war
+            item.has_result = True
+            if item.last_error:
+                item.last_error = ""
+                item.selected = item.selected_before_error
             if remember_journal:
                 full_j, abbr_j = remember_journal
 
@@ -2155,15 +2162,17 @@ class MainWindow(QMainWindow):
 
         completed_pairs: list[tuple[Path, Path]] = []
         for item in locked_items:
-            if not _path_exists_safe(item.current_path.parent):
-                # Laufwerk oder Netzfreigabe gerade nicht verbunden: vormerken, bis der Ordner wieder da ist
+            res = None
+            if _path_exists_safe(item.current_path.parent):
+                res = try_rename_pdf(item.current_path, item.target_path, lang=self.lang)
+            if res is None or res.outcome == "unreachable":
+                # Laufwerk nicht verbunden oder Zugriff verweigert: vorgemerkt lassen, bis die Datei erreichbar ist
                 message = self._t("pending_unreachable_msg")
                 if item.status_message != message:
                     item.status_message = message
                     item.blocking_processes = []
                     self._refresh_item_row(item.id)
                 continue
-            res = try_rename_pdf(item.current_path, item.target_path, lang=self.lang)
             if res.outcome == "renamed":
                 old_p = item.current_path
                 item.current_path = res.target

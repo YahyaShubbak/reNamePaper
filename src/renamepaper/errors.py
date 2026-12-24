@@ -8,13 +8,17 @@ import requests
 class LocalizedText(str):
     """Meldung, die bereits in der Liste steht und beim Umschalten der Sprache mitwechseln soll."""
 
+    lang: str
     de: str
     en: str
 
     def __new__(cls, lang: str, *, de: str, en: str) -> LocalizedText:
         text = super().__new__(cls, en if lang == "en" else de)
-        text.de, text.en = de, en
+        text.lang, text.de, text.en = lang, de, en
         return text
+
+    def __getnewargs_ex__(self) -> tuple[tuple[str], dict[str, str]]:
+        return (self.lang,), {"de": self.de, "en": self.en}  # für copy und pickle
 
     def in_lang(self, lang: str) -> LocalizedText:
         return LocalizedText(lang, de=self.de, en=self.en)

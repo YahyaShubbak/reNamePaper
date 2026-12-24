@@ -34,6 +34,7 @@ class SingleInstance(QObject):
         self._server: QLocalServer | None = None
         self._buffers: dict[QLocalSocket, bytearray] = {}
         self._received_ids: set[str] = set()
+        self._other_found = False  # das Fenster, das die Sperre hält, war wenigstens einmal erreichbar
 
     def acquire(self) -> bool:
         """True, wenn dieser Prozess das Hauptfenster öffnen soll."""
@@ -75,6 +76,10 @@ class SingleInstance(QObject):
                 return "no_answer"
             if self.send_files(paths, int(min(remaining, 3.0) * 1000), message_id=message_id):
                 return "handed_over"
+            if not self._other_found:
+                # Rest eines Absturzes, den Qt nicht selbst erkennt: leere Sperrdatei oder von einem anderen Rechner,
+                # der denselben Ordner nutzt. Die Sperre eines laufenden Programms bleibt hierbei unangetastet.
+                self._lock.removeStaleLockFile()
         return "acquired"
 
     def send_files(self, paths: list[str], timeout_ms: int = 3000, *, message_id: str = "") -> bool:
@@ -89,6 +94,7 @@ class SingleInstance(QObject):
         while True:
             socket.connectToServer(self._name)
             if socket.waitForConnected(200):
+                self._other_found = True
                 break
             if time.monotonic() > deadline:
                 return False

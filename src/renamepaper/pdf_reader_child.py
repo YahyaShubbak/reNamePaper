@@ -116,6 +116,8 @@ def main() -> None:
     replies = os.fdopen(os.dup(1), "w", encoding="ascii", newline="\n")
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
     limit = int(sys.argv[1])
+    replies.write("{}\n")  # bereit; das Zeitlimit je Datei soll den Programmstart nicht enthalten
+    replies.flush()
     for line in sys.stdin.buffer:
         # Endet die App, während MuPDF hängt, beendet das System diesen Prozess (unter Windows ein Job Object)
         if hasattr(signal, "alarm"):

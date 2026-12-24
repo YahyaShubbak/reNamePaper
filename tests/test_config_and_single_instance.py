@@ -129,6 +129,8 @@ if inst.acquire():
     print("primary", flush=True)
     if len(sys.argv) > 2 and sys.argv[2] == "hold":
         app.exec()
+elif sys.argv[2:] == ["warten"]:
+    print(inst.acquire_or_hand_over([], 4), flush=True)
 else:
     print("sent" if inst.send_files(sys.argv[2:]) else "failed", flush=True)
 """
@@ -221,6 +223,20 @@ def test_second_start_never_opens_a_window_beside_a_frozen_one(app, tmp_path, fr
     finally:
         first.kill()
         first.wait(10)
+
+
+@needs_short_temp_path
+@pytest.mark.parametrize("content", ["", "4711\npython3\nanderer-rechner\n\n\n"])
+def test_leftover_lock_file_does_not_block_the_start(app, tmp_path, content):
+    (tmp_path / "instance.lock").write_text(content, encoding="utf-8")
+    instance = SingleInstance(tmp_path)
+    assert instance.acquire_or_hand_over(["a.pdf"], 10) == "acquired"
+    # Die Sperre eines laufenden Programms bleibt dagegen bestehen, auch wenn es nicht erreichbar ist
+    instance._server.close()
+    child = _child(tmp_path, "warten")
+    assert _wait_until(app, lambda: child.poll() is not None, 20)
+    assert child.stdout.read().strip() == "no_answer"
+    instance.release()
 
 
 @pytest.mark.parametrize(("result", "code"), [("handed_over", 0), ("no_answer", 1)])

@@ -22,6 +22,7 @@ from .errors import PdfReadError
 from .file_lock import OWN_HELPER_PIDS, win_io_path
 
 READ_TIMEOUT_SEC = 60.0
+_START_TIMEOUT_SEC = 60.0
 _STOP_TIMEOUT_SEC = 2.0
 _HANG_MEMORY_SEC = 600.0
 
@@ -76,6 +77,12 @@ class _ReaderProcess:
             for line in stream:
                 self._replies.put(line)
         self._replies.put(b"")  # Prozess beendet
+
+    def wait_until_ready(self) -> bool:
+        try:
+            return self._replies.get(timeout=_START_TIMEOUT_SEC) != b""
+        except queue.Empty:
+            return False
 
     def ask(self, request: dict[str, str], timeout: float) -> dict[str, Any] | None:
         """Antwort des Prozesses oder None, wenn er sich beendet hat. Wirft queue.Empty nach dem Zeitlimit."""
@@ -163,8 +170,16 @@ def _read_locked(request: dict[str, str], what: str) -> dict[str, Any]:
         except OSError as exc:
             log.error("PDF-Leser nicht gestartet: %s", type(exc).__name__)
             raise _error("no_reader") from exc
-    # Ein Abbruch während des Starts fand noch keinen Prozess vor, den er beenden konnte
-    _check_still_wanted()
+        # Ein Abbruch, der vor dieser Zuweisung kam, fand noch keinen Prozess vor, den er beenden konnte
+        ready = not _closing.is_set() and not is_cancelled() and _reader.wait_until_ready()
+        if not ready:
+            reader, _reader = _reader, None
+            reader.stop()
+            _check_still_wanted()
+            if reader.aborted:
+                raise _error("aborted")
+            log.error("PDF-Leser startet nicht (Exit %s)", reader.proc.returncode)
+            raise _error("no_reader")
     reader = _reader
     try:
         reply = reader.ask(request, READ_TIMEOUT_SEC)

@@ -103,6 +103,8 @@ class _RateLimiter:
         Zählt über alle laufenden Analysen: Sonst wartet jede für sich ihre Versuche ab, eine nach der anderen.
         """
         with self._lock:
+            if sent_at - self._rejected_at > _REJECTION_MEMORY_SEC:
+                self._rejections = 0
             if sent_at >= self._rejected_at:  # gleichzeitig gesendete Anfragen zählen nur einmal
                 self._rejections += 1
             self._rejected_at = time.monotonic()
@@ -126,6 +128,7 @@ _OPENLIBRARY_LIMITER = _RateLimiter(0.3, slot_timeout=2.0)
 _ARXIV_LIMITER = _RateLimiter(3.0)
 _ONLINE_ATTEMPTS = 3
 _MAX_RETRY_WAIT_SEC = 30.0
+_REJECTION_MEMORY_SEC = 120.0
 _MAX_JSON_BYTES = 5 * 1024 * 1024  # Crossref liefert bei Übersichtsartikeln Tausende Literaturangaben mit
 _CACHE_RETRY_AFTER_SEC = 7 * 24 * 3600.0  # Unvollständige Angaben (z. B. „online first“) nach einer Woche neu abfragen
 
@@ -141,9 +144,13 @@ class _OnlineUnavailableError(requests.RequestException):
     """Der Dienst nimmt gerade keine Anfragen an oder liefert unbrauchbar viel."""
 
 
-def _ensure_online_allowed() -> None:
+def _online_allowed() -> bool:
     settings = getattr(_current_analysis, "settings", None)
-    if is_cancelled() or (settings is not None and not settings.online_doi_lookup):
+    return not is_cancelled() and (settings is None or settings.online_doi_lookup)
+
+
+def _ensure_online_allowed() -> None:
+    if not _online_allowed():
         raise _OnlineDisabledError("online lookup disabled")
 
 
@@ -1444,7 +1451,8 @@ def fetch_isbn_metadata(
     _current_analysis.online_failed = False
     try:
         result, outdated, from_cache = _lookup_isbns(valid_isbns[:2], timeout, config_store)
-        outage = _current_analysis.online_failed
+        # Auch nach „Abbrechen“ oder „Online aus“ fehlen womöglich nur die Angaben der nicht mehr gefragten Dienste
+        outage = _current_analysis.online_failed or not _online_allowed()
     finally:
         _current_analysis.online_failed = _current_analysis.online_failed or failed_before
     if from_cache:
