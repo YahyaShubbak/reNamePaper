@@ -307,13 +307,19 @@ def _server_env(server_exe: Path) -> dict[str, str]:
 _runnable_cache: dict[tuple[str, int, int], bool] = {}
 
 
-def _is_runnable(server_exe: Path) -> bool:
-    """Prüft einmal je Datei, ob `llama-server --version` läuft (unvollständige oder fremde Dateien fallen auf)."""
+def _runnable_key(server_exe: Path) -> tuple[str, int, int] | None:
     try:
         info = server_exe.stat()
     except OSError:
+        return None
+    return str(server_exe), info.st_mtime_ns, info.st_size
+
+
+def _is_runnable(server_exe: Path) -> bool:
+    """Prüft einmal je Datei, ob `llama-server --version` läuft (unvollständige oder fremde Dateien fallen auf)."""
+    key = _runnable_key(server_exe)
+    if key is None:
         return False
-    key = (str(server_exe), info.st_mtime_ns, info.st_size)
     if key not in _runnable_cache:
         kwargs: dict[str, Any] = {}
         if sys.platform == "win32":
@@ -348,14 +354,17 @@ def is_runtime_ready() -> bool:
     return exe is not None and _is_runnable(exe)
 
 
+def runtime_ready_if_known() -> bool | None:
+    """Wie is_runtime_ready, startet aber nichts: None, solange die Prüfung (bis 10 s) noch aussteht."""
+    exe = get_llama_server_path()
+    key = _runnable_key(exe) if exe is not None else None
+    return _runnable_cache.get(key) if key is not None else False
+
+
 def is_runtime_current() -> bool:
     """Prüft, ob genau die festgelegte Version installiert und lauffähig ist."""
     pinned = _pinned_server_path()
     return pinned is not None and pinned.is_file() and _is_runnable(pinned)
-
-
-# Abwärtskompatibler Alias für bestehende Aufrufer
-is_llama_cpp_available = is_runtime_ready
 
 
 def _has_gguf_magic(path: Path) -> bool:

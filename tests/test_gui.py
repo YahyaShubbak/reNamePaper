@@ -640,7 +640,7 @@ def test_optional_qwen4b_model_selector_ram_notice_and_badge(tmp_path: Path, mon
     dlg.close()
 
     # 2) MainWindow zeigt im Badge "Qwen3.5-4B", sobald Runtime + 4B-Modell bereit sind
-    monkeypatch.setattr(mw_mod, "is_llama_cpp_available", lambda: True)
+    monkeypatch.setattr(mw_mod, "runtime_ready_if_known", lambda: True)
     monkeypatch.setattr(mw_mod, "is_model_ready", lambda custom_path="", model_key="gemma-4-e2b": model_key == "qwen3.5-4b")
 
     store = ConfigStore(config_dir=tmp_path / "cfg")

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import time
+import uuid
 
 from PySide6.QtCore import QLockFile, QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -32,6 +33,7 @@ class SingleInstance(QObject):
         self._lock.setStaleLockTime(0)  # nur ein beendeter Prozess macht die Sperre ungültig, nicht ihr Alter
         self._server: QLocalServer | None = None
         self._buffers: dict[QLocalSocket, bytearray] = {}
+        self._received_ids: set[str] = set()
 
     def acquire(self) -> bool:
         """True, wenn dieser Prozess das Hauptfenster öffnen soll."""
@@ -59,9 +61,29 @@ class SingleInstance(QObject):
             self._server = None
         self._lock.unlock()
 
-    def send_files(self, paths: list[str], timeout_ms: int = 3000) -> bool:
-        """Übergibt Dateien an das laufende Fenster. True, wenn es den Empfang bestätigt hat."""
-        message = json.dumps([os.path.abspath(p) for p in paths]).encode("utf-8") + b"\n"
+    def acquire_or_hand_over(self, paths: list[str], timeout_sec: float = 15.0) -> str:
+        """„acquired“ (Fenster öffnen), „handed_over“ (das offene Fenster hat die Dateien) oder „no_answer“.
+
+        Antwortet das andere Fenster nicht, darf kein zweites aufgehen: Beide würden Einstellungen und Warteschlange
+        des jeweils anderen überschreiben. Beendet es sich inzwischen, übernimmt dieser Start.
+        """
+        deadline = time.monotonic() + timeout_sec
+        message_id = uuid.uuid4().hex
+        while not self.acquire():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "no_answer"
+            if self.send_files(paths, int(min(remaining, 3.0) * 1000), message_id=message_id):
+                return "handed_over"
+        return "acquired"
+
+    def send_files(self, paths: list[str], timeout_ms: int = 3000, *, message_id: str = "") -> bool:
+        """Übergibt Dateien an das laufende Fenster. True, wenn es den Empfang bestätigt hat.
+
+        Wiederholte Versuche brauchen dieselbe `message_id`: Ein blockiertes Fenster arbeitet sie später alle ab.
+        """
+        payload = [{"id": message_id or uuid.uuid4().hex}, *(os.path.abspath(p) for p in paths)]
+        message = json.dumps(payload).encode("utf-8") + b"\n"
         deadline = time.monotonic() + timeout_ms / 1000
         socket = QLocalSocket()
         while True:
@@ -76,8 +98,10 @@ class SingleInstance(QObject):
         while time.monotonic() < deadline and _ACK not in reply:
             if socket.bytesToWrite():
                 socket.waitForBytesWritten(200)
-            if socket.waitForReadyRead(200):
-                reply += bytes(socket.readAll().data())
+            socket.waitForReadyRead(200)
+            reply += bytes(socket.readAll().data())
+            if socket.state() != QLocalSocket.LocalSocketState.ConnectedState:
+                break  # Das andere Fenster hat sich beendet
         socket.disconnectFromServer()
         return _ACK in reply
 
@@ -114,4 +138,9 @@ class SingleInstance(QObject):
             return
         socket.write(_ACK)
         socket.flush()
+        message_id = next((str(p.get("id", "")) for p in paths if isinstance(p, dict)), "")
+        if message_id:
+            if message_id in self._received_ids:
+                return
+            self._received_ids.add(message_id)
         self.files_received.emit([p for p in paths if isinstance(p, str)])

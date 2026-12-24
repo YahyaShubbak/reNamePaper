@@ -36,6 +36,13 @@ class Window(real):
 entry.MainWindow = Window
 raise SystemExit(entry.main(["renamepaper", *sys.argv[3:]]))
 """
+# Bleibt der zweite Start hängen, zeigt faulthandler nach 30 s, wo
+SECOND = """
+import faulthandler, sys
+faulthandler.dump_traceback_later(30)
+from renamepaper.__main__ import main
+raise SystemExit(main(["renamepaper", *sys.argv[1:]]))
+"""
 
 
 def _pdf(path: Path) -> Path:
@@ -60,7 +67,7 @@ def test_start_with_file_and_second_start(tmp_path):
             json.dumps({"online_doi_lookup": False, "local_llm_enabled": False}), encoding="utf-8"
         )
     state, stop = tmp_path / "state.json", tmp_path / "stop"
-    first, second = _pdf(tmp_path / "erste.pdf"), _pdf(tmp_path / "zweite.pdf")
+    first = _pdf(tmp_path / "erste.pdf")
     app = subprocess.Popen([sys.executable, "-c", DRIVER, str(state), str(stop), str(first)], env=_env(home))
 
     def wait_for(names: list[str]) -> list[list[str]]:
@@ -78,12 +85,24 @@ def test_start_with_file_and_second_start(tmp_path):
 
     try:
         wait_for(["erste.pdf"])
-        # Relativer Pfad: zählt ab dem Ordner, in dem der zweite Start erfolgt
-        done = subprocess.run(
-            [sys.executable, "-m", "renamepaper", second.name], cwd=tmp_path, env=_env(home), timeout=40
-        )
-        assert done.returncode == 0
-        entries = wait_for(["erste.pdf", "zweite.pdf"])
+        names = ["erste.pdf"]
+        # Mehrmals: Unter Windows blieb der zweite Start selten hängen
+        for i in range(5):
+            names.append(_pdf(tmp_path / f"zweite{i}.pdf").name)
+            # Relativer Pfad: zählt ab dem Ordner, in dem der zweite Start erfolgt
+            with open(tmp_path / "zweiter_start.txt", "w+", encoding="utf-8", errors="replace") as output:
+                begin = time.monotonic()
+                try:
+                    code: int | str = subprocess.run(
+                        [sys.executable, "-X", "faulthandler", "-c", SECOND, names[-1]],
+                        cwd=tmp_path, env=_env(home), timeout=40, stdout=output, stderr=output,
+                    ).returncode
+                except subprocess.TimeoutExpired:
+                    code = "hängt"
+                output.seek(0)
+                logs = [p.read_text(encoding="utf-8", errors="replace") for p in home.rglob("*.log")]
+                assert code == 0, f"{i}: {code} nach {time.monotonic() - begin:.1f} s\n{output.read()}\n{logs}"
+            entries = wait_for(names)
         assert all(status in ("READY", "WARNING") for _, status in entries)
         stop.touch()
         assert app.wait(20) == 0

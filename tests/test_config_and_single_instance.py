@@ -180,6 +180,86 @@ def test_crashed_instance_does_not_block_new_start(app, tmp_path):
     instance.release()
 
 
+FROZEN = """
+import sys, time
+from pathlib import Path
+from PySide6.QtCore import QCoreApplication
+from renamepaper.single_instance import SingleInstance
+app = QCoreApplication([])
+inst = SingleInstance(Path(sys.argv[1]))
+assert inst.acquire()
+inst.files_received.connect(lambda paths: print("received", len(paths), flush=True))
+print("frozen", flush=True)
+time.sleep(float(sys.argv[2]))
+if sys.argv[3] == "ends":
+    inst.release()
+    sys.exit(0)
+app.exec()
+"""
+
+
+@needs_short_temp_path
+@pytest.mark.parametrize(
+    ("frozen_sec", "then", "timeout", "expected"),
+    [(4.5, "answers", 20, "handed_over"), (60, "answers", 1.5, "no_answer"), (1.5, "ends", 20, "acquired")],
+)
+def test_second_start_never_opens_a_window_beside_a_frozen_one(app, tmp_path, frozen_sec, then, timeout, expected):
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    first = subprocess.Popen(
+        [sys.executable, "-c", FROZEN, str(tmp_path), str(frozen_sec), then], stdout=subprocess.PIPE, text=True, env=env
+    )
+    try:
+        assert first.stdout.readline().strip() == "frozen"
+        instance = SingleInstance(tmp_path)
+        assert instance.acquire_or_hand_over(["a.pdf"], timeout) == expected
+        instance.release()
+        if expected == "handed_over":
+            # Mehrere Versuche liegen im Puffer, das Fenster übernimmt die Datei trotzdem nur einmal
+            time.sleep(1)
+            first.kill()
+            assert first.stdout.read().split() == ["received", "1"]
+    finally:
+        first.kill()
+        first.wait(10)
+
+
+@pytest.mark.parametrize(("result", "code"), [("handed_over", 0), ("no_answer", 1)])
+def test_start_beside_a_running_window_opens_none(app, tmp_path, monkeypatch, capsys, result, code):
+    from renamepaper import __main__ as entry
+
+    seen: list[list[str]] = []
+    boxes: list[str] = []
+    (tmp_path / "settings.json").write_text('{"language": "en"}', encoding="utf-8")
+    monkeypatch.setattr(entry, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(entry, "_ReNamePaperApp", lambda _argv: app)
+    monkeypatch.setattr(app, "take_queued_open_paths", lambda _sec: [], raising=False)
+    monkeypatch.setattr(entry.SingleInstance, "acquire", lambda self: False)
+    monkeypatch.setattr(
+        entry.SingleInstance, "acquire_or_hand_over", lambda self, paths: seen.append(paths) or result
+    )
+    monkeypatch.setattr(entry.QMessageBox, "warning", lambda *a: boxes.append(a[2]))
+    monkeypatch.setattr(entry, "MainWindow", lambda **_k: pytest.fail("zweites Fenster"))
+    assert entry.main(["renamepaper", "relativ.pdf"]) == code
+    assert seen == [[os.path.abspath("relativ.pdf")]]
+    assert [("does not respond" in b) for b in boxes] == [True] * code
+
+
+def test_files_opened_in_finder_arrive_after_the_start(tmp_path):
+    code = """
+import sys
+from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtGui import QFileOpenEvent
+from renamepaper.__main__ import _ReNamePaperApp
+app = _ReNamePaperApp(["x"])
+QTimer.singleShot(100, lambda: app.postEvent(app, QFileOpenEvent(sys.argv[1])))
+print(app.take_queued_open_paths(5.0), app.take_queued_open_paths(0.0))
+"""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    pdf = str(tmp_path / "a.pdf")
+    out = subprocess.run([sys.executable, "-c", code, pdf], capture_output=True, text=True, env=env, timeout=30)
+    assert out.stdout.strip() == f"{[pdf]} []", out.stderr
+
+
 RELEASE_WHILE_CONNECTED = """
 import gc, sys, time
 from pathlib import Path

@@ -27,6 +27,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "{display} ist noch nicht heruntergeladen (aktuell aktiver Regel-Fallback). "
             "Klicken zum Herunterladen in den Einstellungen."
         ),
+        "llm_checking": "○ KI wird geprüft",
+        "llm_checking_tip": "Es wird geprüft, ob die KI auf diesem Rechner startet.",
+        "instance_no_answer_body": (
+            "ReNamePaper läuft bereits, das offene Fenster antwortet aber nicht. "
+            "Die Dateien wurden möglicherweise nicht übernommen.\n\n"
+            "Warte einen Moment und versuche es erneut. Hilft das nicht, beende ReNamePaper und starte es neu."
+        ),
         "drop_title": "PDF-Paper oder Bücher hier ablegen",
         "drop_sub": "Einzelne Dateien, mehrere PDFs oder Ordner — oder klicken zum Auswählen",
         "lock_banner": (
@@ -426,6 +433,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "llm_missing_tip": (
             "{display} has not been downloaded yet (rule-based fallback active). "
             "Click to download in Settings."
+        ),
+        "llm_checking": "○ Checking AI",
+        "llm_checking_tip": "Checking whether the AI starts on this computer.",
+        "instance_no_answer_body": (
+            "ReNamePaper is already running, but the open window does not respond. "
+            "The files may not have been added.\n\n"
+            "Wait a moment and try again. If that does not help, quit ReNamePaper and start it again."
         ),
         "drop_title": "Drop PDF papers or books here",
         "drop_sub": "Single files, multiple PDFs, or folders — or click to browse",

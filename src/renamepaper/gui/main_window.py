@@ -75,9 +75,10 @@ from ..local_llm import (
     LocalTitleLLM,
     get_model_spec,
     infer_model_short_name,
-    is_llama_cpp_available,
     is_model_ready,
+    is_runtime_ready,
     normalize_model_key,
+    runtime_ready_if_known,
 )
 from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, RenameStatus
 from ..resources import SystemResources
@@ -560,6 +561,7 @@ class MainWindow(QMainWindow):
         self._drag_accepted = False
         self._closing_event = threading.Event()
         self._save_failure_shown = False
+        self._runtime_check_running = False
         self._last_sched_state: tuple[int, int, int, str, SystemResources | None, bool] = (0, 0, 0, "fast", None, False)
 
         # Adaptiver zweistufiger Analyse-Scheduler (Fast Lane + AI Lane + RAM/CPU-Steuerung + Idle-Unload)
@@ -2451,7 +2453,21 @@ class MainWindow(QMainWindow):
         """KI-Kürzungen tragen modellunabhängig das Suffix '(Lokal)', Regel-Kürzungen 'Regeln (Offline)'."""
         return self._t("via_ai") if method.endswith("(Lokal)") else self._t("via_rules")
 
-    def _update_llm_badge(self) -> None:
+    def _check_ai_runtime(self) -> None:
+        """Probestart der KI im Hintergrund: Er kann Sekunden dauern, etwa bei einem Virenscan."""
+        if self._runtime_check_running:
+            return
+        self._runtime_check_running = True
+
+        def done(ready: bool) -> None:
+            self._runtime_check_running = False
+            self._update_llm_badge(ready)
+
+        run_in_background(self, is_runtime_ready, done, lambda _exc: done(False))
+
+    def _update_llm_badge(self, runtime_ready: bool | None = None) -> None:
+        if runtime_ready is None and self.settings.local_llm_enabled:
+            runtime_ready = runtime_ready_if_known()
         p = get_theme_palette(self.settings.theme)
         model_key = normalize_model_key(self.settings.local_llm_model)
         spec = get_model_spec(model_key)
@@ -2465,7 +2481,7 @@ class MainWindow(QMainWindow):
                 "border-radius: 4px; padding: 4px 8px; font-size: 12px; }"
                 f"QPushButton:hover {{ background: {p['bg_hover']}; }}"
             )
-        elif is_llama_cpp_available() and is_model_ready(self.settings.local_llm_model_path, model_key):
+        elif runtime_ready and is_model_ready(self.settings.local_llm_model_path, model_key):
             abs_hint = " + Abstract" if self.settings.local_llm_use_abstract else ""
             self.llm_badge_btn.setText(self._t("llm_ready", model=short_name))
             self.llm_badge_btn.setToolTip(
@@ -2482,8 +2498,14 @@ class MainWindow(QMainWindow):
                 f"QPushButton:hover {{ background: {p['bg_hover']}; }}"
             )
         else:
-            self.llm_badge_btn.setText(self._t("llm_missing"))
-            self.llm_badge_btn.setToolTip(self._t("llm_missing_tip", display=display_name))
+            # Ohne Modell bleibt es bei „fehlt“; geprüft wird nur, wenn es allein an der Runtime hängt
+            checking = runtime_ready is None and is_model_ready(self.settings.local_llm_model_path, model_key)
+            self.llm_badge_btn.setText(self._t("llm_checking" if checking else "llm_missing"))
+            self.llm_badge_btn.setToolTip(
+                self._t("llm_checking_tip") if checking else self._t("llm_missing_tip", display=display_name)
+            )
+            if checking:
+                self._check_ai_runtime()
             self.llm_badge_btn.setStyleSheet(
                 f"QPushButton {{ background: transparent; color: {p['llm_missing_fg']}; border: 1px solid {p['border']}; "
                 "border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: 500; }"
