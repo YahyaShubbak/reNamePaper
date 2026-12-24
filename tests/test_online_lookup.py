@@ -134,6 +134,22 @@ def test_waiting_requests_also_respect_a_new_pause():
     assert done[0] >= 0.6
 
 
+def test_minimum_interval_is_kept_when_waiting_requests_wake_up_late(monkeypatch):
+    """Auf ausgelasteten Rechnern wachen mehrere Wartende verspätet und deshalb zugleich auf."""
+    late = SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: time.sleep(seconds + 0.3))
+    monkeypatch.setattr(extractor, "time", late)
+    limiter = extractor._RateLimiter(0.05)
+    limiter.backoff(0.5)
+    sent: list[float] = []
+    threads = [threading.Thread(target=lambda: sent.append(limiter.wait())) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    sent.sort()
+    assert len(sent) == 4 and all(b - a >= 0.05 for a, b in zip(sent, sent[1:]))
+
+
 def test_blocked_service_does_not_delay_every_file(net):
     net.answers["api.crossref.org"] = [Resp(429, Retry_After="300")]
     for i in range(20):

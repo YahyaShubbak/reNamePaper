@@ -52,6 +52,7 @@ class _RateLimiter:
         self._lock = threading.Lock()
         self._min_interval = min_interval_sec
         self._next_allowed = 0.0
+        self._last_sent = float("-inf")
         self._paused_until = 0.0
         self._blocked_until = 0.0
         self._rejected_at = 0.0
@@ -79,10 +80,15 @@ class _RateLimiter:
                 continue
             with self._lock:
                 now = time.monotonic()
-                if now >= self._paused_until:
+                if now < self._paused_until:
+                    # Während des Wartens kam eine Pause dazu: neu anstellen
+                    turn = self._reserve(self._paused_until)
+                elif now < self._last_sent + self._min_interval:
+                    # Mehrere Wartende sind verspätet und deshalb zugleich aufgewacht
+                    turn = self._last_sent + self._min_interval
+                else:
+                    self._last_sent = now
                     return now
-                # Während des Wartens kam eine Pause dazu: neu anstellen
-                turn = self._reserve(self._paused_until)
 
     def backoff(self, seconds: float) -> None:
         with self._lock:

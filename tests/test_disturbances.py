@@ -198,7 +198,11 @@ def test_rejecting_service_is_given_up_for_all_running_files_together(env):
     )
     begin = time.monotonic()
     assert env.wait(lambda: not win.scheduler.is_busy, 30)
-    assert limiter.is_blocked and len(env.requests) <= 4
+    assert limiter.is_blocked
+    # Höchstens drei Versuche für alle zusammen, dazwischen liegt je eine Pause von 1 s. Anfragen, die schon
+    # unterwegs sind, wenn die Ablehnung eintrifft, gehören zum selben Versuch.
+    rounds = 1 + sum(b - a > 0.5 for a, b in zip(env.requests, env.requests[1:]))
+    assert rounds <= 3 and len(env.requests) <= 3 * 4
     assert time.monotonic() - begin < MAX_SEC
     assert all(i.metadata.online_failed for i in win.items)
     win.close()
