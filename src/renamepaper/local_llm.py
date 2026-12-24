@@ -39,6 +39,7 @@ from .applog import describe_error, log
 from .config import get_config_dir
 from .errors import UserError
 from .models import normalize_document_date
+from .resources import read_memory_mb
 from . import child_guard
 
 _USER_AGENT = f"ReNamePaper/{__version__}"
@@ -225,6 +226,15 @@ def required_free_ram_mb(custom_path: str = "", model_key: str = DEFAULT_MODEL_K
             return known.min_free_ram_mb
     # Modelldatei, ein Viertel für umsortierte Gewichte und 500 MB für Kontext und Rechenpuffer
     return size / 1_048_576 * 1.25 + 500.0
+
+
+def ram_shortage(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY) -> tuple[float, float] | None:
+    """(freier, nötiger) RAM in MB, wenn das Modell jetzt nicht starten sollte; None, wenn der RAM reicht."""
+    if LocalTitleLLM.is_loaded():
+        return None
+    free = read_memory_mb()[0]
+    needed = required_free_ram_mb(custom_path, model_key)
+    return (free, needed) if free < needed else None
 
 
 def infer_model_short_name(custom_path: str = "", model_key: str = DEFAULT_MODEL_KEY) -> str:

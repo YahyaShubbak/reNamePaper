@@ -9,12 +9,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import uuid
 
 from .applog import describe_error, log
-from .errors import UserError
+from .errors import LocalizedText, UserError, user_message
 
 if sys.platform == "win32":
     from ctypes import wintypes
@@ -424,7 +425,10 @@ def _atomic_rename_no_overwrite(source: Path, target: Path) -> None:
 def is_file_locked(path: Path) -> tuple[bool, list[str]]:
     """Prüft nicht-destruktiv, ob eine Datei derzeit geöffnet bzw. gesperrt ist."""
     io_path = win_io_path(path)
-    if not io_path.exists():
+    try:
+        if not io_path.exists():
+            return False, []
+    except OSError:
         return False, []
     if sys.platform.startswith("linux"):
         procs = _get_linux_locking_processes(path)
@@ -449,28 +453,43 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
     """
     source = Path(source)
     target = Path(target)
-    en = _is_en(lang)
+    lang_key = "en" if _is_en(lang) else "de"
     src_io = win_io_path(source)
     tgt_io = win_io_path(target)
 
-    if not src_io.exists():
+    try:
+        source_info = os.stat(src_io)
+    except (FileNotFoundError, NotADirectoryError):
         return RenameResult(
             outcome="missing",
             source=source,
             target=target,
-            message=(
-                "Source file was not found (it may have been moved or deleted)."
-                if en
-                else "Quelldatei wurde nicht gefunden (evtl. verschoben oder gelöscht)."
+            message=LocalizedText(
+                lang_key,
+                de="Quelldatei wurde nicht gefunden (evtl. verschoben oder gelöscht).",
+                en="Source file was not found (it may have been moved or deleted).",
             ),
         )
-
-    if not src_io.is_file():
+    except OSError as exc:
+        # Ordner ohne Zugriffsrecht oder getrenntes Netzlaufwerk: Das darf die übrigen Dateien nicht aufhalten
+        log.warning("Umbenennen nicht möglich: %s", describe_error(exc))
         return RenameResult(
             outcome="error",
             source=source,
             target=target,
-            message="Source is not a regular file." if en else "Quelle ist keine reguläre Datei.",
+            message=LocalizedText(lang_key, de=user_message(exc, "de"), en=user_message(exc, "en")),
+        )
+
+    if not stat.S_ISREG(source_info.st_mode):
+        return RenameResult(
+            outcome="error",
+            source=source,
+            target=target,
+            message=LocalizedText(
+                lang_key,
+                de="Quelle ist keine reguläre Datei.",
+                en="Source is not a regular file.",
+            ),
         )
 
     # Schutz vor Path-Traversal, Verzeichniswechsel oder fehlerhafter Dateiendung
@@ -485,10 +504,10 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
             outcome="error",
             source=source,
             target=target,
-            message=(
-                f"Invalid target PDF filename: {target.name}"
-                if en
-                else f"Ungültiger Ziel-PDF-Dateiname: {target.name}"
+            message=LocalizedText(
+                lang_key,
+                de=f"Ungültiger Ziel-PDF-Dateiname: {target.name}",
+                en=f"Invalid target PDF filename: {target.name}",
             ),
         )
 
@@ -498,10 +517,10 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
             outcome="error",
             source=source,
             target=target,
-            message=(
-                "Security abort: target path is outside the source folder."
-                if en
-                else "Sicherheitsabbruch: Zielpfad liegt außerhalb des Quellordners."
+            message=LocalizedText(
+                lang_key,
+                de="Sicherheitsabbruch: Zielpfad liegt außerhalb des Quellordners.",
+                en="Security abort: target path is outside the source folder.",
             ),
         )
 
@@ -511,10 +530,10 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
             outcome="unchanged",
             source=source,
             target=target,
-            message=(
-                "Filename already matches the target name."
-                if en
-                else "Dateiname entspricht bereits dem Zielnamen."
+            message=LocalizedText(
+                lang_key,
+                de="Dateiname entspricht bereits dem Zielnamen.",
+                en="Filename already matches the target name.",
             ),
         )
 
@@ -534,10 +553,10 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
             outcome="collision",
             source=source,
             target=target,
-            message=(
-                f"Target file already exists: {target.name}"
-                if en
-                else f"Zieldatei existiert bereits: {target.name}"
+            message=LocalizedText(
+                lang_key,
+                de=f"Zieldatei existiert bereits: {target.name}",
+                en=f"Target file already exists: {target.name}",
             ),
         )
 
@@ -576,17 +595,17 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
             outcome="renamed",
             source=source,
             target=target,
-            message="Renamed successfully." if en else "Erfolgreich umbenannt.",
+            message=LocalizedText(lang_key, de="Erfolgreich umbenannt.", en="Renamed successfully."),
         )
     except FileExistsError:
         return RenameResult(
             outcome="collision",
             source=source,
             target=target,
-            message=(
-                f"Target file already exists: {target.name}"
-                if en
-                else f"Zieldatei existiert bereits: {target.name}"
+            message=LocalizedText(
+                lang_key,
+                de=f"Zieldatei existiert bereits: {target.name}",
+                en=f"Target file already exists: {target.name}",
             ),
         )
     except OSError as exc:
@@ -606,21 +625,25 @@ def try_rename_pdf(source: Path, target: Path, *, lang: str = "de") -> RenameRes
         if denied:
             message = format_denied_message(source, lang=lang)
         else:
-            message = f"Rename failed: {exc}" if en else f"Fehler beim Umbenennen: {exc}"
+            message = LocalizedText(lang_key, de=f"Fehler beim Umbenennen: {exc}", en=f"Rename failed: {exc}")
         return RenameResult(outcome="error", source=source, target=target, message=message)
 
 
 def format_denied_message(source: Path, *, lang: str = "de") -> str:
     """Meldung für fehlende Rechte (schreibgeschützter Ordner oder geschützte Datei)."""
-    en = _is_en(lang)
+    lang_key = "en" if _is_en(lang) else "de"
     folder = source.parent.name or str(source.parent)
     if not os.access(win_io_path(source.parent), os.W_OK):
-        if en:
-            return f"No write permission in folder “{folder}”. The file was not renamed."
-        return f"Keine Schreibrechte im Ordner „{folder}“. Die Datei wurde nicht umbenannt."
-    if en:
-        return "Access denied: the file is protected or open on another computer. It was not renamed."
-    return "Zugriff verweigert: Die Datei ist geschützt oder auf einem anderen Rechner geöffnet. Sie wurde nicht umbenannt."
+        return LocalizedText(
+            lang_key,
+            de=f"Keine Schreibrechte im Ordner „{folder}“. Die Datei wurde nicht umbenannt.",
+            en=f"No write permission in folder “{folder}”. The file was not renamed.",
+        )
+    return LocalizedText(
+        lang_key,
+        de="Zugriff verweigert: Die Datei ist geschützt oder auf einem anderen Rechner geöffnet. Sie wurde nicht umbenannt.",
+        en="Access denied: the file is protected or open on another computer. It was not renamed.",
+    )
 
 
 def format_lock_message(procs: list[str], *, lang: str = "de") -> str:

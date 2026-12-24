@@ -5,6 +5,21 @@ from __future__ import annotations
 import requests
 
 
+class LocalizedText(str):
+    """Meldung, die bereits in der Liste steht und beim Umschalten der Sprache mitwechseln soll."""
+
+    de: str
+    en: str
+
+    def __new__(cls, lang: str, *, de: str, en: str) -> LocalizedText:
+        text = super().__new__(cls, en if lang == "en" else de)
+        text.de, text.en = de, en
+        return text
+
+    def in_lang(self, lang: str) -> LocalizedText:
+        return LocalizedText(lang, de=self.de, en=self.en)
+
+
 class UserError(RuntimeError):
     """Fehler, dessen Ursache der Nutzer verstehen und oft selbst beheben kann."""
 

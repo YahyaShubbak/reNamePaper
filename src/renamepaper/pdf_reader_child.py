@@ -36,9 +36,9 @@ def _open(path: str) -> Any:
         try:
             doc = pymupdf.open(path)
         except Exception:
-            if not path.startswith("\\\\?\\"):
+            if not path.startswith("\\\\?\\") and path.isprintable():
                 raise
-            # Überlange Windows-Pfade kann MuPDF nicht immer selbst öffnen
+            # MuPDF öffnet weder überlange Windows-Pfade zuverlässig noch Namen, die kein gültiges UTF-8 sind
             doc = pymupdf.open(stream=Path(path).read_bytes(), filetype="pdf")
     except Exception as exc:
         raise ReadFailure("damaged") from exc

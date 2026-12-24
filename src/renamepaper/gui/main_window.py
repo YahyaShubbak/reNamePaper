@@ -9,6 +9,7 @@ from functools import lru_cache
 import os
 from pathlib import Path
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -52,7 +53,7 @@ from .. import __version__, pdf_reader
 from ..applog import describe_error, log
 from ..cancellation import cancellable
 from ..config import ConfigStore
-from ..errors import user_message
+from ..errors import LocalizedText, UserError, user_message
 from ..extractor import copy_main_metadata_to_si, extract_paper_metadata
 from ..file_lock import (
     format_lock_message,
@@ -80,6 +81,7 @@ from ..local_llm import (
     is_model_ready,
     is_runtime_ready,
     normalize_model_key,
+    ram_shortage,
     runtime_ready_if_known,
 )
 from ..models import AppSettings, DocumentType, PaperItem, PaperMetadata, RenameStatus
@@ -311,11 +313,16 @@ def _delete_pdf_from_disk(path: Path, *, permanent: bool = False, lang: str = "d
     """
     if path.suffix.lower() != ".pdf":
         return "error", tr(lang, "del_err_not_pdf")
-    io_p = path if path.exists() else _win_io_path(path)
-    if not _path_exists_safe(path):
-        return "deleted", ""
+    io_p = path if _path_exists_safe(path) else _win_io_path(path)
     try:
-        if io_p.is_dir() or not io_p.is_file():
+        # lstat: Auch ein Symlink, dessen Ziel fehlt, liegt noch im Ordner
+        mode = os.lstat(io_p).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return "deleted", ""
+    except OSError as exc:
+        return "error", user_message(exc, lang)
+    try:
+        if not stat.S_ISLNK(mode) and not stat.S_ISREG(mode) or io_p.is_dir():
             return "error", tr(lang, "del_err_not_pdf")
         if permanent:
             io_p.unlink()
@@ -325,7 +332,7 @@ def _delete_pdf_from_disk(path: Path, *, permanent: bool = False, lang: str = "d
 
     trash_arg = _win_strip_extended_prefix(path) if sys.platform == "win32" else str(path)
     try:
-        if QFile.moveToTrash(trash_arg) and not _path_exists_safe(path):
+        if QFile.moveToTrash(trash_arg) and not os.path.lexists(io_p):
             return "deleted", ""
     except Exception as exc:
         log.warning("Papierkorb nicht verfügbar: %s", describe_error(exc))
@@ -569,6 +576,7 @@ class MainWindow(QMainWindow):
         self._drag_accepted = False
         self._closing_event = threading.Event()
         self._save_failure_shown = False
+        self._summary_paused = False
         self._runtime_check_running = False
         self._last_sched_state: tuple[int, int, int, str, SystemResources | None, bool] = (0, 0, 0, "fast", None, False)
 
@@ -624,13 +632,17 @@ class MainWindow(QMainWindow):
     def _t(self, key: str, **kwargs) -> str:
         return tr(self.lang, key, **kwargs)
 
-    def _save(self, action: Callable[[], None]) -> None:
+    def _localized(self, key: str) -> LocalizedText:
+        return LocalizedText(self.lang, de=tr("de", key), en=tr("en", key))
+
+    def _save(self, action: Callable[[], bool | None]) -> None:
         """Führt eine Speicheraktion aus. Scheitert sie (z. B. Datenträger voll), läuft die App weiter.
 
-        Der Hinweis erscheint nur einmal, bis das Speichern wieder klappt.
+        Der Hinweis erscheint nur einmal, bis das Speichern wieder klappt. Liefert die Aktion False, gab es nichts zu
+        speichern.
         """
         try:
-            action()
+            wrote = action() is not False
         except OSError as exc:
             log.error("Speichern fehlgeschlagen: %s", describe_error(exc))
             if not self._save_failure_shown and not self._closing_event.is_set():
@@ -640,7 +652,8 @@ class MainWindow(QMainWindow):
                 )
                 QTimer.singleShot(0, self, lambda: QMessageBox.warning(self, self._t("save_err_title"), message))
         else:
-            self._save_failure_shown = False
+            if wrote:
+                self._save_failure_shown = False
 
     def _apply_global_style(self) -> None:
         theme = normalize_theme(self.settings.theme)
@@ -897,7 +910,10 @@ class MainWindow(QMainWindow):
                 item.status_message = self._t("renamed_msg")
             elif item.status == RenameStatus.LOCKED_PENDING:
                 item.status_message = format_lock_message(item.blocking_processes, lang=lang)
-            elif item.status != RenameStatus.ERROR:
+            elif item.status == RenameStatus.ERROR:
+                if isinstance(item.status_message, LocalizedText):
+                    item.status_message = item.status_message.in_lang(lang)
+            else:
                 # DB-Sitzplatzreservierungs-Suffix live zwischen _Sitzplatz (DE) und _Seat (EN) umschalten
                 if (
                     item.metadata.doc_type == DocumentType.DOCUMENT
@@ -1129,6 +1145,10 @@ class MainWindow(QMainWindow):
             j_abbr = metadata.journal.strip()
             if j_full and j_abbr:
                 self._save(lambda: self._learn_journal(j_full, j_abbr))
+        if item.last_error:
+            item.selected = item.selected_before_error
+            item.last_error = ""
+        item.has_result = True
         item.metadata = metadata
         self._apply_current_format(item)
         # Falls SI mit einem bereits geladenen & fertigen Hauptpaper verknüpft ist, exakt dessen Titel/Metadaten übernehmen
@@ -1159,12 +1179,13 @@ class MainWindow(QMainWindow):
             self._sync_paired_si_items(item)
         self._update_summary_soon()
 
-    def _learn_journal(self, full_name: str, abbreviation: str) -> None:
+    def _learn_journal(self, full_name: str, abbreviation: str) -> bool:
         updated_map, added = self.config_store.add_journal_if_missing(
             full_name, abbreviation, existing=self.custom_journals
         )
         if added:
             self.custom_journals = updated_map
+        return added
 
     @staticmethod
     def _same_path(a: Path | str, b: Path | str) -> bool:
@@ -1197,6 +1218,11 @@ class MainWindow(QMainWindow):
         row, item = self._find_item(item_id)
         if item is None or row is None:
             return
+        if isinstance(error_msg, LocalizedText):
+            error_msg = error_msg.in_lang(self.lang)  # Die Sprache kann seit dem Start der Analyse gewechselt haben
+        if not item.last_error:
+            item.selected_before_error = item.selected
+        item.last_error = error_msg
         item.status = RenameStatus.ERROR
         item.status_message = error_msg
         item.selected = False
@@ -1236,7 +1262,7 @@ class MainWindow(QMainWindow):
             parts.append(self._t("sched_ai_queue", n=ai_pending))
         if resources is not None and not paused:
             ram_gb = resources.ram_available_mb / 1024.0
-            mode_key = f"sched_mode_{mode}"
+            mode_key = "sched_mode_low_ram_no_ai" if mode == "low_ram" and not ai_pending else f"sched_mode_{mode}"
             parts.append(self._t(mode_key, cpu=resources.cpu_percent, ram=ram_gb))
         self.sched_status_lbl.setText("  ·  ".join(parts))
 
@@ -1250,15 +1276,29 @@ class MainWindow(QMainWindow):
     def _on_cancel_analysis_clicked(self) -> None:
         unstarted_ids, stage1_settled = self.scheduler.cancel_all()
         # Items, die Stufe 1 bereits abgeschlossen hatten, sauber mit Stufe-1-Ergebnis übernehmen
-        for item_id, meta, target in stage1_settled:
-            self._on_analysis_finished(item_id, meta, target)
-        # Noch gar nicht analysierte Warteschlangen-Einträge sauber entfernen
+        self._summary_paused = True  # nicht nach jedem der womöglich Tausenden Einträge neu zählen
+        try:
+            for item_id, meta, target in stage1_settled:
+                self._on_analysis_finished(item_id, meta, target)
+        finally:
+            self._summary_paused = False
+        # Noch nie analysierte Einträge entfernen; bei einer erneuten Analyse gilt wieder das vorherige Ergebnis
         unstarted_set = set(unstarted_ids)
         if unstarted_set:
             self.table.setUpdatesEnabled(False)
             try:
                 for row in range(len(self.items) - 1, -1, -1):
-                    if self.items[row].id in unstarted_set and self.items[row].status == RenameStatus.ANALYZING:
+                    item = self.items[row]
+                    if item.id not in unstarted_set or item.status != RenameStatus.ANALYZING:
+                        continue
+                    if item.last_error:
+                        item.status = RenameStatus.ERROR
+                        item.status_message = item.last_error
+                        self._populate_row(row, item)
+                    elif item.has_result:
+                        self._recompute_item_status(item)
+                        self._populate_row(row, item)
+                    else:
                         self.items.pop(row)
                         self.table.removeRow(row)
             finally:
@@ -1427,7 +1467,11 @@ class MainWindow(QMainWindow):
                 item.status = RenameStatus.READY
             if remember_journal:
                 full_j, abbr_j = remember_journal
-                self.custom_journals = self.config_store.set_custom_journal(full_j, abbr_j)
+
+                def remember() -> None:
+                    self.custom_journals = self.config_store.set_custom_journal(full_j, abbr_j)
+
+                self._save(remember)
             self._recompute_item_status(item)
             if item.status == RenameStatus.LOCKED_PENDING:
                 self._save_pending_renames()
@@ -1779,6 +1823,7 @@ class MainWindow(QMainWindow):
         settings = deepcopy(self.settings)
         journals = dict(self.custom_journals)
         self._background_settings.append(settings)
+        low_ram = threading.Event()
         item_id = si_item.id
         si_item.status = RenameStatus.ANALYZING
         si_item.status_message = self._t("link_main_running_msg")
@@ -1786,6 +1831,9 @@ class MainWindow(QMainWindow):
         self._update_summary_and_buttons()
 
         def work() -> PaperMetadata:
+            if settings.local_llm_enabled and ram_shortage(settings.local_llm_model_path, settings.local_llm_model):
+                settings.local_llm_enabled = False
+                low_ram.set()
             with LocalTitleLLM.job(), cancellable(self._closing_event):
                 return extract_paper_metadata(
                     main_path, settings=settings, custom_journals=journals, config_store=self.config_store
@@ -1806,6 +1854,8 @@ class MainWindow(QMainWindow):
                     or item.current_path.name
                 )
             self._recompute_item_status(item)
+            if low_ram.is_set():
+                item.status_message = f"{item.status_message} · {self._t('low_ram_fallback_tag')}"
             self._populate_row(row, item)
             self._update_summary_and_buttons()
             return True
@@ -1973,18 +2023,25 @@ class MainWindow(QMainWindow):
         newly_locked: list[PaperItem] = []
         collision_apply_all: bool | None = None
 
+        def fail(item: PaperItem, message: str) -> None:
+            item.status = RenameStatus.ERROR
+            item.status_message = message
+            self._refresh_item_row(item.id)
+
         for idx, item in enumerate(candidates):
             if not item.target_filename:
-                item.status = RenameStatus.ERROR
-                item.status_message = self._t("invalid_target_msg")
-                self._refresh_item_row(item.id)
+                fail(item, self._localized("invalid_target_msg"))
                 continue
 
             target = item.target_path
             res = try_rename_pdf(item.current_path, target, lang=self.lang)
 
             if res.outcome == "collision":
-                unique_target = suggest_unique_target(target)
+                try:
+                    unique_target = suggest_unique_target(target)
+                except UserError as exc:
+                    fail(item, LocalizedText(self.lang, de=exc.de, en=exc.en))
+                    continue
                 if collision_apply_all is None:
                     accept, apply_all = self._ask_collision_resolution(
                         target.name,
@@ -2000,9 +2057,7 @@ class MainWindow(QMainWindow):
                     item.target_filename = unique_target.name
                     res = try_rename_pdf(item.current_path, unique_target, lang=self.lang)
                 else:
-                    item.status = RenameStatus.ERROR
-                    item.status_message = res.message
-                    self._refresh_item_row(item.id)
+                    fail(item, res.message)
                     continue
 
             if res.outcome == "renamed":
@@ -2158,12 +2213,10 @@ class MainWindow(QMainWindow):
         for entry in saved:
             src = Path(entry["source"])
             tgt = Path(entry["target"])
-            if src.suffix.lower() != ".pdf" or (src.exists() and not src.is_file()):
+            # Nicht erreichbare Ordner (Netzlaufwerk, fehlende Rechte) bleiben vorgemerkt
+            if src.suffix.lower() != ".pdf" or _is_dir_safe(src):
                 continue
-            try:
-                if src.parent.resolve() != tgt.parent.resolve():
-                    continue
-            except OSError:
+            if not self._same_path(src.parent, tgt.parent):
                 continue
             safe_target_name = sanitize_filename(tgt.name)
             if not safe_target_name:
@@ -2623,6 +2676,8 @@ class MainWindow(QMainWindow):
         self._update_summary_and_buttons()
 
     def _update_summary_soon(self) -> None:
+        if self._summary_paused:
+            return
         if not self.scheduler.is_busy:
             self._update_summary_and_buttons()
         elif not self._summary_timer.isActive():

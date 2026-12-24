@@ -10,7 +10,7 @@ from PySide6.QtCore import QObject, QRunnable, Signal
 from ..applog import describe_error, log
 from ..cancellation import cancellable
 from ..config import ConfigStore
-from ..errors import user_message
+from ..errors import LocalizedText, user_message
 from ..extractor import (
     FastExtractionResult,
     enrich_with_ai_stage,
@@ -23,18 +23,18 @@ from ..models import AppSettings, PaperMetadata
 
 class FastStageSignals(QObject):
     finished = Signal(int, str, object, str)  # generation, item_id, FastExtractionResult, target_filename
-    failed = Signal(int, str, str)            # generation, item_id, error_message
+    failed = Signal(int, str, object)         # generation, item_id, LocalizedText
 
 
 class AiStageSignals(QObject):
     finished = Signal(int, str, object, str)  # generation, item_id, PaperMetadata, target_filename
-    failed = Signal(int, str, str)            # generation, item_id, error_message
+    failed = Signal(int, str, object)         # generation, item_id, LocalizedText
 
 
 def _failure_message(exc: Exception, settings: AppSettings) -> str:
     log.error("Analyse fehlgeschlagen: %s", describe_error(exc))
-    lang = norm_lang(settings.language)
-    return tr(lang, "analysis_failed", reason=user_message(exc, lang))
+    texts = {lang: tr(lang, "analysis_failed", reason=user_message(exc, lang)) for lang in ("de", "en")}
+    return LocalizedText(norm_lang(settings.language), **texts)
 
 
 class FastAnalyzeWorker(QRunnable):

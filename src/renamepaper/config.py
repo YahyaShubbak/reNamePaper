@@ -87,7 +87,11 @@ def _save_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        try:
+            content = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:  # Linux erlaubt Dateinamen, die kein gültiges UTF-8 sind
+            content = json.dumps(data, indent=2).encode("ascii")
+        tmp.write_bytes(content)
         tmp.replace(path)
     except Exception:
         try:

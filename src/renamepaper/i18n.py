@@ -72,6 +72,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "sched_mode_balanced": "CPU {cpu:.0f}% · {ram:.1f} GB RAM frei (Ausgewogen)",
         "sched_mode_throttled": "CPU {cpu:.0f}% – gedrosselt ({ram:.1f} GB RAM frei)",
         "sched_mode_low_ram": "Wenig RAM ({ram:.1f} GB frei) – KI wartet",
+        "sched_mode_low_ram_no_ai": "Wenig RAM ({ram:.1f} GB frei)",
+        "low_ram_rules_body": (
+            "Für die KI ist zu wenig Arbeitsspeicher frei ({free:.1f} GB, nötig sind {needed:.1f} GB). "
+            "Der Titel wurde deshalb nach festen Regeln gekürzt."
+        ),
         "btn_pause": "Pause",
         "btn_resume": "Fortsetzen",
         "btn_cancel_analysis": "Abbrechen",
@@ -479,6 +484,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "sched_mode_balanced": "CPU {cpu:.0f}% · {ram:.1f} GB RAM free (Balanced)",
         "sched_mode_throttled": "CPU {cpu:.0f}% – throttled ({ram:.1f} GB RAM free)",
         "sched_mode_low_ram": "Low RAM ({ram:.1f} GB free) – AI is waiting",
+        "sched_mode_low_ram_no_ai": "Low RAM ({ram:.1f} GB free)",
+        "low_ram_rules_body": (
+            "Not enough free memory for the AI ({free:.1f} GB, {needed:.1f} GB needed). "
+            "The title was shortened by fixed rules instead."
+        ),
         "btn_pause": "Pause",
         "btn_resume": "Resume",
         "btn_cancel_analysis": "Cancel",

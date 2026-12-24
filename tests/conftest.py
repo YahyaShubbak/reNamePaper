@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 import pytest
 import shiboken6
 
+from renamepaper.gui import edit_dialog, main_window
 from renamepaper.gui.scheduler import AnalysisScheduler
 
 
@@ -20,6 +21,13 @@ def _qt_application():
     eines späteren Tests den ganzen Lauf ab.
     """
     yield QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def _enough_ram(monkeypatch):
+    """Ergebnisse sollen nicht davon abhängen, wie viel RAM der Testrechner gerade frei hat."""
+    for module in (edit_dialog, main_window):
+        monkeypatch.setattr(module, "ram_shortage", lambda *_a: None)
 
 
 @pytest.fixture(autouse=True)

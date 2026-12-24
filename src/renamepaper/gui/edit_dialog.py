@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -26,6 +27,7 @@ from ..local_llm import (
     LocalTitleLLM,
     is_model_ready,
     is_runtime_ready,
+    ram_shortage,
     take_ai_failure,
     take_token_limit_state,
 )
@@ -478,7 +480,14 @@ class EditPaperDialog(QDialog):
         self.shorten_title_btn.setEnabled(False)
         self.shorten_title_btn.setText(self._t("edit_shorten_running"))
 
+        shortage: list[tuple[float, float]] = []
+
         def work() -> tuple[str, bool, str, str, bool]:
+            if settings.local_llm_enabled:
+                missing = ram_shortage(settings.local_llm_model_path, settings.local_llm_model)
+                if missing is not None:
+                    shortage.append(missing)
+                    settings.local_llm_enabled = False
             take_token_limit_state()
             take_ai_failure()
             with LocalTitleLLM.job():
@@ -512,6 +521,13 @@ class EditPaperDialog(QDialog):
             self.edited_metadata.ai_failed = ai_failed
             self.title_edit.setText(short)
             self._refresh_preview()
+            if shortage:
+                free, needed = shortage[0]
+                QMessageBox.information(
+                    self,
+                    self.windowTitle(),
+                    self._t("low_ram_rules_body", free=free / 1024, needed=needed / 1024),
+                )
 
         run_in_background(self, work, done, lambda _exc: done(None))
 
@@ -524,6 +540,7 @@ class EditPaperDialog(QDialog):
         self.edited_metadata.ai_token_limit = ""
         self.edited_metadata.ai_failed = False
         self.edited_metadata.online_match_unsure = False
+        self.edited_metadata.online_failed = False
         self._sync_fields_to_metadata()
         self.edited_metadata.warnings_ignored = self.ignore_warn_cb.isChecked()
         edited_tag = "(edited)" if self.lang == "en" else "(bearbeitet)"

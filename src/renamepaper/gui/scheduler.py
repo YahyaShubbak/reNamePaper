@@ -56,8 +56,8 @@ class AnalysisScheduler(QObject):
     item_fast_preview = Signal(str, object, str)
     # item_id, metadata, target_filename, low_ram_fallback
     item_finished = Signal(str, object, str, bool)
-    # item_id, error_message
-    item_failed = Signal(str, str)
+    # item_id, LocalizedText
+    item_failed = Signal(str, object)
     # done, total, ai_pending, mode, resources, paused
     progress_changed = Signal(int, int, int, str, object, bool)
     # emittiert, wenn llama-server nach Leerlauf automatisch entladen wurde

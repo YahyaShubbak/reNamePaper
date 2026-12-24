@@ -273,6 +273,9 @@ class PaperItem:
     status_message: str = "Analysiere PDF..."
     blocking_processes: list[str] = field(default_factory=list)
     selected: bool = True
+    has_result: bool = False  # mindestens einmal vollständig analysiert
+    last_error: str = ""  # Meldung, falls die letzte Analyse gescheitert ist
+    selected_before_error: bool = True
 
     def __post_init__(self) -> None:
         self.original_path = Path(self.original_path)
