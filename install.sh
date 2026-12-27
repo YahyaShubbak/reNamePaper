@@ -10,10 +10,12 @@ if [[ "$OS_NAME" == "Darwin" ]]; then
     IS_MACOS=1
     OS_LABEL="macOS"
     DATA_DIR="$HOME/Library/Application Support/RenamePaper"
+    SHARED_MODELS_DIR="$HOME/Library/Application Support/models"
     MACOS_APP_DIR="$HOME/Applications/ReNamePaper.app"
 else
     OS_LABEL="Linux"
     DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/renamepaper"
+    SHARED_MODELS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/models"
     MACOS_APP_DIR=""
 fi
 
@@ -619,6 +621,7 @@ do_remove() {
     fi
     echo "  3. Ask separately whether to delete saved settings & local AI model in:"
     echo "     \"$DATA_DIR\""
+    echo "     \"$SHARED_MODELS_DIR\""
     echo "  Note: Your PDF files and source code will NOT be touched."
     echo ""
 
@@ -653,15 +656,45 @@ do_remove() {
         fi
     fi
 
+    # Healthpy uses the Qwen model as well if it has put its own part of it into the shared folder
+    local qwen_name="Qwen3.5-4B-Q4_K_M.gguf" healthpy_file="$SHARED_MODELS_DIR/Qwen3.5-4B-mmproj-F16.gguf"
     if [[ -d "$DATA_DIR" ]]; then
         echo ""
         echo "The folder \"$DATA_DIR\" contains saved settings,"
-        echo "custom journal abbreviations, and any downloaded AI models (~2.7 - 5.8 GB)."
+        echo "custom journal abbreviations, the AI engine, and AI models of earlier versions."
         if ask_no_default "Delete this folder as well?"; then
+            if [[ -f "$DATA_DIR/models/$qwen_name" && -f "$healthpy_file" && ! -e "$SHARED_MODELS_DIR/$qwen_name" ]]; then
+                mv "$DATA_DIR/models/$qwen_name" "$SHARED_MODELS_DIR/"
+            fi
             rm -rf "$DATA_DIR"
             echo "[OK] \"$DATA_DIR\" deleted."
         else
-            echo "[INFO] Settings and AI model were kept."
+            echo "[INFO] Settings were kept."
+        fi
+    fi
+
+    # Other programs may keep their models in this folder too: exact names only
+    local gemma="$SHARED_MODELS_DIR/gemma-4-E2B-it-Q4_K_M.gguf" qwen="$SHARED_MODELS_DIR/$qwen_name"
+    local model_files=("$gemma" "$gemma.part" "$qwen.part") file found=0
+    if [[ -f "$qwen" && -f "$healthpy_file" ]]; then
+        echo ""
+        echo "[INFO] \"$qwen\" stays, because Healthpy uses it too."
+    else
+        model_files+=("$qwen")
+    fi
+    for file in "${model_files[@]}"; do
+        if [[ -f "$file" ]]; then found=1; fi
+    done
+    if (( found )); then
+        echo ""
+        echo "The folder \"$SHARED_MODELS_DIR\" contains"
+        echo "downloaded AI models (~2.7 - 5.8 GB) of ReNamePaper."
+        if ask_no_default "Delete these models as well?"; then
+            rm -f "${model_files[@]}"
+            rmdir "$SHARED_MODELS_DIR" 2>/dev/null || true
+            echo "[OK] AI models deleted."
+        else
+            echo "[INFO] AI models were kept."
         fi
     fi
 

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 import pytest
 import shiboken6
 
+from renamepaper import config, local_llm
 from renamepaper.gui import edit_dialog, main_window
 from renamepaper.gui.scheduler import AnalysisScheduler
 
@@ -28,6 +29,13 @@ def _enough_ram(monkeypatch):
     """Ergebnisse sollen nicht davon abhängen, wie viel RAM der Testrechner gerade frei hat."""
     for module in (edit_dialog, main_window):
         monkeypatch.setattr(module, "ram_shortage", lambda *_a: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_models(monkeypatch, tmp_path):
+    """Die Modelle auf dem Testrechner sollen nicht mitspielen und schon gar nicht gelöscht werden."""
+    for module in (config, local_llm):
+        monkeypatch.setattr(module, "get_shared_models_dir", lambda: tmp_path / "shared-models")
 
 
 @pytest.fixture(autouse=True)

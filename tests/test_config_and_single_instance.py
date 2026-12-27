@@ -321,13 +321,14 @@ def test_release_with_open_connection_neither_crashes_nor_logs(tmp_path, client)
 
 # --- Schutz eigener Modelldateien ---
 
+GEMMA = local_llm.MODEL_CATALOG["gemma-4-e2b"].filename
+
 
 @pytest.fixture
 def own_model(app, tmp_path, monkeypatch):
-    models = tmp_path / "app" / "models"
+    models = local_llm.get_shared_models_dir()
     models.mkdir(parents=True)
-    monkeypatch.setattr(sd, "get_default_model_path", lambda key="gemma-4-e2b": models / f"{key}.gguf")
-    monkeypatch.setattr(local_llm, "get_default_model_path", lambda key="gemma-4-e2b": models / f"{key}.gguf")
+    monkeypatch.setattr(local_llm, "get_config_dir", lambda: tmp_path / "app")
     monkeypatch.setattr(sd, "is_runtime_ready", lambda: True)
     monkeypatch.setattr(sd, "is_runtime_current", lambda: True)
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
@@ -353,7 +354,7 @@ def test_catalog_download_never_touches_own_file(app, own_model, monkeypatch, ok
     dlg._on_download_model()
     assert _wait_until(app, lambda: not dlg._download_requested)
     assert own.read_bytes() == before
-    assert (models / "gemma-4-e2b.gguf").exists() is ok
+    assert (models / GEMMA).exists() is ok
     # Nach Erfolg wird das geladene Katalogmodell verwendet, sonst bleibt die eigene Datei eingestellt
     assert dlg.settings.local_llm_model_path == ("" if ok else str(own))
     dlg.close()
@@ -373,9 +374,31 @@ def test_delete_only_unlinks_own_file_but_removes_app_model(app, own_model):
     assert own.exists()
     assert dlg.settings.local_llm_model_path == ""
 
-    app_model = models / "gemma-4-e2b.gguf"
+    app_model = models / GEMMA
     app_model.write_bytes(b"GGUF")
     dlg.settings.local_llm_model_path = str(app_model)
     dlg._on_delete_model()
     assert not app_model.exists()
+
+    foreign = models / "anderes-programm.gguf"  # im gemeinsamen Ordner, aber nicht von uns
+    foreign.write_bytes(b"GGUF")
+    dlg.settings.local_llm_model_path = str(foreign)
+    dlg._on_delete_model()
+    assert foreign.exists() and dlg.settings.local_llm_model_path == ""
+    dlg.close()
+
+
+@pytest.mark.parametrize("with_healthpy", [True, False])
+def test_delete_says_when_healthpy_uses_the_model_too(app, own_model, monkeypatch, with_healthpy):
+    _own, models = own_model
+    qwen = models / local_llm.MODEL_CATALOG["qwen3.5-4b"].filename
+    qwen.write_bytes(b"GGUF")
+    if with_healthpy:
+        (models / local_llm.HEALTHPY_VISION_FILENAME).write_bytes(b"GGUF")
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **_k: asked.append(a[2]) or QMessageBox.StandardButton.No)
+    dlg = sd.SettingsDialog(AppSettings(local_llm_model="qwen3.5-4b"), {})
+    dlg._on_delete_model()
+    question = dlg._t("set_del_model_body", path=qwen)
+    assert asked == [question + (dlg._t("set_del_model_healthpy") if with_healthpy else "")] and qwen.exists()
     dlg.close()

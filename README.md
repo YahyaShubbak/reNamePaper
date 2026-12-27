@@ -109,7 +109,7 @@ Requires **Python 3.11 – 3.14** (both installers automatically detect the newe
    - **Fresh install:** Explains every step upfront and asks for confirmation (`Y` / `Enter` or `n`). Creates `.venv`, installs dependencies, runs a self-test, and optionally downloads `llama.cpp` (~25 MB) + **`Gemma 4 E2B` (~3.1 GB, Default)** or **`Qwen3.5-4B` (~2.7 GB, Optional)**, or both, and creates a Desktop shortcut.
    - **Existing installation (`update` / `remove`):**
      - **Update:** Uses `pip`'s dependency resolver (`--dry-run --report`) to upgrade only conflict-free packages after confirmation, followed by `pip check`. If the folder is a git checkout, it also tells you when a new ReNamePaper version is available (get it with `git pull`). When switching to a newer Python version, the previous environment is kept until the new one works.
-     - **Remove:** Cleanly removes `.venv` and the Desktop shortcut, and asks separately before removing settings/models in `%APPDATA%\RenamePaper`.
+     - **Remove:** Cleanly removes `.venv` and the Desktop shortcut, and asks separately before removing settings in `%APPDATA%\RenamePaper` and models in `%LOCALAPPDATA%\models`.
 2. Launch via **`start.bat`** (you can also drag PDFs directly onto `start.bat`).
 
 ### macOS & Linux (`install.sh` / `start.sh`)
@@ -132,9 +132,21 @@ If your shell reports *Permission denied* (e.g. the executable bit was lost whil
 
 ## Local Data & Model Paths
 
-- **Windows:** `%APPDATA%\RenamePaper\` (`models\gemma-4-E2B-it-Q4_K_M.gguf` / optional `models\Qwen3.5-4B-Q4_K_M.gguf`)
-- **macOS:** `~/Library/Application Support/RenamePaper/` (`models/gemma-4-E2B-it-Q4_K_M.gguf` / optional `models/Qwen3.5-4B-Q4_K_M.gguf`)
-- **Linux (XDG):** `${XDG_DATA_HOME:-~/.local/share}/renamepaper/` (`models/gemma-4-E2B-it-Q4_K_M.gguf` / optional `models/Qwen3.5-4B-Q4_K_M.gguf`)
+Settings, journal abbreviations and the AI engine:
+
+- **Windows:** `%APPDATA%\RenamePaper\`
+- **macOS:** `~/Library/Application Support/RenamePaper/`
+- **Linux (XDG):** `${XDG_DATA_HOME:-~/.local/share}/renamepaper/`
+
+AI models (`gemma-4-E2B-it-Q4_K_M.gguf` / optional `Qwen3.5-4B-Q4_K_M.gguf`):
+
+- **Windows:** `%LOCALAPPDATA%\models\`
+- **macOS:** `~/Library/Application Support/models/`
+- **Linux (XDG):** `${XDG_DATA_HOME:-~/.local/share}/models/`
+
+Models that an earlier version downloaded into `models/` next to the settings are still used there. You can move them to the new folder.
+
+**Together with [Healthpy](https://github.com/YahyaShubbak/Healthpy):** both programs use the same model folder, so Qwen3.5-4B is downloaded and stored only once. ReNamePaper tells you before it deletes a model that Healthpy uses too, and uninstalling ReNamePaper leaves that file in place.
 
 ---
 

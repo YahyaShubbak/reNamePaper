@@ -14,6 +14,7 @@ set "VENV_READY_FILE=%VENV_DIR%\.renamepaper-ready"
 set "RECREATING=0"
 set "HELPER=%~dp0scripts\installer_helper.py"
 set "APPDATA_RP=%APPDATA%\RenamePaper"
+set "SHARED_MODELS=%LOCALAPPDATA%\models"
 
 echo ====================================================================
 echo   ReNamePaper - Local Installer / Updater / Uninstaller (Windows)
@@ -351,6 +352,7 @@ echo   1. Completely remove the virtual environment ".venv" from this folder.
 echo   2. Remove the Desktop shortcut "ReNamePaper.lnk" (if present).
 echo   3. Ask separately whether to delete saved settings ^& local AI model in:
 echo      "%APPDATA_RP%"
+echo      "%SHARED_MODELS%"
 echo   Note: Your PDF files and source code will NOT be touched.
 echo.
 
@@ -376,21 +378,64 @@ REM Remove Desktop shortcut if present
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$p = Join-Path ([Environment]::GetFolderPath('Desktop')) 'ReNamePaper.lnk'; if (Test-Path $p) { Remove-Item -Force $p; Write-Output '[OK] Desktop shortcut removed.' }"
 
+REM Healthpy uses the Qwen model as well if it has put its own part of it into the shared folder
+set "GEMMA=%SHARED_MODELS%\gemma-4-E2B-it-Q4_K_M.gguf"
+set "QWEN=%SHARED_MODELS%\Qwen3.5-4B-Q4_K_M.gguf"
+set "OLD_QWEN=%APPDATA_RP%\models\Qwen3.5-4B-Q4_K_M.gguf"
+set "HEALTHPY_FILE=%SHARED_MODELS%\Qwen3.5-4B-mmproj-F16.gguf"
+
 REM Optional: Delete settings & local AI model (default: No to protect download)
 if exist "%APPDATA_RP%" (
     echo.
     echo The folder "%APPDATA_RP%" contains saved settings,
-    echo custom journal abbreviations, and any downloaded AI models ^(~2.7 - 5.8 GB^).
+    echo custom journal abbreviations, the AI engine, and AI models of earlier versions.
     set "DEL_DATA="
     set /p DEL_DATA="Delete this folder as well? [y/N] (Enter = No): "
+    if /i "!DEL_DATA!"=="yes" set "DEL_DATA=y"
     if /i "!DEL_DATA!"=="y" (
-        rmdir /s /q "%APPDATA_RP%"
-        echo [OK] "%APPDATA_RP%" deleted.
-    ) else if /i "!DEL_DATA!"=="yes" (
+        if exist "%HEALTHPY_FILE%" if exist "%OLD_QWEN%" if not exist "%QWEN%" move "%OLD_QWEN%" "%QWEN%" >nul
         rmdir /s /q "%APPDATA_RP%"
         echo [OK] "%APPDATA_RP%" deleted.
     ) else (
-        echo [INFO] Settings and AI model were kept.
+        echo [INFO] Settings were kept.
+    )
+)
+
+REM Other programs may keep their models in this folder too: exact names only
+set "DEL_QWEN=1"
+if exist "%QWEN%" if exist "%HEALTHPY_FILE%" (
+    set "DEL_QWEN=0"
+    echo.
+    echo [INFO] "%QWEN%" stays, because Healthpy uses it too.
+)
+set "HAS_MODELS=0"
+if exist "%GEMMA%" set "HAS_MODELS=1"
+if exist "%GEMMA%.part" set "HAS_MODELS=1"
+if exist "%QWEN%.part" set "HAS_MODELS=1"
+if "%DEL_QWEN%"=="1" if exist "%QWEN%" set "HAS_MODELS=1"
+if "%HAS_MODELS%"=="1" (
+    echo.
+    echo The folder "%SHARED_MODELS%" contains
+    echo downloaded AI models ^(~2.7 - 5.8 GB^) of ReNamePaper.
+    set "DEL_MODELS="
+    set /p DEL_MODELS="Delete these models as well? [y/N] (Enter = No): "
+    if /i "!DEL_MODELS!"=="yes" set "DEL_MODELS=y"
+    if /i "!DEL_MODELS!"=="y" (
+        if exist "%GEMMA%" del /q "%GEMMA%"
+        if exist "%GEMMA%.part" del /q "%GEMMA%.part"
+        if exist "%QWEN%.part" del /q "%QWEN%.part"
+        if "%DEL_QWEN%"=="1" if exist "%QWEN%" del /q "%QWEN%"
+        rmdir "%SHARED_MODELS%" 2>nul
+        set "LEFT="
+        if exist "%GEMMA%" set "LEFT=1"
+        if "%DEL_QWEN%"=="1" if exist "%QWEN%" set "LEFT=1"
+        if defined LEFT (
+            echo [WARN] Not all AI models could be deleted, perhaps a program is still using them.
+        ) else (
+            echo [OK] AI models deleted.
+        )
+    ) else (
+        echo [INFO] AI models were kept.
     )
 )
 

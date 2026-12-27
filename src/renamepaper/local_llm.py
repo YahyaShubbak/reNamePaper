@@ -36,7 +36,7 @@ import requests
 
 from . import __version__
 from .applog import describe_error, log
-from .config import get_config_dir
+from .config import get_config_dir, get_shared_models_dir
 from .errors import UserError
 from .models import normalize_document_date
 from .resources import read_memory_mb
@@ -81,6 +81,7 @@ class ModelSpec:
 
 
 DEFAULT_MODEL_KEY = "gemma-4-e2b"
+HEALTHPY_VISION_FILENAME = "Qwen3.5-4B-mmproj-F16.gguf"  # lädt nur Healthpy
 
 MODEL_CATALOG: dict[str, ModelSpec] = {
     "gemma-4-e2b": ModelSpec(
@@ -253,10 +254,34 @@ def infer_model_short_name(custom_path: str = "", model_key: str = DEFAULT_MODEL
 
 
 def get_default_model_path(model_key: str = DEFAULT_MODEL_KEY) -> Path:
-    """Standard-Speicherpfad für das gewählte lokale GGUF-Modell."""
-    models_dir = get_config_dir() / "models"
-    models_dir.mkdir(parents=True, exist_ok=True)
-    return models_dir / get_model_spec(model_key).filename
+    """Standard-Speicherpfad für das gewählte lokale GGUF-Modell.
+
+    Frühere Versionen haben in den App-Ordner geladen; was dort (auch erst teilweise) liegt, wird weiter benutzt.
+    """
+    filename = get_model_spec(model_key).filename
+    shared = get_shared_models_dir() / filename
+    earlier = get_config_dir() / "models" / filename
+    if not shared.is_file() and (earlier.is_file() or earlier.with_name(f"{filename}.part").is_file()):
+        return earlier
+    return shared
+
+
+def is_app_model_file(path: Path) -> bool:
+    """True für Modelle dieser App. Alles andere im gemeinsamen Ordner gehört anderen Programmen oder dem Nutzer."""
+    try:
+        folder = path.resolve().parent
+        if folder == (get_config_dir() / "models").resolve():
+            return True
+        names = {spec.filename for spec in MODEL_CATALOG.values()}
+        return folder == get_shared_models_dir().resolve() and path.name in names
+    except OSError:
+        return False
+
+
+def is_used_by_healthpy(path: Path) -> bool:
+    """True, wenn auch Healthpy mit dieser Datei arbeitet (dann liegt sein Bildteil im gemeinsamen Ordner)."""
+    vision = get_shared_models_dir() / HEALTHPY_VISION_FILENAME
+    return path.name == MODEL_CATALOG["qwen3.5-4b"].filename and vision.is_file()
 
 
 def get_runtime_dir() -> Path:
@@ -544,7 +569,12 @@ def _stream_download(
         except _StalePartError:
             part_path.unlink(missing_ok=True)
             raise
-    part_path.replace(dest)
+    try:
+        part_path.replace(dest)
+    except PermissionError:  # Windows: Healthpy hat die Datei inzwischen geladen und benutzt sie
+        if not (expected_size and dest.is_file() and dest.stat().st_size == expected_size):
+            raise
+        part_path.unlink(missing_ok=True)
     return dest
 
 
@@ -732,6 +762,7 @@ def download_model(
         size = dest.stat().st_size
         if progress_callback:
             progress_callback(size, size)
+        dest.with_suffix(dest.suffix + ".part").unlink(missing_ok=True)  # Rest, falls Healthpy schneller war
         return dest
 
     _stream_download(

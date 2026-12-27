@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 import io
 from pathlib import Path
@@ -13,8 +14,9 @@ import pytest
 import requests
 
 from renamepaper import local_llm
-from renamepaper.local_llm import MODEL_CATALOG, RuntimeAsset, _stream_download
+from renamepaper.local_llm import MODEL_CATALOG, RuntimeAsset, _stream_download, download_model
 
+REAL_SHARED_DIR = local_llm.get_shared_models_dir  # für die Tests ersetzt, siehe conftest
 URL = "https://huggingface.co/a/b/resolve/rev/datei.bin"
 DATA = b"GGUF" + bytes(range(256)) * 40
 SHA = hashlib.sha256(DATA).hexdigest()
@@ -258,3 +260,105 @@ def test_unfinished_download_is_not_used(runtime):
     exe.write_text("#!/bin/sh\nexit 0\n")
     exe.chmod(0o755)
     assert local_llm.get_llama_server_path() is None
+
+
+# ── Gemeinsamer Modellordner ─────────────────────────────────────────────────
+
+
+@pytest.fixture
+def folders(monkeypatch, tmp_path):
+    """(gemeinsamer Ordner, Ordner früherer Versionen)"""
+    monkeypatch.setattr(local_llm, "get_config_dir", lambda: tmp_path / "renamepaper")
+    earlier = tmp_path / "renamepaper" / "models"
+    for folder in (local_llm.get_shared_models_dir(), earlier):
+        folder.mkdir(parents=True)
+    return local_llm.get_shared_models_dir(), earlier
+
+
+def test_model_is_downloaded_into_the_shared_folder(server, monkeypatch, tmp_path):
+    monkeypatch.setattr(local_llm, "get_config_dir", lambda: tmp_path / "renamepaper")
+    spec = replace(MODEL_CATALOG["qwen3.5-4b"], download_url=URL, download_size=len(DATA), sha256=SHA, min_valid_bytes=100)
+    monkeypatch.setitem(MODEL_CATALOG, "qwen3.5-4b", spec)
+    path = download_model(model_key="qwen3.5-4b")
+    assert path == local_llm.get_shared_models_dir() / spec.filename and path.read_bytes() == DATA
+    download_model(model_key="qwen3.5-4b")
+    assert len(server.requests) == 1
+    rest = path.with_name(f"{path.name}.part")  # abgebrochen, während Healthpy dieselbe Datei lud
+    rest.write_bytes(DATA[:10])
+    download_model(model_key="qwen3.5-4b")
+    assert not rest.exists()
+
+
+@pytest.mark.parametrize(("files", "expected"), [
+    ((), "shared"),
+    (("shared",), "shared"),
+    (("earlier",), "earlier"),
+    (("earlier.part",), "earlier"),
+    (("shared", "earlier"), "shared"),
+    (("shared", "earlier.part"), "shared"),
+])
+def test_models_of_earlier_versions_are_still_used(folders, files, expected):
+    name = MODEL_CATALOG["gemma-4-e2b"].filename
+    places = {"shared": folders[0] / name, "earlier": folders[1] / name, "earlier.part": folders[1] / f"{name}.part"}
+    for file in files:
+        places[file].write_bytes(b"GGUF")
+    assert local_llm.get_default_model_path("gemma-4-e2b") == places[expected]
+
+
+def test_only_our_own_models_count_as_such(folders, tmp_path):
+    shared, earlier = folders
+    name = MODEL_CATALOG["gemma-4-e2b"].filename
+    assert local_llm.is_app_model_file(shared / name)
+    assert local_llm.is_app_model_file(earlier / "Qwen3.5-2B-Q4_K_M.gguf")
+    assert not local_llm.is_app_model_file(shared / "anderes-programm.gguf")
+    assert not local_llm.is_app_model_file(tmp_path / name)
+
+
+@pytest.mark.parametrize("folder", [0, 1])
+def test_healthpy_uses_the_file_in_both_folders(folders, folder):
+    qwen = folders[folder] / MODEL_CATALOG["qwen3.5-4b"].filename
+    assert not local_llm.is_used_by_healthpy(qwen)
+    (folders[0] / local_llm.HEALTHPY_VISION_FILENAME).write_bytes(b"GGUF")
+    assert local_llm.is_used_by_healthpy(qwen)
+    assert not local_llm.is_used_by_healthpy(qwen.with_name(MODEL_CATALOG["gemma-4-e2b"].filename))
+
+
+@pytest.mark.parametrize("same_file", [True, False])
+def test_healthpy_was_faster_and_has_the_file_open(server, monkeypatch, tmp_path, same_file):
+    """Unter Windows lässt sich eine geöffnete Datei nicht ersetzen."""
+    dest = tmp_path / "datei.bin"
+    dest.write_bytes(DATA if same_file else b"etwas anderes")
+
+    def refuse(*_a):
+        raise PermissionError(13, "Zugriff verweigert")
+
+    monkeypatch.setattr(Path, "replace", refuse)
+    if same_file:
+        assert _stream_download(URL, dest, expected_size=len(DATA), expected_sha256=SHA) == dest
+        assert not list(tmp_path.glob("*.part"))
+    else:
+        with pytest.raises(PermissionError):
+            _stream_download(URL, dest, expected_size=len(DATA), expected_sha256=SHA)
+
+
+def test_where_the_shared_folder_is(monkeypatch, tmp_path):
+    """Derselbe Ordner wie in Healthpy (own_model.models_dir)."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    assert REAL_SHARED_DIR() == tmp_path / "models"
+    monkeypatch.delenv("XDG_DATA_HOME")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert REAL_SHARED_DIR() == tmp_path / ".local" / "share" / "models"
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert REAL_SHARED_DIR() == tmp_path / "models"
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    assert REAL_SHARED_DIR() == tmp_path / "Library" / "Application Support" / "models"
+
+
+def test_both_programs_name_the_same_file():
+    """Healthpy sucht genau nach diesem Namen und dieser Prüfsumme (own_model.WEIGHTS)."""
+    spec = MODEL_CATALOG["qwen3.5-4b"]
+    assert spec.filename == "Qwen3.5-4B-Q4_K_M.gguf"
+    assert spec.sha256 == "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"

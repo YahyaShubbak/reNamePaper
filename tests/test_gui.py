@@ -989,6 +989,8 @@ def test_all_catalog_models_selectable_and_ai_titles_labelled(tmp_path: Path):
 
 
 def test_legacy_qwen2b_setting_migrates_without_disabling_ai(tmp_path: Path):
+    from renamepaper.config import get_shared_models_dir
+
     def load(name: str, files: tuple[str, ...], path: str = "") -> tuple[AppSettings, Path]:
         cfg = tmp_path / name
         models = cfg / "models"
@@ -1009,6 +1011,11 @@ def test_legacy_qwen2b_setting_migrates_without_disabling_ai(tmp_path: Path):
     for name, path in (("both", ""), ("both_explicit", "{models}/" + old)):
         s, _ = load(name, (old, new), path)
         assert (s.local_llm_model, s.local_llm_model_path) == ("gemma-4-e2b", "")
+    # Gemma liegt schon im gemeinsamen Ordner
+    get_shared_models_dir().mkdir()
+    (get_shared_models_dir() / new).write_bytes(b"GGUF")
+    s, _ = load("shared", (old,))
+    assert s.local_llm_model_path == ""
     # Kein Modell -> neuer Standard; fremder eigener Pfad bleibt unangetastet
     s, _ = load("none", ())
     assert (s.local_llm_model, s.local_llm_model_path) == ("gemma-4-e2b", "")

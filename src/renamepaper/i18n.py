@@ -408,6 +408,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "set_del_model_title": "Lokales Modell löschen",
         "set_del_model_body": "Möchtest du die lokale Modelldatei wirklich löschen?\n\n{path}",
+        "set_del_model_healthpy": "\n\nHealthpy benutzt diese Datei ebenfalls und müsste sie neu herunterladen.",
         "set_del_err_title": "Fehler beim Löschen",
         "set_journals_hint": (
             "Journals geladener Paper werden hier automatisch ergänzt. "
@@ -819,6 +820,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "set_del_model_title": "Delete Local Model",
         "set_del_model_body": "Do you really want to delete the local model file?\n\n{path}",
+        "set_del_model_healthpy": "\n\nHealthpy uses this file as well and would have to download it again.",
         "set_del_err_title": "Delete Failed",
         "set_journals_hint": (
             "Journals from loaded papers are automatically added here. "

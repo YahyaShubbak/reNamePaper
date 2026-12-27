@@ -47,9 +47,11 @@ from ..local_llm import (
     get_model_size_mb,
     get_model_spec,
     infer_model_short_name,
+    is_app_model_file,
     is_model_ready,
     is_runtime_current,
     is_runtime_ready,
+    is_used_by_healthpy,
     normalize_model_key,
     resolve_model_path,
 )
@@ -582,14 +584,6 @@ class _ModelDownloadThread(QThread):
 # noch in einem Netzwerkaufruf hängen, und Qt bricht den Prozess ab, wenn ein laufender QThread zerstört wird.
 # Nur aus dem GUI-Thread verwenden.
 _active_downloads: list[_ModelDownloadThread] = []
-
-
-def _is_app_model_file(path: Path) -> bool:
-    """True für Modelle im App-Ordner, False für eigene Dateien des Nutzers."""
-    try:
-        return path.resolve().parent == get_default_model_path().parent.resolve()
-    except OSError:
-        return False
 
 
 def _is_download_active() -> bool:
@@ -1279,7 +1273,7 @@ class SettingsDialog(QDialog):
             return
         self.download_status_lbl.setText(self._t("set_connecting"))
         model_key = self._selected_model_key()
-        # Katalogmodelle nur in den App-Ordner laden, nie an den Pfad einer eigenen GGUF-Datei
+        # Katalogmodelle nur in den Modellordner laden, nie an den Pfad einer eigenen GGUF-Datei
         target = get_default_model_path(model_key)
         self._download_thread = _ModelDownloadThread(target, model_key=model_key, lang=self.lang)
         self._download_thread.percent.connect(self._on_download_progress)
@@ -1358,7 +1352,7 @@ class SettingsDialog(QDialog):
         if not path.is_file():
             self._refresh_model_status()
             return
-        if not _is_app_model_file(path):
+        if not is_app_model_file(path):
             # Eigene Dateien des Nutzers werden nie gelöscht, nur nicht mehr verwendet
             ans = QMessageBox.question(
                 self,
@@ -1375,7 +1369,8 @@ class SettingsDialog(QDialog):
         ans = QMessageBox.question(
             self,
             self._t("set_del_model_title"),
-            self._t("set_del_model_body", path=path),
+            self._t("set_del_model_body", path=path)
+            + (self._t("set_del_model_healthpy") if is_used_by_healthpy(path) else ""),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

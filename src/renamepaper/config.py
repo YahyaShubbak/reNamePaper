@@ -40,6 +40,18 @@ def get_config_dir() -> Path:
     return base
 
 
+def get_shared_models_dir() -> Path:
+    """Gemeinsamer Ordner für KI-Modelle, damit keines doppelt auf der Platte liegt (Healthpy nutzt denselben)."""
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        base = Path(local) if local else Path.home() / "AppData" / "Local"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME", "").strip() or Path.home() / ".local" / "share")
+    return base / "models"
+
+
 def _load_json(path: Path, default: Any) -> Any:
     if not path.exists():
         return default
@@ -142,12 +154,13 @@ class ConfigStore:
         if settings.local_llm_model != _LEGACY_MODEL_KEY:
             return settings
         settings.local_llm_model = _SUCCESSOR_MODEL_KEY
-        models_dir = self.config_dir / "models"
-        legacy_file = models_dir / _LEGACY_MODEL_FILENAME
+        legacy_file = self.config_dir / "models" / _LEGACY_MODEL_FILENAME
         custom = settings.local_llm_model_path.strip()
         if custom and Path(custom) != legacy_file:
             return settings
-        keep_legacy = legacy_file.is_file() and not (models_dir / _SUCCESSOR_MODEL_FILENAME).is_file()
+        successor_dirs = (legacy_file.parent, get_shared_models_dir())
+        has_successor = any((folder / _SUCCESSOR_MODEL_FILENAME).is_file() for folder in successor_dirs)
+        keep_legacy = legacy_file.is_file() and not has_successor
         settings.local_llm_model_path = str(legacy_file) if keep_legacy else ""
         return settings
 
