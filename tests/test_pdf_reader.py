@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import subprocess
+import sys
 import threading
 import time
 
@@ -36,6 +38,17 @@ def front(path):
 child._READERS["front"] = front
 child.main()
 """
+
+
+def test_the_reader_cannot_load_onnxruntime() -> None:
+    """PyMuPDF bringt es mit, und es meldet seine Nutzung an Microsoft, sobald es geladen ist."""
+    script = (
+        f"import sys; sys.path.insert(0, {str(Path(pdf_reader.__file__).parent)!r})\n"
+        "import pdf_reader_child\n"
+        "import onnxruntime"
+    )
+    done = subprocess.run([sys.executable, "-P", "-c", script], capture_output=True, text=True, timeout=60)
+    assert "ModuleNotFoundError: import of onnxruntime halted" in done.stderr
 
 
 def _pdf(path: Path, text: str = "Hallo") -> Path:

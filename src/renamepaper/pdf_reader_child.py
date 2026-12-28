@@ -13,7 +13,11 @@ import signal
 import sys
 from typing import Any
 
-import pymupdf
+# PyMuPDF bringt onnxruntime mit, das seine Nutzung an Microsoft meldet, sobald es geladen ist. Zum Lesen von Text wird
+# es nicht gebraucht. So lässt es sich hier nicht laden, auch nicht von einer neuen Version von PyMuPDF.
+sys.modules["onnxruntime"] = None  # type: ignore[assignment]
+
+import pymupdf  # noqa: E402
 
 # Ohne eingebettete Bilder: Sie werden nicht gebraucht, kosten bei Scans aber Sekunden und viel Speicher
 _TEXT_DICT_FLAGS = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
