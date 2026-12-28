@@ -11,6 +11,7 @@ import time
 
 import pymupdf
 
+import installer
 import renamepaper
 
 SRC = str(Path(renamepaper.__file__).resolve().parents[1])
@@ -106,6 +107,10 @@ def test_start_with_file_and_second_start(tmp_path):
         assert all(status in ("READY", "WARNING") for _, status in entries)
         stop.touch()
         assert app.wait(20) == 0
+        # Neue Dateien müssen in installer._own_data stehen, sonst blieben sie beim Deinstallieren liegen
+        data = next(home.rglob("renamepaper.log")).parents[1]
+        known = {path.relative_to(data).parts[0] for path in installer._own_data(data)}
+        assert {path.name for path in data.iterdir() if path.is_file() or any(path.iterdir())} <= known
     finally:
         if app.poll() is None:
             app.kill()

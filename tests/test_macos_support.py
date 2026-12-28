@@ -1,19 +1,16 @@
-"""Tests für plattformübergreifende macOS-Unterstützung (Application Support, lsof-Locks, vm_stat, Metal, Finder, Bash 3.2)."""
+"""Tests für plattformübergreifende macOS-Unterstützung (Application Support, lsof-Locks, vm_stat, Metal, Finder)."""
 
 from __future__ import annotations
 
-import importlib.util
 import os
 from pathlib import Path
-import re
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import installer
 from renamepaper import config, file_lock, local_llm, resources
 from renamepaper.gui.main_window import _may_contain_pdf, _scan_dropped_paths
 from renamepaper.i18n import tr
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_macos_application_support_config_dir(tmp_path: Path, monkeypatch):
@@ -138,30 +135,9 @@ def test_macos_folder_scan_skips_appledouble_and_macosx_and_finder_labels(tmp_pa
 
 
 def test_macos_iconset_renderer_generates_all_retina_pngs(tmp_path: Path):
-    helper_path = REPO_ROOT / "scripts" / "installer_helper.py"
-    spec = importlib.util.spec_from_file_location("installer_helper", helper_path)
-    mod = importlib.util.module_from_spec(spec)
-    assert spec and spec.loader
-    spec.loader.exec_module(mod)
-
-    iconset = tmp_path / "ReNamePaper.iconset"
-    assert mod.cmd_render_macos_icon(str(iconset)) == 0
-    pngs = sorted(p.name for p in iconset.glob("*.png"))
+    installer.render_iconset(tmp_path)
+    pngs = sorted(p.name for p in tmp_path.glob("*.png"))
     assert len(pngs) == 10
     assert "icon_16x16.png" in pngs
     assert "icon_512x512@2x.png" in pngs
-    assert all((iconset / name).stat().st_size > 100 for name in pngs)
-
-
-def test_shell_scripts_are_bash_3_2_compatible_for_macos():
-    for script_name in ("install.sh", "start.sh"):
-        raw = (REPO_ROOT / script_name).read_bytes()
-        assert b"\r\n" not in raw, f"{script_name} darf keine Windows-CRLF-Zeilenenden enthalten"
-        text = raw.decode("utf-8")
-        # macOS liefert /bin/bash 3.2 aus -> Bash 4+ Parameter-Expansion (${var,,} / ${var^^}) ist dort ein Syntaxfehler!
-        assert not re.search(r"\$\{[A-Za-z_][A-Za-z0-9_]*,,\}", text), f"{script_name} enthält Bash-4+ ${{var,,}}"
-        assert not re.search(r"\$\{[A-Za-z_][A-Za-z0-9_]*\^\^\}", text), f"{script_name} enthält Bash-4+ ${{var^^}}"
-    install_txt = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
-    assert "Darwin" in install_txt
-    assert "ReNamePaper.app" in install_txt
-    assert "Application Support/RenamePaper" in install_txt
+    assert all((tmp_path / name).stat().st_size > 100 for name in pngs)

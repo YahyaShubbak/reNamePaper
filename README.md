@@ -101,32 +101,24 @@ All models were run through ReNamePaper's own prompts on a desktop CPU **without
 
 ## Installation, Update & Uninstall
 
-Requires **Python 3.11 – 3.14** (both installers automatically detect the newest compatible Python on your system and create an isolated `.venv` without touching system or Conda packages).
+One file does everything: `run.sh` on Linux and macOS, `run.bat` on Windows.
 
-### Windows (`install.bat` / `start.bat`)
+1. Get the program: `git clone https://github.com/YahyaShubbak/reNamePaper`, or download the ZIP file on GitHub and unpack it. With git, updating also gets new versions of ReNamePaper itself.
+2. Start it:
+   - **Windows:** double-click `run.bat`.
+   - **Linux and macOS:** run `./run.sh` in a terminal in this folder (`bash run.sh` if it says *Permission denied*). Installing also offers an entry in the application menu (Linux) or on the desktop (all systems).
 
-1. Double-click **`install.bat`**:
-   - **Fresh install:** Explains every step upfront and asks for confirmation (`Y` / `Enter` or `n`). Creates `.venv`, installs dependencies, runs a self-test, and optionally downloads `llama.cpp` (~25 MB) + **`Gemma 4 E2B` (~3.1 GB, Default)** or **`Qwen3.5-4B` (~2.7 GB, Optional)**, or both, and creates a Desktop shortcut.
-   - **Existing installation (`update` / `remove`):**
-     - **Update:** Uses `pip`'s dependency resolver (`--dry-run --report`) to upgrade only conflict-free packages after confirmation, followed by `pip check`. If the folder is a git checkout, it also tells you when a new ReNamePaper version is available (get it with `git pull`). When switching to a newer Python version, the previous environment is kept until the new one works.
-     - **Remove:** Cleanly removes `.venv` and the Desktop shortcut, and asks separately before removing settings in `%APPDATA%\RenamePaper` and models in `%LOCALAPPDATA%\models`.
-2. Launch via **`start.bat`** (you can also drag PDFs directly onto `start.bat`).
+The first time, it installs ReNamePaper. After that, it shows a menu: **start**, **update**, **settings** and **uninstall**. It asks before each step; Enter takes the answer in capital letters.
 
-### macOS & Linux (`install.sh` / `start.sh`)
+- **Installing** needs [uv](https://docs.astral.sh/uv/), which is offered if it is missing, and about 220 MB of downloads. Python 3.11 – 3.14 comes from uv if there is none. All packages go into the folder `.venv` here, so your system and Conda stay as they are.
+- **The AI model** is always a question of its own, because it is large (about 3 GB). An interrupted download continues where it stopped. You can also skip it and download it later, in the menu or in the settings of ReNamePaper.
+- **"Open with":** ReNamePaper can be offered when you right-click a PDF file. On macOS, this creates `~/Applications/ReNamePaper.app`, which also takes PDFs that you drop on it in the Dock.
+- **Updating** installs only versions that fit together, and tests them. If something does not work, the previous versions come back.
+- **Uninstalling** removes `.venv` and all shortcuts. Your PDF files stay. Settings and AI models are only deleted if you say so.
 
-```bash
-./install.sh
-```
+Files can also be given directly: `./run.sh --start paper.pdf`, or drag PDFs onto `run.bat`. All options: `./run.sh --help`.
 
-If your shell reports *Permission denied* (e.g. the executable bit was lost while copying), run `bash install.sh` instead.
-
-- **Fresh install:** Automatically detects the newest compatible Python (`3.14` → `3.11`, including Homebrew `/opt/homebrew`, python.org, Conda, and pyenv), checks `venv`/`ensurepip`, installs all packages into `.venv`, offers the optional `llama.cpp` (**Apple Silicon `arm64` with Metal** / Intel `x86_64` / Linux `x86_64` & `aarch64`) + **`Gemma 4 E2B` / `Qwen3.5-4B`** (or both) download, and optionally creates a native launcher:
-  - **macOS:** Creates **`~/Applications/ReNamePaper.app`** with Retina icon, Finder *"Open With → ReNamePaper"*, and Dock PDF drag & drop.
-  - **Linux:** Creates **`~/.local/share/applications/renamepaper.desktop`** (and optional Desktop shortcut) with right-click *"Open with ReNamePaper"*.
-- **Existing installation (`update` / `remove`):** Same conflict-free update resolver and clean removal.
-- Launch via **`./start.sh`**, **Spotlight / `~/Applications/ReNamePaper.app`** (macOS), or your desktop application menu (Linux).
-- *macOS Python tip:* If macOS has no Python 3.11–3.14 yet, install via `brew install python@3.13` or from [python.org](https://www.python.org/downloads/macos/).
-- *Debian/Ubuntu (X11) note:* If Qt6 reports a missing XCB library on launch, install `sudo apt install libxcb-cursor0 libegl1`.
+**If you have installed ReNamePaper with `install.sh` or `install.bat`:** get the new version (`git pull`) and start `run.sh` or `run.bat` once. Settings and models stay, and the old shortcuts are replaced; until then they do not work.
 
 ---
 
@@ -146,19 +138,24 @@ AI models (`gemma-4-E2B-it-Q4_K_M.gguf` / optional `Qwen3.5-4B-Q4_K_M.gguf`):
 
 Models that an earlier version downloaded into `models/` next to the settings are still used there. You can move them to the new folder.
 
-**Together with [Healthpy](https://github.com/YahyaShubbak/Healthpy):** both programs use the same model folder, so Qwen3.5-4B is downloaded and stored only once. ReNamePaper tells you before it deletes a model that Healthpy uses too, and uninstalling ReNamePaper leaves that file in place.
+**Together with [Healthpy](https://github.com/YahyaShubbak/Healthpy):** both programs use the same model folder, so Qwen3.5-4B is downloaded and stored only once. ReNamePaper tells you before it deletes a model that Healthpy uses too, and when uninstalling, it asks about that file separately.
 
 ---
 
 ## Development & Tests
 
 ```bash
+# Install the packages including those for development
+uv sync
+
 # Run test suite (offscreen Qt)
-QT_QPA_PLATFORM=offscreen pytest -v
+QT_QPA_PLATFORM=offscreen uv run pytest -v
 
 # Static lint check
-ruff check src scripts tests
+uv run ruff check src scripts tests
 ```
+
+`run.sh`, `run.bat` and `scripts/launcher.py` are copies that are the same in several projects. What only ReNamePaper asks is in `scripts/installer.py`.
 
 ---
 
@@ -170,6 +167,7 @@ Third-party components:
 - [PyMuPDF](https://github.com/pymupdf/PyMuPDF) — **AGPL-3.0**
 - [PySide6-Essentials](https://doc.qt.io/qtforpython-6/) — **LGPL-3.0**
 - [requests](https://github.com/psf/requests) — **Apache-2.0**
+- [pacman-prog-bar](https://github.com/YahyaShubbak/pacmanpy) — **MIT**
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) *(optional download)* — **MIT**
 - [Gemma 4 E2B](https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF) *(optional download, default)* — **Apache-2.0**
 - [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) *(optional download, higher accuracy)* — **Apache-2.0**

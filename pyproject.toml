@@ -1,10 +1,6 @@
-[build-system]
-requires = ["setuptools>=77.0"]
-build-backend = "setuptools.build_meta"
-
 [project]
 name = "renamepaper"
-dynamic = ["version"]
+dynamic = ["version"]  # single source: src/renamepaper/__init__.py
 description = "Local desktop tool for automatically renaming scientific PDF papers and books with optional local AI title summarization"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -27,10 +23,12 @@ classifiers = [
     "Topic :: Scientific/Engineering",
     "Topic :: Utilities",
 ]
+# The upper limits are the next major versions, where the way a package is used may change.
 dependencies = [
-    "PySide6-Essentials>=6.7.0",
-    "PyMuPDF>=1.24.0",
-    "requests>=2.31.0",
+    "PySide6-Essentials>=6.7,<7",
+    "PyMuPDF>=1.24,<3",
+    "requests>=2.31,<3",
+    "pacman-prog-bar>=0.2.1,<0.3",
 ]
 
 [project.urls]
@@ -38,26 +36,44 @@ Homepage = "https://github.com/YahyaShubbak/reNamePaper"
 Repository = "https://github.com/YahyaShubbak/reNamePaper"
 Issues = "https://github.com/YahyaShubbak/reNamePaper/issues"
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
-    "pytest>=8.0.0",
-    "pytest-cov>=6.0.0",
-    "ruff>=0.8.0",
+    "pytest>=8,<10",
+    "pytest-cov>=6,<8",
+    "ruff>=0.8,<1",
 ]
 
-[project.gui-scripts]
-renamepaper = "renamepaper.__main__:main"
+[tool.uv]
+package = false
+required-version = ">=0.13"
+# Wait a week before using new releases: by then, harmful ones have usually been found and removed.
+# Does not apply to our own package.
+exclude-newer = "7 days"
+exclude-newer-package = { pacman-prog-bar = false }
 
-# Einzige Versionsquelle: src/renamepaper/__init__.py
-[tool.setuptools.dynamic]
-version = {attr = "renamepaper.__version__"}
+# Read by scripts/launcher.py, which run.sh and run.bat call
+[tool.launcher]
+title = "ReNamePaper"
+start = ["python", "src/start.py"]
+check = ["python", "scripts/check.py"]
+setup = ["python", "scripts/installer.py", "setup"]
+uninstall = ["python", "scripts/installer.py", "uninstall"]
+download = "about 220 MB"
+keeps = "your PDF files. You are asked separately about your settings and the AI models."
+shortcut = { icon = "src/renamepaper/gui/app_icon.svg", categories = "Office;" }
 
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.package-data]
-renamepaper = ["gui/*.svg", "gui/*.ico"]
+# PySide6 brings Qt along, but needs these libraries of the system, which small installations can lack.
+[[tool.launcher.system]]
+name = "Qt libraries"
+why = "without them the window cannot open"
+required = true
+pacman = "libxcb xcb-util-cursor xcb-util-wm xcb-util-keysyms xcb-util-renderutil libxkbcommon-x11 libglvnd fontconfig dbus"
+apt = "libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxkbcommon-x11-0 libegl1 libgl1 libfontconfig1 libdbus-1-3"
+dnf = "libxcb xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil libxkbcommon-x11 mesa-libGL mesa-libEGL fontconfig dbus-libs"
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "scripts"]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+omit = ["scripts/launcher.py"]  # has its own tests where it is maintained

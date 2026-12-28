@@ -24,8 +24,6 @@ from renamepaper.local_llm import (
     _verify_file_sha256,
 )
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
 
 def test_try_rename_pdf_blocks_directory_escape_and_non_pdf_target(tmp_path: Path):
     sub = tmp_path / "papers"
@@ -196,10 +194,3 @@ def test_pending_renames_ignores_tampered_non_pdf_or_cross_dir_entries(tmp_path:
     assert not (other_dir / "moved.pdf").exists()
     assert len(win.items) == 0
     win.close()
-
-
-def test_windows_batch_scripts_have_strict_crlf_line_endings():
-    for name in ("install.bat", "start.bat"):
-        raw = (REPO_ROOT / name).read_bytes()
-        assert b"\r\n" in raw, f"{name} muss CRLF verwenden"
-        assert b"\n" not in raw.replace(b"\r\n", b""), f"{name} enthaelt einzelne LF-Zeilenenden"

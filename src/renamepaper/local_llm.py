@@ -151,7 +151,7 @@ class RuntimeAsset:
 
 
 # Getestete Version. Beim Wechsel Tag und Prüfsummen (Feld "digest" der GitHub-Release-API) gemeinsam ändern;
-# bestehende Installationen werden dann beim nächsten Update oder Modell-Download ersetzt.
+# bestehende Installationen werden dann in den Einstellungen des Launchers (run.sh) oder beim nächsten Modell-Download ersetzt.
 _RUNTIME_ASSETS: dict[tuple[str, str], RuntimeAsset] = {
     ("win32", "x64"): RuntimeAsset(
         "b13662",
