@@ -218,7 +218,9 @@ def test_uninstalling_keeps_everything_unless_told_otherwise(files, answer, monk
 
 def test_only_what_belongs_to_renamepaper_is_deleted(files, answer, capsys):
     assert answer("uninstall", "y", "n")[0] == 0
-    assert f"earlier versions are there as well: Qwen3.5-2B-Q4_K_M.gguf, {QWEN.filename}.part" in capsys.readouterr().out
+    listed = capsys.readouterr().out.split("earlier versions are there as well: ")[1].splitlines()[0]
+    # Die Reihenfolge hängt vom System ab: Windows sortiert Pfade ohne Rücksicht auf Groß- und Kleinschreibung
+    assert sorted(listed.split(", ")) == sorted([GEMMA.filename, f"{QWEN.filename}.part", "Qwen3.5-2B-Q4_K_M.gguf"])
     assert _existing(files.own) == [] and _existing(files.models) == files.models
     assert answer("uninstall", "y")[0] == 0
     assert _existing(files.models) == [] and _existing(files.foreign) == files.foreign
