@@ -35,8 +35,9 @@ ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = os.name == "nt"
 MACOS = sys.platform == "darwin"
 INTERACTIVE = sys.stdin.isatty() and sys.stdout.isatty()
-# Whether the window closes at the end: always on Windows, elsewhere if a menu entry has opened it.
+# Whether the window closes at the end: always on Windows, elsewhere if a menu entry or a double click has opened it.
 WINDOW_CLOSES = WINDOWS or "LAUNCHER_WINDOW" in os.environ
+PATIENCE = 10  # seconds that a program gets to end after its window has been closed
 assume_yes = False
 
 HELP = """\
@@ -853,11 +854,63 @@ def start(args: list[str]) -> int:
     """Run the program. Paths are made absolute, because it runs in the project folder."""
     args = [os.path.abspath(a) if not a.startswith("-") and os.path.exists(a) else a for a in args]
     command = [*_command("start"), *args]
+    if INTERACTIVE and not args:
+        info(f"Please leave this window open. Closing it also ends {TITLE}." if _has_own_window() else f"To end {TITLE}, press Ctrl+C or close this window.")
     sys.stdout.flush()
-    if WINDOW_CLOSES:  # stay, to keep the window open if there is an error to read
+    if WINDOWS:
         return wait_for(command, cwd=PROJECT, env=ENV)
+    if INTERACTIVE or WINDOW_CLOSES:
+        return _run_in_terminal(command)
     os.chdir(PROJECT)
     os.execvpe(command[0], command, ENV)
+
+
+def _has_own_window() -> bool:
+    return not CONFIG.get("shortcut", {"terminal": True}).get("terminal")
+
+
+class _Closed(Exception):
+    """The terminal is gone."""
+
+
+def _run_in_terminal(command: list[str]) -> int:
+    """Run the program and wait for it. Closing the terminal does the same as Ctrl+C, so the program can finish its work.
+
+    The signal for a closed terminal (SIGHUP) would cut it off, so the program ignores that one. It also has to outlive
+    the terminal, because Konsole kills what it has started after one second.
+    """
+    process, closed = None, False
+
+    def on_close(*_) -> None:
+        nonlocal closed
+        first, closed = not closed, True
+        if first and process:
+            raise _Closed
+
+    handlers = {
+        signal.SIGHUP: on_close,
+        signal.SIGTERM: lambda *_: process and process.terminate(),  # it was meant for the program
+        signal.SIGINT: lambda *_: None,  # Ctrl+C reaches the program by itself
+    }
+    previous = {number: signal.signal(number, handler) for number, handler in handlers.items()}
+    try:
+        process = subprocess.Popen(command, cwd=PROJECT, env=ENV, preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+        if closed:
+            raise _Closed
+        return process.wait()
+    except _Closed:
+        signal.signal(signal.SIGTERM, lambda *_: None)
+        # To the whole group, like Ctrl+C, because the program may have started others. Qt does not listen to Ctrl+C.
+        for number in (signal.SIGTERM if _has_own_window() else signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+            os.killpg(0, number)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(PATIENCE)
+                break
+        os.killpg(0, signal.SIGTERM)  # what the program has left behind
+        os._exit(128 + signal.SIGHUP)  # nobody is there to read anything
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
 
 def update(from_menu: bool = False) -> None:
@@ -1007,6 +1060,8 @@ def main(args: list[str]) -> int:
     if command == "--update":
         update()
         return 0
+    if "deploy" in CONFIG and not command and not args and (not INTERACTIVE or assume_yes):
+        fail(f"{TITLE} was not started, because it must not run on two computers at the same time. To start it here: {STARTER} --start")
     if command == "--start" or args or not INTERACTIVE or assume_yes:
         with alone():
             repair()
@@ -1040,8 +1095,8 @@ def _run() -> int:
 
 if __name__ == "__main__":
     code = _run()
-    # Not after Ctrl+C, which has other numbers on Windows and for a program that ends by the signal
-    if code not in (0, 130, -signal.SIGINT, 0xC000013A) and WINDOW_CLOSES and INTERACTIVE:
+    # Not after Ctrl+C, which has other numbers on Windows and for a program that ends by the signal, and not after "Stop"
+    if code not in (0, 130, -signal.SIGINT, -signal.SIGTERM, 0xC000013A) and WINDOW_CLOSES and INTERACTIVE:
         with contextlib.suppress(EOFError, KeyboardInterrupt):
             input("\nPress Enter to close this window. ")
-    sys.exit(code)
+    sys.exit(128 - code if code < 0 else code)

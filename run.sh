@@ -11,6 +11,26 @@ PYTHON_VERSION=3.14  # the newest one that the projects allow, otherwise uv down
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 export LAUNCHER_STARTER="$here/$(basename "${BASH_SOURCE[0]}")"
 
+# A double click in a file manager gives no terminal. Then nobody sees the questions, and nothing on the screen shows
+# that the program is running, or ends it. Menu entries and scripts pass arguments, so they are left alone.
+open_terminal() {
+    local terminal
+    for terminal in xdg-terminal-exec x-terminal-emulator konsole gnome-terminal ptyxis kgx xfce4-terminal kitty alacritty foot xterm; do
+        command -v "$terminal" >/dev/null || continue
+        case "$terminal" in
+            xdg-terminal-exec | kitty | foot) set -- ;;
+            gnome-terminal | ptyxis | kgx) set -- -- ;;
+            xfce4-terminal) set -- -x ;;
+            *) set -- -e ;;
+        esac
+        exec "$terminal" "$@" env LAUNCHER_WINDOW=1 bash "$LAUNCHER_STARTER"
+    done
+}
+if [ $# -eq 0 ] && [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] &&
+    [ -z "${LAUNCHER_WINDOW:-}" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    open_terminal
+fi
+
 assume_yes=
 for arg in "$@"; do
     case "$arg" in
@@ -24,6 +44,9 @@ stop() {
     echo "$1" >&2
     if [ ! -t 2 ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v notify-send >/dev/null; then
         notify-send "$(basename "$here")" "$1"  # started from a menu entry
+    fi
+    if [ -n "${LAUNCHER_WINDOW:-}" ] && [ -t 0 ]; then
+        read -r -p "Press Enter to close this window. " _
     fi
     exit 1
 }
