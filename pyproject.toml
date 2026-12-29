@@ -54,6 +54,13 @@ exclude-newer-package = { pacman-prog-bar = false }
 # Read by scripts/launcher.py, which run.sh and run.bat call
 [tool.launcher]
 title = "ReNamePaper"
+banner = '''
+█▀█ █▀▀ █▄ █ ▄▀█ █▀▄▀█ █▀▀ █▀█ ▄▀█ █▀█ █▀▀ █▀█
+█▀▄ ██▄ █ ▀█ █▀█ █ ▀ █ ██▄ █▀▀ █▀█ █▀▀ ██▄ █▀▄
+
+download (17).pdf  ──►  1905-Einstein-Ann. Phys.-17-891.pdf
+'''
+version = "src/renamepaper/__init__.py"
 start = ["python", "src/start.py"]
 check = ["python", "scripts/check.py"]
 setup = ["python", "scripts/installer.py", "setup"]

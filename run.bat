@@ -52,8 +52,9 @@ if errorlevel 1 goto failed
 
 :launch
 rem One line: an update may replace this file while it is running, and cmd reads
-rem the next line from the new one.
-"%UV%" --no-config run --quiet --script "%~dp0scripts\launcher.py" %* & exit /b
+rem the next line from the new one. The numbers are needed: "exit /b" alone tells
+rem the caller, for example GitHub, that all went well even after an error.
+"%UV%" --no-config run --quiet --script "%~dp0scripts\launcher.py" %* && exit /b 0 || exit /b 1
 
 :failed
 if not defined ASSUME_YES pause

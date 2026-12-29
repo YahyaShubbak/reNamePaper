@@ -67,6 +67,33 @@ def _color(code: str, text: str) -> str:
     return f"\033[{code}m{text}\033[0m" if sys.stdout.isatty() and not os.environ.get("NO_COLOR") else text
 
 
+def banner() -> None:
+    """The name in large orange letters. Not in a log, a narrow window or an old character set, which would garble it."""
+    lines = CONFIG.get("banner", "").strip("\n").splitlines()
+    if not lines or not sys.stdout.isatty() or shutil.get_terminal_size().columns < max(map(len, lines)) + 3:
+        return
+    try:
+        "".join(lines).encode(sys.stdout.encoding)
+    except UnicodeEncodeError:
+        return
+    print()
+    for number, line in enumerate(lines):
+        shade = (208, 202, 166)[number * 3 // len(lines)]  # from light to dark orange
+        info(_color(f"38;5;{shade}", line))
+    if version := project_version():  # below, at the right edge
+        info(_color("38;5;166", f"v{version}".rjust(max(map(len, lines)))))
+
+
+def project_version() -> str:
+    """The number in pyproject.toml, or in the file that [tool.launcher] names. "" for a 0: nobody counts versions there."""
+    version = _pyproject.get("project", {}).get("version", "")
+    if "version" in CONFIG:
+        with contextlib.suppress(OSError):
+            found = re.search(r"""^\w*version\w*\s*=\s*["'](.+?)["']""", (PROJECT / CONFIG["version"]).read_text(encoding="utf-8"), re.M | re.I)
+            version = found[1] if found else ""
+    return version if version.strip("0.") else ""
+
+
 def heading(text: str) -> None:
     print(f"\n{_color('1', text)}", flush=True)
 
@@ -176,12 +203,12 @@ def _command(name: str) -> list[str]:
     return command
 
 
-def app(name: str, quiet: bool = False) -> int:
+def app(name: str, *args: str, quiet: bool = False) -> int:
     """Run one of the project's own commands and return its exit code."""
     env = ENV | {"LAUNCHER_YES": "1" if assume_yes else ""}
-    if name == "setup":  # Ctrl+C ends only the questions, not the installation around them
-        return wait_for(_command(name), cwd=PROJECT, env=env)
-    return subprocess.run(_command(name), cwd=PROJECT, env=env, capture_output=quiet).returncode
+    if name in ("setup", "deploy"):  # Ctrl+C ends only the questions, not the installation around them
+        return wait_for([*_command(name), *args], cwd=PROJECT, env=env)
+    return subprocess.run([*_command(name), *args], cwd=PROJECT, env=env, capture_output=quiet).returncode
 
 
 def wait_for(command: list[str], **options) -> int:
@@ -603,6 +630,20 @@ def _refresh_path() -> None:
             continue
         known += [p for p in value.split(os.pathsep) if p and p not in known]
     ENV["PATH"] = os.environ["PATH"] = os.pathsep.join(known)
+    find_folders()
+
+
+def find_folders() -> None:
+    """Some Windows installers, like the one of Tesseract, do not add their folder to PATH."""
+    if not WINDOWS:
+        return
+    user = os.environ.get("LOCALAPPDATA", "")
+    places = [os.environ.get("ProgramFiles", ""), user, user and os.path.join(user, "Programs")]
+    known = ENV["PATH"].split(os.pathsep)
+    for tool in CONFIG.get("system", []):
+        folders = [os.path.join(place, tool["folder"]) for place in places if place] if "folder" in tool else []
+        known += [f for f in folders if os.path.isdir(f) and f not in known]
+    ENV["PATH"] = os.environ["PATH"] = os.pathsep.join(known)
 
 
 def install_system(tools: list[dict]) -> None:
@@ -793,6 +834,21 @@ def repair() -> bool:
     return True
 
 
+def deploy(offer: bool = False) -> None:
+    """Copy the program to the computer on which it really runs. The command shows what is new and asks."""
+    if offer and (assume_yes or not INTERACTIVE):
+        return
+    heading("Deploying")
+    if app("deploy", *(["--offer"] if offer else [])) != 0:
+        warn(f"Not deployed, see above. You can do it later: {STARTER_NAME}, then Deploy.")
+
+
+def confirm_start() -> bool:
+    if "deploy" in CONFIG:
+        return confirm(f"Start {TITLE} here? It must not run on two computers at the same time.", default=False)
+    return confirm(f"Start {TITLE} now?")
+
+
 def start(args: list[str]) -> int:
     """Run the program. Paths are made absolute, because it runs in the project folder."""
     args = [os.path.abspath(a) if not a.startswith("-") and os.path.exists(a) else a for a in args]
@@ -821,6 +877,8 @@ def update(from_menu: bool = False) -> None:
         elif not repair():
             fail("The packages stay as they are.")
         update_packages()
+    if "deploy" in CONFIG:
+        deploy(offer=True)
 
 
 def uninstall() -> None:
@@ -863,7 +921,9 @@ def menu() -> int:
     while True:
         running = is_running()
         heading(f"{TITLE}{' (running)' if running else ''}")
-        info("[Enter] Start")
+        info(f"[Enter] Start{' here' if 'deploy' in CONFIG else ''}")
+        if "deploy" in CONFIG:
+            info("[d]     Deploy")
         info("[u]     Update")
         if "setup" in CONFIG:
             info("[s]     Settings")
@@ -878,9 +938,13 @@ def menu() -> int:
             return 0
         try:
             if choice in ("", "start"):
+                if "deploy" in CONFIG and not confirm_start():
+                    continue
                 with alone():
                     repair()
                 return start([])
+            elif choice in ("d", "deploy") and "deploy" in CONFIG:
+                deploy()
             elif choice in ("u", "update"):
                 update(from_menu=True)
             elif choice in ("s", "settings") and "setup" in CONFIG:
@@ -916,6 +980,9 @@ def main(args: list[str]) -> int:
         return 0
     if command in ("--install", "--update", "--uninstall") and args:
         fail(f"Unknown option: {args[0]} (see {STARTER_NAME} --help)")
+    find_folders()
+    if "LAUNCHER_OLD_COMMIT" not in os.environ and (not is_installed() or command != "--start" and not args):
+        banner()
 
     if command == "--uninstall":
         uninstall()
@@ -934,7 +1001,9 @@ def main(args: list[str]) -> int:
             return 0
         if command == "--start" or args:
             return start(args)
-        return start([]) if not assume_yes and confirm(f"Start {TITLE} now?") else 0
+        if "deploy" in CONFIG:
+            deploy(offer=True)
+        return start([]) if not assume_yes and confirm_start() else 0
     if command == "--update":
         update()
         return 0
