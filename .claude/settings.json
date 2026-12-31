@@ -1,0 +1,90 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv",
+            "timeout": 60,
+            "args": [
+              "run",
+              "--no-project",
+              "--python",
+              ">=3.10",
+              "--quiet",
+              "python",
+              "-B",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/shift_left.py"
+            ]
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv",
+            "timeout": 30,
+            "args": [
+              "run",
+              "--no-project",
+              "--python",
+              ">=3.10",
+              "--quiet",
+              "python",
+              "-B",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/shift_left.py"
+            ]
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv",
+            "timeout": 150,
+            "args": [
+              "run",
+              "--no-project",
+              "--python",
+              ">=3.10",
+              "--quiet",
+              "python",
+              "-B",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/shift_left.py"
+            ]
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv",
+            "timeout": 600,
+            "args": [
+              "run",
+              "--no-project",
+              "--python",
+              ">=3.10",
+              "--quiet",
+              "python",
+              "-B",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/shift_left.py"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

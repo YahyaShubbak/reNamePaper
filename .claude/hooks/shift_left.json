@@ -1,0 +1,11 @@
+{
+  "protected": [
+    {"files": ["run.sh", "run.bat", "scripts/launcher.py", ".claude/hooks/shift_left.py"], "why": "It is a copy that several projects share: change the original in the folder `launcher` next to this project and run `python sync.py` there."}
+  ],
+  "edit": [
+    {"files": ["*.py"], "run": ["{ruff}", "check", "--force-exclude", "{files}"]}
+  ],
+  "stop": [
+    {"files": ["*.py", "README.md", "pyproject.toml", "uv.lock"], "run": ["uv", "run", "--locked", "--with", "pytest-xdist", "python", "-m", "pytest", "-q", "-n", "6", "--dist", "loadfile"], "env": {"QT_QPA_PLATFORM": "offscreen"}, "timeout": 240}
+  ]
+}
