@@ -15,6 +15,9 @@ Only what changed since the session began is checked, no matter whether by an ed
 every state only once. A check must therefore not write files that git does not ignore. This is a safety net, not a
 lock: it does not prevent changes made with the shell, it does not look into
 submodules, and in a new worktree it only notices what follows the first edit or is not committed.
+
+What was found is written to .git/shift-left/log.jsonl, which stays on this computer. `agents/report.py` in `launcher`
+shows from it whether a check is worth its time.
 """
 
 from __future__ import annotations
@@ -224,13 +227,28 @@ def run(root: Path, check: dict, changed: list[str], seconds: float) -> tuple[st
     return "failed", f"`{shown}` in {folder} failed:\n{output}"
 
 
-def run_all(root: Path, checks: list[dict], changed: list[str], seconds: float) -> tuple[list[str], list[str]]:
+def note(root: Path, session: str, kind: str, check: str, result: str, seconds: float, files: list[str], text: str = "") -> None:
+    lines = [line.strip() for line in text.splitlines()[1:] if line.strip()]
+    telling = [line for line in lines if re.search(r"FAILED|[Ee]rror|^[A-Z]+\d{3}\b", line)] or lines[-1:] or text.splitlines()[:1]
+    entry = {"time": time.time(), "session": session, "root": str(root), "kind": kind, "check": check, "result": result, "seconds": round(seconds, 1), "files": files[:5], "what": telling[0][:200] if telling else ""}
+    try:
+        folder = Path((git(root, "rev-parse", "--path-format=absolute", "--git-common-dir") or "").strip()) / "shift-left"
+        folder.mkdir(exist_ok=True)
+        with (folder / "log.jsonl").open("a", encoding="utf-8") as file:
+            file.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass  # the checks matter more than their log
+
+
+def run_all(root: Path, checks: dict[str, list[dict]], changed: list[str], seconds: float, session: str) -> tuple[list[str], list[str]]:
     deadline = time.monotonic() + seconds
     failed, unknown = [], []
-    for check in checks:
+    for kind, check in [(kind, check) for kind, some in checks.items() for check in some]:
         matching = [name for name in changed if fits(name, check["files"])]
         if matching:
-            result, text = run(root, check, matching, deadline - time.monotonic())
+            began = time.monotonic()
+            result, text = run(root, check, matching, deadline - began)
+            note(root, session, kind, " ".join(check["run"]), result, time.monotonic() - began, matching, text)
             if result != "ok":
                 (failed if result == "failed" else unknown).append(text)
     return failed, unknown
@@ -243,18 +261,19 @@ def limit(event: str, config: dict) -> float:
 # ---- Events
 
 
-def before_edit(root: Path, file: Path, name: str, config: dict) -> dict:
+def before_edit(root: Path, file: Path, name: str, config: dict, session: str) -> dict:
     target = file.resolve()  # a link to a protected file is protected, too
     both = {name, target.relative_to(root).as_posix() if target.is_relative_to(root) else name}
     for rule in config.get("protected", []):
         if any(fits(one, rule["files"]) for one in both):
+            note(root, session, "protected", "protected files", "denied", 0, [name])
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": f"{name} must not be edited here. {rule.get('why', '')}"}}
     return {}
 
 
-def after_edit(root: Path, name: str, config: dict) -> dict:
-    failed, unknown = run_all(root, config.get("edit", []), [name], limit("PostToolUse", config))
+def after_edit(root: Path, name: str, config: dict, session: str) -> dict:
+    failed, unknown = run_all(root, {"edit": config.get("edit", [])}, [name], limit("PostToolUse", config), session)
     answer = {"systemMessage": "Shift left: " + " ".join(unknown)} if unknown else {}
     if failed:
         answer |= {"decision": "block", "reason": "\n\n".join([
@@ -266,18 +285,24 @@ def at_stop(root: Path, data: dict, config: dict) -> dict:
     # Claude is only waiting then. The check follows when they are done.
     if any(task.get("type") in ("subagent", "teammate", "workflow") for task in data.get("background_tasks") or []):
         return {}
-    file = state_file(root, data.get("session_id", ""))
+    session = data.get("session_id", "")
+    file = state_file(root, session)
     head = (git(root, "rev-parse", "--verify", "--quiet", "HEAD") or "").strip()
     state = load(file) or {"start": {"head": head, "files": {}}}
     # Before the checks and before the list of changes: whatever others change from now on counts as new the next time
     now = snapshot(root)
     changed = changed_since(root, state["start"])
     if not changed:
+        if state.get("failed"):  # corrected by undoing the change, so no check runs that could show it
+            note(root, session, "stop", "", "undone", 0, [])
+            save(file, {"start": now})
         return {}
     if state.get("seen") == changed:  # nothing to do again
         return {"systemMessage": f"Shift left: failed at the last check, not run again because no file changed since: {state['failed']}"
                 } if state.get("failed") else {}
-    failed, unknown = run_all(root, config.get("edit", []) + config.get("stop", []), list(changed), limit("Stop", config))
+    # "again": the quick checks, now for everything that was changed, also with the shell
+    checks = {"again": config.get("edit", []), "stop": config.get("stop", [])}
+    failed, unknown = run_all(root, checks, list(changed), limit("Stop", config), session)
     attempts = state.get("attempts", 0) + 1 if data.get("stop_hook_active") else 1
     summary = "; ".join(text.splitlines()[0] for text in failed)
     save(file, {"start": state["start"], "seen": changed, "failed": summary, "attempts": attempts} if failed or unknown else {"start": now})
@@ -295,7 +320,7 @@ def at_stop(root: Path, data: dict, config: dict) -> dict:
 
 
 def handle(data: dict) -> dict:
-    event = data.get("hook_event_name")
+    event, session = data.get("hook_event_name"), data.get("session_id", "")
     tool = data.get("tool_input") or {}
     where = Path(data.get("cwd") or PROJECT)
     if event in ("PreToolUse", "PostToolUse"):
@@ -313,14 +338,14 @@ def handle(data: dict) -> dict:
     except ValueError as error:
         return {"systemMessage": f"Shift left: {CONFIG} cannot be read, nothing is checked: {error}"}
     name = "" if event in ("SessionStart", "Stop") else (where.parent.resolve() / where.name).relative_to(root).as_posix()
-    if event == "PreToolUse" and (denied := before_edit(root, where, name, config)):
+    if event == "PreToolUse" and (denied := before_edit(root, where, name, config, session)):
         return denied
     if event in ("SessionStart", "PreToolUse"):  # in a worktree, the first edit is the start
-        file = state_file(root, data.get("session_id", ""))
+        file = state_file(root, session)
         if not file.exists():  # it does after compacting or resuming
             save(file, {"start": snapshot(root)})
         return {}
-    return at_stop(root, data, config) if event == "Stop" else after_edit(root, name, config)
+    return at_stop(root, data, config) if event == "Stop" else after_edit(root, name, config, session)
 
 
 def main() -> dict:
